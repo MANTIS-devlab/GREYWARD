@@ -88,6 +88,22 @@ fn posture_distinguishes_secure_from_accepted_protected() {
 }
 
 #[test]
+fn positive_evidence_does_not_mask_an_unresolved_control() {
+    for state in [PostureState::Unknown, PostureState::Unavailable] {
+        let checks = [
+            result(state, Requiredness::Required),
+            result(PostureState::Secure, Requiredness::Recommended),
+        ];
+        assert_eq!(aggregate_domain(&checks), PostureState::Unknown);
+    }
+    let checks = [
+        result(PostureState::Secure, Requiredness::Required),
+        result(PostureState::ActionRequired, Requiredness::Recommended),
+    ];
+    assert_eq!(aggregate_domain(&checks), PostureState::ReviewNeeded);
+}
+
+#[test]
 fn aggregation_table_is_exhaustive_across_states_and_requiredness() {
     use PostureState::{
         ActionRequired, NotApplicable, Protected, ReviewNeeded, Secure, Unavailable, Unknown,
@@ -95,26 +111,29 @@ fn aggregation_table_is_exhaustive_across_states_and_requiredness() {
     use Requiredness::{Informational, Recommended, Required};
 
     let table = [
+        (Secure, Required, Secure),
         (Protected, Required, Protected),
         (ReviewNeeded, Required, ReviewNeeded),
         (ActionRequired, Required, ActionRequired),
         (Unknown, Required, Unknown),
         (Unavailable, Required, Unavailable),
         (NotApplicable, Required, NotApplicable),
+        (Secure, Recommended, Secure),
         (Protected, Recommended, Protected),
         (ReviewNeeded, Recommended, ReviewNeeded),
-        (ActionRequired, Recommended, Secure),
+        (ActionRequired, Recommended, ReviewNeeded),
         (Unknown, Recommended, Unknown),
         (Unavailable, Recommended, Unavailable),
         (NotApplicable, Recommended, NotApplicable),
+        (Secure, Informational, Secure),
         (Protected, Informational, Protected),
         (ReviewNeeded, Informational, ReviewNeeded),
-        (ActionRequired, Informational, Secure),
+        (ActionRequired, Informational, ReviewNeeded),
         (Unknown, Informational, Unknown),
         (Unavailable, Informational, Unavailable),
         (NotApplicable, Informational, NotApplicable),
     ];
-    assert_eq!(table.len(), 6 * 3);
+    assert_eq!(table.len(), 7 * 3);
     for (state, requiredness, expected) in table {
         assert_eq!(
             aggregate_domain(&[result(state, requiredness)]),

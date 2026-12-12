@@ -1,0 +1,181 @@
+policy_module(greyward_application_services, 1.0.0)
+
+type greyward_workflows_t;
+type greyward_workflows_exec_t;
+init_daemon_domain(greyward_workflows_t, greyward_workflows_exec_t)
+init_nnp_daemon_domain(greyward_workflows_t)
+type greyward_scan_t;
+type greyward_scan_exec_t;
+init_daemon_domain(greyward_scan_t, greyward_scan_exec_t)
+init_nnp_daemon_domain(greyward_scan_t)
+type greyward_scan_parser_t;
+type greyward_scan_parser_exec_t;
+domain_type(greyward_scan_parser_t)
+domain_entry_file(greyward_scan_parser_t, greyward_scan_parser_exec_t)
+role system_r types greyward_scan_parser_t;
+domtrans_pattern(greyward_scan_t, greyward_scan_parser_exec_t, greyward_scan_parser_t)
+allow greyward_scan_t greyward_scan_parser_t:process2 nnp_transition;
+
+type greyward_workflows_state_t;
+files_type(greyward_workflows_state_t)
+type greyward_workflows_run_t;
+files_pid_file(greyward_workflows_run_t)
+type greyward_scan_state_t;
+files_type(greyward_scan_state_t)
+type greyward_scan_run_t;
+files_pid_file(greyward_scan_run_t)
+type greyward_scan_parser_tmp_t;
+files_pid_file(greyward_scan_parser_tmp_t)
+type greyward_workflows_bus_t;
+type greyward_scan_bus_t;
+
+gen_require(`
+    type antivirus_exec_t;
+    type antivirus_db_t;
+    type init_t;
+    type security_t;
+    type var_lib_t;
+    type var_run_t;
+    attribute greyward_as_ordinary;
+    class dbus { send_msg acquire_svc };
+    class system { start status };
+')
+
+# The broker compares the kernel's executable identity for a bus-authenticated
+# peer. The runtime boundary and seccomp filter deny debugger attachment.
+allow greyward_workflows_t self:capability { chown dac_read_search sys_ptrace };
+allow greyward_workflows_t greyward_as_ordinary:process getattr;
+allow greyward_workflows_t self:process setpgid;
+allow greyward_workflows_t security_t:file { getattr open read write };
+allow greyward_workflows_t security_t:security compute_av;
+# systemd checks the manager for new transient units and for their wait state.
+allow greyward_workflows_t init_t:system { start status };
+optional_policy(`
+    gen_require(`
+        type pidfs_t;
+    ')
+    allow greyward_workflows_t pidfs_t:filesystem getattr;
+')
+allow greyward_scan_t self:capability dac_read_search;
+# The installed bus-name labels restrict acquisition to these exact names;
+# D-Bus XML, live peer checks and Polkit retain their existing method rules.
+allow greyward_workflows_t greyward_workflows_bus_t:dbus acquire_svc;
+allow greyward_scan_t greyward_scan_bus_t:dbus acquire_svc;
+allow greyward_as_ordinary { greyward_workflows_t greyward_scan_t }:dbus send_msg;
+allow { greyward_workflows_t greyward_scan_t } greyward_as_ordinary:dbus send_msg;
+
+allow { greyward_workflows_t greyward_scan_t greyward_scan_parser_t } self:process { fork getcap setcap signull getsched setsched sigchld signal sigkill };
+allow { greyward_workflows_t greyward_scan_t } self:unix_stream_socket create_stream_socket_perms;
+allow { greyward_workflows_t greyward_scan_t } self:unix_dgram_socket create_socket_perms;
+allow { greyward_workflows_t greyward_scan_t greyward_scan_parser_t } self:fifo_file rw_fifo_file_perms;
+
+libs_use_ld_so(greyward_workflows_t)
+libs_use_shared_libs(greyward_workflows_t)
+corecmd_exec_bin(greyward_workflows_t)
+corecmd_exec_shell(greyward_workflows_t)
+files_read_usr_files(greyward_workflows_t)
+files_read_etc_files(greyward_workflows_t)
+files_read_var_lib_files(greyward_workflows_t)
+files_search_pids(greyward_workflows_t)
+kernel_read_system_state(greyward_workflows_t)
+domain_read_all_domains_state(greyward_workflows_t)
+auth_use_nsswitch(greyward_workflows_t)
+dev_rw_null(greyward_workflows_t)
+dev_read_urand(greyward_workflows_t)
+logging_send_syslog_msg(greyward_workflows_t)
+logging_read_audit_log(greyward_workflows_t)
+dbus_system_bus_client(greyward_workflows_t)
+init_dbus_chat(greyward_workflows_t)
+init_start_transient_unit(greyward_workflows_t)
+init_stop_transient_unit(greyward_workflows_t)
+init_status_transient_unit(greyward_workflows_t)
+policykit_dbus_chat(greyward_workflows_t)
+systemd_dbus_chat_logind(greyward_workflows_t)
+userdom_search_user_home_dirs(greyward_workflows_t)
+fs_getattr_xattr_fs(greyward_workflows_t)
+selinux_get_enforce_mode(greyward_workflows_t)
+init_use_fds(greyward_workflows_t)
+
+manage_dirs_pattern(greyward_workflows_t, greyward_workflows_state_t, greyward_workflows_state_t)
+manage_files_pattern(greyward_workflows_t, greyward_workflows_state_t, greyward_workflows_state_t)
+manage_lnk_files_pattern(greyward_workflows_t, greyward_workflows_state_t, greyward_workflows_state_t)
+manage_dirs_pattern(greyward_workflows_t, greyward_workflows_run_t, greyward_workflows_run_t)
+manage_files_pattern(greyward_workflows_t, greyward_workflows_run_t, greyward_workflows_run_t)
+manage_lnk_files_pattern(greyward_workflows_t, greyward_workflows_run_t, greyward_workflows_run_t)
+manage_sock_files_pattern(greyward_workflows_t, greyward_workflows_run_t, greyward_workflows_run_t)
+allow greyward_workflows_t { greyward_workflows_state_t greyward_workflows_run_t }:file map;
+files_search_var_lib(greyward_workflows_t)
+filetrans_pattern(init_t, var_lib_t, greyward_workflows_state_t, dir, "application-security")
+filetrans_pattern(init_t, var_run_t, greyward_workflows_run_t, dir, "greyward-application-security")
+
+libs_use_ld_so(greyward_scan_t)
+libs_use_shared_libs(greyward_scan_t)
+corecmd_exec_bin(greyward_scan_t)
+corecmd_exec_shell(greyward_scan_t)
+files_read_usr_files(greyward_scan_t)
+files_read_etc_files(greyward_scan_t)
+files_list_non_auth_dirs(greyward_scan_t)
+files_read_non_auth_files(greyward_scan_t)
+files_read_non_auth_symlinks(greyward_scan_t)
+files_search_pids(greyward_scan_t)
+kernel_read_system_state(greyward_scan_t)
+auth_use_nsswitch(greyward_scan_t)
+dev_rw_null(greyward_scan_t)
+dev_read_urand(greyward_scan_t)
+logging_send_syslog_msg(greyward_scan_t)
+dbus_system_bus_client(greyward_scan_t)
+init_use_fds(greyward_scan_t)
+fs_getattr_xattr_fs(greyward_scan_t)
+fs_read_removable_files(greyward_scan_t)
+fs_read_dos_files(greyward_scan_t)
+fs_read_fusefs_files(greyward_scan_t)
+files_read_mnt_files(greyward_scan_t)
+userdom_list_user_home_dirs(greyward_scan_t)
+userdom_list_user_home_content(greyward_scan_t)
+userdom_read_user_home_content_files(greyward_scan_t)
+userdom_read_user_tmp_files(greyward_scan_t)
+allow greyward_scan_t self:dir { getattr search open read };
+allow greyward_scan_t self:lnk_file { getattr read };
+
+manage_dirs_pattern(greyward_scan_t, greyward_scan_state_t, greyward_scan_state_t)
+manage_files_pattern(greyward_scan_t, greyward_scan_state_t, greyward_scan_state_t)
+manage_dirs_pattern(greyward_scan_t, greyward_scan_run_t, greyward_scan_run_t)
+manage_files_pattern(greyward_scan_t, greyward_scan_run_t, greyward_scan_run_t)
+allow greyward_scan_t { greyward_scan_state_t greyward_scan_run_t }:file map;
+allow greyward_scan_t var_lib_t:dir { add_name getattr search write };
+filetrans_pattern(greyward_scan_t, var_lib_t, greyward_scan_state_t, dir, "telemetry")
+filetrans_pattern(greyward_scan_t, var_lib_t, greyward_scan_state_t, dir, "quarantine")
+filetrans_pattern(init_t, var_run_t, greyward_scan_run_t, dir, "greyward-file-security")
+filetrans_pattern(init_t, greyward_scan_run_t, greyward_scan_parser_tmp_t, dir, "parser")
+
+type_transition greyward_scan_t var_lib_t:dir greyward_scan_state_t "file-security";
+allow { greyward_scan_t greyward_scan_parser_t } antivirus_exec_t:file { execute execute_no_trans getattr map open read };
+allow { greyward_scan_t greyward_scan_parser_t } antivirus_db_t:dir list_dir_perms;
+allow { greyward_scan_t greyward_scan_parser_t } antivirus_db_t:file { getattr map open read };
+
+# Only the descriptor worker reaches this domain. It inherits the selected
+# file handles and scan output, but has no service sockets or state writes.
+libs_use_ld_so(greyward_scan_parser_t)
+libs_use_shared_libs(greyward_scan_parser_t)
+corecmd_exec_bin(greyward_scan_parser_t)
+files_read_usr_files(greyward_scan_parser_t)
+files_read_etc_files(greyward_scan_parser_t)
+files_search_var_lib(greyward_scan_parser_t)
+files_search_pids(greyward_scan_parser_t)
+dev_rw_null(greyward_scan_parser_t)
+dev_read_urand(greyward_scan_parser_t)
+allow greyward_scan_parser_t greyward_scan_t:fd use;
+allow greyward_scan_parser_t greyward_scan_run_t:dir search;
+manage_dirs_pattern(greyward_scan_parser_t, greyward_scan_parser_tmp_t, greyward_scan_parser_tmp_t)
+manage_files_pattern(greyward_scan_parser_t, greyward_scan_parser_tmp_t, greyward_scan_parser_tmp_t)
+allow greyward_scan_t greyward_scan_parser_t:process { signal sigkill };
+allow greyward_scan_parser_t greyward_scan_t:process sigchld;
+allow greyward_scan_parser_t greyward_scan_t:fifo_file { getattr write };
+allow greyward_scan_parser_t self:dir { getattr search open read };
+allow greyward_scan_parser_t self:lnk_file { getattr read };
+userdom_read_user_home_content_files(greyward_scan_parser_t)
+userdom_read_user_tmp_files(greyward_scan_parser_t)
+fs_read_removable_files(greyward_scan_parser_t)
+fs_read_dos_files(greyward_scan_parser_t)
+fs_read_fusefs_files(greyward_scan_parser_t)
+files_read_mnt_files(greyward_scan_parser_t)

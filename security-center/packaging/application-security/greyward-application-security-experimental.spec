@@ -1,6 +1,6 @@
 Name:           greyward-application-security-experimental
 Version:        0.1.0
-Release:        89%{?dist}
+Release:        96%{?dist}
 Summary:        Experimental GREYWARD application-security runtime and Guard CLI
 License:        GPL-3.0-only AND MIT
 Source0:        %{name}-%{version}.tar.gz
@@ -77,6 +77,11 @@ export RUSTC=/usr/bin/rustc RUSTDOC=/usr/bin/rustdoc
 /usr/bin/cargo test --locked --offline -p greyward-application-security -p greyward-security-domain -p greyward-security-backends
 
 %install
+install -Dm0644 packaging/application-security/greyward-boot-success.service %{buildroot}%{_unitdir}/greyward-boot-success.service
+install -Dm0644 packaging/application-security/greyward-boot-success.timer %{buildroot}%{_unitdir}/greyward-boot-success.timer
+install -Dm0644 packaging/application-security/greyward-boot-user.conf %{buildroot}%{_userunitdir}/grub-boot-success.timer.d/greyward.conf
+install -d %{buildroot}%{_unitdir}/timers.target.wants
+ln -s ../greyward-boot-success.timer %{buildroot}%{_unitdir}/timers.target.wants/greyward-boot-success.timer
 install -d %{buildroot}%{_datadir}/greyward-application-security/administration
 install -m0444 packaging/application-security/administration/*.py packaging/application-security/administration/fonts.conf \
     %{buildroot}%{_datadir}/greyward-application-security/administration/
@@ -118,6 +123,8 @@ touch %{buildroot}%{_libexecdir}/greyward-guard-entry
 chmod 0555 %{buildroot}%{_libexecdir}/greyward-guard-entry
 install -Dm0755 "%{greyward_cargo_target}/release/greyward-application-security" \
     %{buildroot}%{_libexecdir}/greyward-application-security
+install -Dm0755 "%{greyward_cargo_target}/release/greyward-application-security" \
+    %{buildroot}%{_libexecdir}/greyward-application-security-workflows
 install -Dm0755 "%{greyward_cargo_target}/release/greyward-application-security-development" \
     %{buildroot}%{_libexecdir}/greyward-application-security-development
 install -Dm0755 "%{greyward_cargo_target}/release/greyward-guard" \
@@ -140,6 +147,10 @@ install -Dm0644 packaging/application-security/systems.mantis.greyward.Applicati
     %{buildroot}%{_datadir}/dbus-1/system.d/systems.mantis.greyward.ApplicationSecurityDevelopment1.conf
 
 %files
+%{_unitdir}/greyward-boot-success.service
+%{_unitdir}/greyward-boot-success.timer
+%{_unitdir}/timers.target.wants/greyward-boot-success.timer
+%{_userunitdir}/grub-boot-success.timer.d/greyward.conf
 %{_datadir}/greyward-application-security/administration/
 %{_libexecdir}/greyward-admin-terminal
 %{_bindir}/greyward-administration
@@ -149,6 +160,7 @@ install -Dm0644 packaging/application-security/systems.mantis.greyward.Applicati
 %license packaging/application-security/wayland/security-context-v1.xml
 %doc packaging/application-security/README.md
 %{_libexecdir}/greyward-application-security
+%{_libexecdir}/greyward-application-security-workflows
 %{_libexecdir}/greyward-application-security-development
 %{_bindir}/greyward-guard
 %{_libexecdir}/greyward-native-worker
@@ -163,6 +175,11 @@ install -Dm0644 packaging/application-security/systems.mantis.greyward.Applicati
 %{_datadir}/dbus-1/system.d/systems.mantis.greyward.ApplicationSecurityDevelopment1.conf
 
 %changelog
+* Sat Dec 12 2026 MANTIS SYSTEMS - 0.1.0-96
+- Record successful GRUB boots after protected login and scope DMS executable discovery.
+* Tue Dec 08 2026 MANTIS SYSTEMS - 0.1.0-90
+- Stage GREYWARD Fedora 45 ISO service confinement and journal evidence.
+
 * Fri Nov 06 2026 MANTIS SYSTEMS - 0.1.0-88
 - Hand protected authorization input to the output receiving the keyboard.
 

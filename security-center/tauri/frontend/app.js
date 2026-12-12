@@ -5,6 +5,13 @@ const app = document.querySelector("#app");
 function renderStartupFailure(error) {
   if (!app) return;
   const localize = (key, fallback) => globalThis.GREYWARD_I18N?.t?.(key) || fallback;
+  if (window.__greywardStartupInteractive && app.querySelector(".content-frame")) {
+    console.error("Security Center view failed", error);
+    const frame = app.querySelector(".content-frame");
+    frame.innerHTML = pageFailure(localize("view.interrupted", "View interrupted. Refresh to check the current state."));
+    frame.querySelector("[data-retry]")?.addEventListener("click", () => loadPage(currentPage, {force:true}));
+    return;
+  }
   const detail = String(error?.message || error || localize("startup.unknownError", "Unknown startup error"));
   app.innerHTML = `<main style="display:grid;min-height:100vh;place-items:center;padding:32px;background:#000;color:#edf5f8;font:16px/1.5 sans-serif"><section style="max-width:580px;padding:28px;border:1px solid #4b5c65;border-radius:16px;background:rgba(26,34,40,.9)"><p style="margin:0;color:#b9d8e6">GREYWARD ${localize("app.name", "Security Center")}</p><h1 style="margin:10px 0">${localize("startup.title", "Security Center could not start")}</h1><p>${localize("startup.copy", "Restart Security Center. Your security services continue to run independently.")}</p><details><summary>${localize("startup.technical", "Technical details")}</summary><pre style="white-space:pre-wrap">${detail.replace(/[&<>]/g, (character) => ({"&":"&amp;","<":"&lt;",">":"&gt;"}[character]))}</pre></details></section></main>`;
 }
@@ -47,6 +54,7 @@ let currentPage = "overview";
 let requestSequence = 0;
 let updatePoll = null;
 let guardExpiryTimer = null;
+let assessmentTimer = null;
 let stopGuardWatch = null;
 let updateRequestBusy = false;
 let updatePhase = "IDLE";
@@ -65,6 +73,7 @@ const UPDATE_ACTIVE_PHASES = Object.freeze(["AUTHENTICATING", "RESOLVING", "DOWN
 const UPDATE_TERMINAL_PHASES = Object.freeze(["COMPLETE", "CANCELLED", "FAILED"]);
 const UPDATE_PHASE_PRESENTATION = Object.freeze({
   CHECKING: {stateKey: "updates.phase.checking", messageKey: "updates.message.reading", action: "none", busy: true, progress: true},
+  REVIEW: {stateKey: "updates.phase.review", messageKey: "updates.message.hold", action: "check", busy: false, progress: false},
   CURRENT: {stateKey: "updates.phase.current", messageKey: "updates.message.current", action: "check", busy: false, progress: false},
   AVAILABLE: {stateKey: "updates.phase.available", messageKey: "updates.message.review", action: "apply", busy: false, progress: false},
   IDLE: {stateKey: "updates.phase.idle", messageKey: "updates.message.idle", action: "check", busy: false, progress: false},
@@ -93,7 +102,7 @@ let fileContextDismissed = false;
 let fileContextActionPending = false;
 const privacyState = {feedback: "", exportPath: "", profilePending: null, localActionPending: false, feedbackScope: "local"};
 const updateListState = {limit: UPDATE_PAGE_SIZE};
-const fileSecurityState = {operationId: null, polling: null, pollDelayMs: 900, requestBusy: false, feedback: ""};
+const fileSecurityState = {starting: false, operationId: null, polling: null, pollDelayMs: 900, requestBusy: false, feedback: ""};
 const deviationState = {feedback: "", acknowledged: new Set()};
 const DEFAULT_NETWORK_ACTIVITY_FILTERS = Object.freeze({
   search: "", decision: "ALL", protocol: "ALL", port: "", window: "30m",
@@ -111,7 +120,8 @@ const networkActivityState = {
   sessionId: null,
   nextSequence: 0,
   events: [],
-  summary: {total: 0, allowed: 0, blocked: 0, unknown: 0, buckets: []},
+  summary: null,
+  receivedAt: null,
   filters: networkActivityDefaultFilters(),
   expanded: new Set(),
   paused: false,
@@ -261,9 +271,9 @@ function networkIdentityMark(kind, values) {
 }
 
 function stateLabel(value) {
-  const normalized = String(value || "UNAVAILABLE").toUpperCase().replace(/-/g, "_");
+  const normalized = String(value || "UNAVAILABLE").toUpperCase().replace(/[ -]/g, "_");
   const labels = {
-    ACTION_REQUIRED: "state.reviewNeeded", ATTENTION: "state.reviewNeeded", REVIEW_NEEDED: "state.reviewNeeded",
+    ACTION_REQUIRED: "state.actionRequired", NOT_APPLICABLE: "state.notApplicable", STALE: "state.stale", ATTENTION: "state.reviewNeeded", REVIEW_NEEDED: "state.reviewNeeded",
     SECURE: "state.secure", PROTECTED: "state.protected", UNAVAILABLE: "state.unavailable", UNKNOWN: "state.unknown",
     AVAILABLE: "state.available", SCOPED: "state.scoped", COMPLETED: "state.completed", SUCCESSFUL: "state.completed",
     PARTIAL: "state.partial", CANCELLED: "state.cancelled", INTERRUPTED: "state.interrupted", FAILED: "state.failed", RUNNING: "state.working", READY: "state.ready", BLOCKED: "state.blocked",
@@ -282,14 +292,67 @@ function tone(value) {
   const normalized = String(value || "unknown").toLowerCase();
   if (["positive", "review", "critical", "uncertain", "muted"].includes(normalized)) return normalized;
   if (["secure", "protected", "current", "healthy", "complete", "success", "operating", "allowed"].includes(normalized)) return "positive";
-  if (["review", "review needed", "needs attention", "attention", "action_required", "outdated", "degraded", "available"].includes(normalized)) return "review";
-  if (["action", "threat", "failed", "error", "denied"].includes(normalized)) return "critical";
+  if (["review", "review needed", "needs attention", "attention", "outdated", "degraded", "available"].includes(normalized)) return "review";
+  if (["action", "action required", "action_required", "threat", "failed", "error", "denied"].includes(normalized)) return "critical";
   if (["unknown", "stale", "checking", "running", "pending"].includes(normalized)) return "uncertain";
   return "muted";
 }
 function status(value, valueTone = value, options = {}) {
   const label = options.canonical ? stateLabel(value) : String(value || "UNKNOWN").replace(/_/g, " ");
   return `<span class="status status-${tone(valueTone)}"${options.markerOnly ? ` aria-label="${esc(label)}" title="${esc(label)}"` : ""}><i aria-hidden="true"></i>${options.markerOnly ? "" : `<span>${esc(label)}</span>`}</span>`;
+}
+// Local navigation only. No search terms or security records leave this dialog.
+function showPageFinder() {
+  if (document.querySelector("dialog[open]")) return;
+  const dialog = document.createElement("dialog");
+  dialog.className = "page-finder";
+  dialog.setAttribute("aria-label", t("find.title"));
+  dialog.innerHTML = `<label>${icon("search")}<input type="search" autofocus
+    autocomplete="off" spellcheck="false" aria-label="${esc(t("find.title"))}" placeholder="${esc(t("find.title"))}"></label>
+    <div class="finder-results"></div><footer><span role="status"></span>
+    <button class="text-button" type="button">${esc(t("ui.cancel"))} <kbd>Esc</kbd></button></footer>`;
+  const input = dialog.querySelector("input"), list = dialog.querySelector(".finder-results");
+  const fold = value => value.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+  const routes = [...primaryNav.map(([id, label, glyph]) => [normalizePage(id), id === "system" ? "route.evidence" : label, glyph]),
+    ["devices","workspace.devices","devices"], ["network-rules","network.rules.title","network"], ["threats","network.threats","shield"]];
+  function filter() {
+    const keys = fold(input.value).trim().split(/\s+/);
+    const matches = routes.filter(([id, key]) => {
+      const corpus = fold([t(key), id, t("find." + id)].join(" "));
+      return keys.every(term => corpus.includes(term));
+    });
+    list.innerHTML = matches.map(([id,key,glyph]) => `<button value="${id}" type="button">
+      ${icon(glyph)}<span>${esc(t(key))}</span>${icon("arrow")}</button>`).join("");
+    list.scrollTop = 0;
+    dialog.querySelector('[role="status"]').textContent = matches.length ? t("find.count", {count:matches.length}) : t("find.empty");
+  }
+  input.addEventListener("input", filter);
+  list.addEventListener("click", event => {
+    const button = event.target.closest("button");
+    if (button) dialog.close(button.value);
+  });
+  dialog.querySelector("footer button").onclick = () => dialog.close();
+  dialog.addEventListener("keydown", event => {
+    if (event.isComposing) return;
+    if (event.key === "Enter" && event.target === input) {
+      event.preventDefault();
+      list.firstElementChild?.click();
+    } else if (["ArrowDown", "ArrowUp"].includes(event.key)) {
+      event.preventDefault();
+      const down = event.key === "ArrowDown";
+      const next = event.target === input ? (down ? list.firstElementChild : list.lastElementChild)
+        : list.contains(event.target) ? (down ? event.target.nextElementSibling : event.target.previousElementSibling) : input;
+      (next || input).focus();
+    }
+  });
+  dialog.onclose = () => {
+    const target = dialog.returnValue;
+    dialog.remove();
+    if (target && routes.some(([id]) => id === target)) void loadPage(target);
+  };
+  filter();
+  document.body.append(dialog);
+  dialog.showModal();
 }
 function primaryNavMarkup() {
   let group;
@@ -301,7 +364,7 @@ function primaryNavMarkup() {
   }).join("");
 }
 function shell(content, options = {}) {
-  return `<div class="app-shell" aria-busy="${options.busy ? "true" : "false"}"><aside class="security-index"><div class="index-brand"><img src="./greyward-security-center.svg" alt=""><div><strong>GREYWARD</strong><span>${esc(t("app.name"))}</span></div></div><nav class="nav-list" aria-label="${esc(t("app.sections"))}">${primaryNavMarkup()}</nav></aside><main class="workspace"><div class="content-frame">${content}</div><div class="action-status app-action-status" data-live-status role="status" aria-live="polite" aria-atomic="true">${esc(deviationState.feedback)}</div></main></div>`;
+  return `<div class="app-shell" aria-busy="${options.busy ? "true" : "false"}"><aside class="security-index"><div class="index-brand"><img src="./greyward-security-center.svg" alt=""><div><strong>GREYWARD</strong><span>${esc(t("app.name"))}</span></div></div><button class="find-page" aria-keyshortcuts="Control+k" aria-label="${esc(t("find.title"))}" title="${esc(t("find.title"))}">${icon("search")}<span>${esc(t("find.go"))}</span><kbd>Ctrl K</kbd></button><nav class="nav-list" aria-label="${esc(t("app.sections"))}">${primaryNavMarkup()}</nav></aside><main class="workspace"><div class="content-frame">${content}</div><div class="action-status app-action-status" data-live-status role="status" aria-live="polite" aria-atomic="true">${esc(deviationState.feedback)}</div></main></div>`;
 }
 // Keep the desktop chrome and navigation mounted. Provider reads replace only
 // their route content; listeners, focus and sidebar paint survive navigation.
@@ -354,14 +417,17 @@ function findingMarkup(finding, index) {
     : `data-page="${esc(normalizePage(finding.destination || "system"))}"`;
   return `<button class="finding-row" ${action}><span class="finding-copy"><strong>${esc(title)}</strong><span>${esc(summary)}</span><small>${esc(context)}</small></span><span class="finding-state">${status(finding.state || "REVIEW NEEDED", finding.tone, {canonical:true})}${icon("arrow")}</span></button>`;
 }
-function domainMarkup(domain) {
+function domainMarkup(domain, index) {
   const destination = domain.destination || "protection";
   const nameKey = domain.name_key || "";
   const glyph = nameKey === "evidence.domain.network" ? "network" : nameKey === "evidence.domain.applications" ? "applications" : nameKey === "evidence.domain.devices" ? "devices" : nameKey === "evidence.domain.privacy" ? "privacy" : nameKey === "evidence.domain.system" ? "system" : "lock";
   const values = domain.copy_values || {};
   const name = copy(nameKey, values) || domain.name || copy("overview.domain.unnamed");
-  const context = copy(domain.context_key || "", values) || domain.context || copy("overview.domain.noContext");
-  return `<button class="domain-row" data-page="${esc(destination)}"><span class="domain-name"><span class="domain-icon">${icon(glyph)}</span><strong>${esc(name)}</strong></span><span class="domain-context">${esc(context)}</span><span class="domain-meta">${esc(copy("overview.domain.checks", {count: domain.checks ?? 0}))}</span><span class="domain-state">${status(domain.state, domain.tone, {canonical:true})}${icon("arrow")}</span></button>`;
+  const generic = ["overview.domain.secure", "overview.domain.protected", undefined, ""].includes(domain.context_key);
+  const context = generic && Number.isSafeInteger(domain.checks)
+    ? copy("overview.domain.checks", {count:domain.checks})
+    : copy(domain.context_key || "", values) || domain.context || copy("overview.domain.noContext");
+  return `<button class="domain-row" data-domain-row="${index}" data-page="${esc(destination)}"><span class="domain-name"><span class="domain-icon">${icon(glyph)}</span><strong>${esc(name)}</strong></span><span class="domain-context">${esc(context)}</span><span class="domain-meta">${esc(Number.isSafeInteger(domain.checks) ? copy("overview.domain.checks", {count: domain.checks}) : "")}</span><span class="domain-state">${status(domain.state, domain.tone, {canonical:true})}${icon("arrow")}</span></button>`;
 }
 function activityMarkup(item) {
   return `<article class="activity-row"><span class="activity-icon">${icon("activity")}</span><div class="activity-copy"><strong>${esc(item.title || copy("activity.unnamed"))}</strong><p class="activity-detail">${esc(item.detail || "")}</p></div><time class="activity-time">${esc(localizedTime(item.occurred_at, ""))}</time></article>`;
@@ -369,7 +435,7 @@ function activityMarkup(item) {
 function localizedTime(value, fallback = copy("ui.unavailable")) {
   if (!value) return fallback;
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString([], {dateStyle: "medium", timeStyle: "short"});
+  return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString(globalThis.GREYWARD_I18N?.locale || [], {dateStyle: "medium", timeStyle: "short"});
 }
 function deviationAction(row) {
   const accepted = row.accepted_deviation === true;
@@ -452,51 +518,109 @@ function tpmGuideMarkup(capability, read) {
   const label = {Available: "detected", Missing: "missing", Unusable: "unusable"}[capability] || "unknown";
   return `<section class="plain-section feature-section" id="tpm-guide" aria-labelledby="tpm-guide-title"><div class="feature-heading"><span class="feature-icon">${icon("devices")}</span><div><h2 id="tpm-guide-title" tabindex="-1">${esc(copy("devices.tpm.title"))}</h2><p class="section-meta">${esc(copy(`devices.tpm.${label}`))}</p></div></div><p>${esc(copy("devices.tpm.about"))}</p><p>${esc(copy("devices.tpm.enable"))}</p><p>${esc(copy("devices.tpm.enrollment"))}</p><p class="section-meta" data-tpm-guide-state role="status">${esc(guideRead ? copy("devices.tpm.read") : copy("devices.tpm.optional"))}</p>${guideRead ? "" : `<button class="text-button" data-tpm-guide-read>${esc(copy("devices.tpm.markRead"))}</button>`}</section>`;
 }
+// These deadlines come from the native evaluator. A fresh Guard heartbeat
+// does not renew the system snapshot it accompanies.
+function assessmentDeadline(route, data) {
+  if (route === "overview") return Date.parse((data?.overview || data)?.posture?.fresh_until);
+  const sections = data?.sections;
+  if (!Array.isArray(sections) || !sections.length) return NaN;
+  return Math.min(...sections.map(section => !Array.isArray(section?.rows) || !section.rows.length
+    ? NaN : Math.min(...section.rows.map(row => Date.parse(row?.technical?.fresh_until)))));
+}
+function assessmentCurrent(route, data) {
+  const overview = data?.overview || data;
+  const observed = Date.parse(route === "overview" ? overview?.posture?.evaluated_at : data?.generated_at);
+  const now = Date.now();
+  return observed <= now && now < assessmentDeadline(route, data)
+    && (route !== "overview" || (Array.isArray(overview?.domains) && overview.domains.length > 0));
+}
+// The six domain observations form a perimeter, never a numeric score.
+// Preserve the order of the adjacent, fully labelled domain list.
+function domainEmblem(domains) {
+  const size = domains.length;
+  const point = (angle, radius) => [70 + radius * Math.sin(angle), 70 - radius * Math.cos(angle)].map(x => x.toFixed(2)).join(" ");
+  const pointAt = (index, radius) => point(2 * Math.PI * index / size, radius);
+  const segments = size < 3 ? "" : domains.map((domain, index) => {
+    const color = tone(domain.tone || domain.state);
+    const label = copy(domain.name_key || "", domain.copy_values || {}) || domain.name || copy("overview.domain.unnamed");
+    return `<g class="signal-${color}" data-domain-segment="${index}"><title>${esc(label)} · ${esc(stateLabel(domain.state))}</title>
+      <path d="M${pointAt(index,64)} L${pointAt(index+1,64)} L${pointAt(index+1,50)} L${pointAt(index,50)}Z" fill="currentColor" opacity=".09"/>
+      <path d="M${pointAt(index,60)} L${pointAt(index+1,60)}" pathLength="100" stroke="currentColor" stroke-width="3" stroke-dasharray="0 4 92 4"/>
+      <circle cx="70" cy="10" r="1.5" transform="rotate(${360*index/size} 70 70)" fill="currentColor"/></g>`;
+  }).join("");
+  return `<div class="domain-emblem" aria-hidden="true">
+    <svg viewBox="0 0 140 140" fill="none" focusable="false">
+      <circle cx="70" cy="70" r="68" stroke="currentColor" stroke-width="2" stroke-dasharray="1 5.28" opacity=".45"/>
+      <circle cx="70" cy="70" r="41" stroke="currentColor" opacity=".18"/>${segments}
+    </svg><img src="./greyward-security-center.svg" alt="">
+  </div>`;
+}
 function overviewMarkup(data, digest = {}, guard = {}) {
   const overview = data.overview || data;
   const systemPosture = overview.posture || {state:"UNAVAILABLE", tone:"unavailable", message_key:"overview.posture.unavailable.message", care_key:"overview.posture.unavailable.care", evaluated_at:copy("ui.unknown")};
+  if (!assessmentCurrent("overview", overview)) {
+    return pageHeader(copy("overview.eyebrow"), t("nav.overview"), "",
+      actionButton(t("ui.refresh"), copy("overview.refresh.detail"), "secondary", "data-refresh", "refresh"))
+      + emptyState(t("checks.missing"), t("checks.missingCopy"), "evidence");
+  }
   const posture = applicationView.overviewPosture(systemPosture, guard);
-  const digestFindings = Array.isArray(digest.unresolved_findings) ? digest.unresolved_findings.map((item) => ({...item, state:"REVIEW NEEDED", tone:"review", summary:item.summary, context:copy("overview.digest.context"), destination:item.destination || "overview"})) : [];
+  const digestFindings = Array.isArray(digest.unresolved_findings) ? digest.unresolved_findings.map((item) => ({...item, state:"REVIEW NEEDED", tone:"review", summary:item.summary, context:copy("overview.digest.context"), destination:item.destination || "evidence"})) : [];
   const existingFindings = (overview.priority_findings || []).length ? overview.priority_findings : digestFindings;
   const findings = posture !== systemPosture ? [{title_key: "guard.overview.title", summary_key: "guard.overview.incomplete", destination: "protected-data"}, ...existingFindings] : existingFindings;
   const domains = applicationView.overviewDomains(overview.domains || [], guard);
   const next = findings[0];
   const remainingFindings = findings.slice(1);
   const postureValues = posture.copy_values || {};
-  const postureMessage = posture !== systemPosture ? copy("guard.overview.incomplete") : posture.state === "REVIEW NEEDED" ? copy("overview.posture.review.next") : copy(posture.message_key || "", postureValues) || posture.message || copy("overview.posture.unavailable.message");
+  const postureMessage = posture !== systemPosture ? copy("guard.overview.incomplete") : posture.state === "REVIEW NEEDED" && posture.tone !== "action" ? copy(next ? "overview.posture.review.next" : "overview.reviewChecks") : copy(posture.message_key || "", postureValues) || posture.message || copy("overview.posture.unavailable.message");
   const nextValues = next?.copy_values || {};
   const nextTitle = next ? (copy(next.title_key || "", nextValues) || next.title || copy("overview.finding.unnamed")) : "";
   const nextSummary = next ? (copy(next.summary_key || "", nextValues) || next.summary || copy("overview.finding.noSummary")) : "";
-  const limited = Number(overview.metrics?.unavailable || 0) > 0 && ["PROTECTED", "SECURE"].includes(posture.state);
+  const limited = Number(overview.metrics?.unavailable) > 0 || domains.some(domain =>
+    ["UNKNOWN", "UNAVAILABLE", "STALE"].includes(domain.state));
+  const settled = !limited && ["PROTECTED", "SECURE"].includes(posture.state)
+    && domains.some(domain => ["PROTECTED","SECURE"].includes(domain.state))
+    && domains.every(domain => ["PROTECTED","SECURE","NOT APPLICABLE"].includes(domain.state));
   const nextAction = next?.destination === "updates"
     ? "data-review-updates"
     : `data-page="${esc(normalizePage(next?.destination || "system"))}"`;
-  const decision = next ? `<div class="brief-decision"><div class="eyebrow">${esc(t("overview.next"))}</div><h2>${esc(nextTitle)}</h2><p>${esc(nextSummary)}</p>${actionButton(copy("overview.reviewAction", {name: nextTitle}), copy("overview.reviewAction.detail"), "primary", nextAction, "arrow")}</div>` : `<div class="brief-decision ${posture.state === "UNAVAILABLE" || limited ? "review" : "calm"}"><div class="eyebrow">${esc(t("overview.next"))}</div><h2>${esc(copy(posture.state === "UNAVAILABLE" ? "overview.unavailable.title" : limited ? "overview.limited.title" : "overview.noAction.title"))}</h2>${actionButton(t("overview.viewSystem"), copy("overview.viewSystem.detail"), "secondary", 'data-page="system"', "shield")}</div>`;
+  const decision = next ? `<div class="brief-decision"><div class="eyebrow">${esc(t("overview.next"))}</div><h2>${esc(nextTitle)}</h2><p>${esc(nextSummary)}</p>${actionButton(copy("overview.reviewAction", {name: nextTitle}), copy("overview.reviewAction.detail"), "primary", nextAction, "arrow")}</div>` : `<div class="brief-decision ${settled ? "calm" : "review"}"><div class="eyebrow">${esc(t("overview.next"))}</div><h2>${esc(copy(posture.state === "UNAVAILABLE" ? "overview.unavailable.title" : limited ? "overview.limited.title" : settled ? "overview.noAction.title" : "overview.reviewChecks"))}</h2>${actionButton(t("overview.viewSystem"), copy("overview.viewSystem.detail"), "secondary", 'data-page="system"', "shield")}</div>`;
   const findingsSection = remainingFindings.length ? `<section class="overview-section priority-section"><div class="section-heading"><div><div class="eyebrow">${esc(copy("overview.more.eyebrow"))}</div><h2>${esc(copy("overview.more.count", {count: remainingFindings.length}))}</h2></div></div><div class="finding-list">${remainingFindings.map((finding, index) => findingMarkup(finding, index + 2)).join("")}</div></section>` : "";
   const setupNote = (tpmGuideReadThisSession || overview.tpm_guide_read !== false) ? "" : `<section class="overview-protection"><span class="guard-item-icon" aria-hidden="true">${icon("devices")}</span><div><strong>${esc(copy("devices.tpm.intro"))}</strong><p>${esc(copy("devices.tpm.optional"))}</p></div><button class="text-button" data-tpm-guide-open>${esc(copy("devices.tpm.learn"))} ${icon("arrow")}</button></section>`;
   const administration = `<section class="overview-protection"><span class="guard-item-icon" aria-hidden="true">${icon("terminal")}</span><div><strong>${esc(copy("administration.title"))}</strong><p>${esc(copy("administration.copy"))}</p><p id="administration-status" role="status"></p></div><button class="secondary" data-administration-open disabled>${esc(copy("administration.open"))}</button></section>`;
-  return `${pageHeader(copy("overview.eyebrow"), t("nav.overview"), "", actionButton(t("ui.refresh"), copy("overview.refresh.detail"), "secondary", "data-refresh", "refresh"))}<section class="overview-brief tone-${tone(posture.tone)}"><div class="brief-index"><div class="eyebrow">${esc(copy("overview.posture.eyebrow"))}</div></div><div class="brief-main"><div class="brief-state"><div class="eyebrow">${esc(copy("design.overview.scope"))}</div><h2>${esc(copy(`design.posture.${posture.state === "SECURE" ? "secure" : posture.state === "PROTECTED" ? "protected" : posture.state === "REVIEW NEEDED" ? "review" : "unavailable"}`))}</h2></div>${posture.state === "REVIEW NEEDED" ? "" : `<p>${esc(postureMessage)}</p>`}<div class="brief-context"><span>${esc(copy(posture.care_key || "", postureValues) || posture.care || copy("overview.posture.unavailable.care"))}</span><time>${esc(t("ui.checked", {time: localizedTime(posture.evaluated_at, copy("ui.unknown"))}))}</time></div></div>${decision}</section>${findingsSection}<section id="guard-overview" aria-live="polite">${applicationView.overviewSummary(guard)}</section><div class="overview-lower product-overview"><section class="overview-section domain-section"><div class="section-heading"><div><div class="eyebrow">${esc(copy("overview.domains.eyebrow"))}</div><h2>${esc(copy("overview.domains.title"))}</h2></div><button class="text-button" data-page="system">${esc(copy("overview.domains.action"))} ${icon("arrow")}</button></div><div class="domain-list">${domains.map(domainMarkup).join("")}</div></section>${setupNote}${administration}${overviewActivitySection(overview, digest)}</div>`;
+  return `${pageHeader(copy("overview.eyebrow"), t("nav.overview"), "", actionButton(t("ui.refresh"), copy("overview.refresh.detail"), "secondary", "data-refresh", "refresh"))}<section class="overview-brief tone-${tone(posture.tone)}">${domainEmblem(domains)}<div class="brief-main"><div class="brief-state"><div class="eyebrow">${esc(copy("design.overview.scope"))}</div><h2>${esc(copy(`design.posture.${posture.tone === "action" ? "action" : posture.state === "SECURE" ? "secure" : posture.state === "PROTECTED" ? "protected" : posture.state === "REVIEW NEEDED" ? "review" : "unavailable"}`))}</h2></div>${posture.state === "REVIEW NEEDED" && posture.tone !== "action" ? "" : `<p>${esc(postureMessage)}</p>`}<div class="brief-context"><span>${esc(["SECURE","PROTECTED"].includes(posture.state) && !limited ? "" : copy(posture.care_key || "", postureValues) || posture.care || copy("overview.posture.unavailable.care"))}</span><time>${esc(t("ui.checked", {time: localizedTime(posture.evaluated_at, copy("ui.unknown"))}))}</time></div></div>${decision}</section><div data-overview-findings>${findingsSection}</div><section id="guard-overview" aria-live="polite">${applicationView.overviewSummary(guard)}</section><div class="overview-lower product-overview"><section class="overview-section domain-section"><div class="section-heading"><div><div class="eyebrow">${esc(copy("overview.domains.eyebrow"))}</div><h2>${esc(copy("overview.domains.title"))}</h2></div><button class="text-button" data-page="system">${esc(copy("overview.domains.action"))} ${icon("arrow")}</button></div><div class="domain-list">${domains.map(domainMarkup).join("")}</div></section>${setupNote}${administration}${overviewActivitySection(overview, digest)}</div>`;
 }function plainSection(eyebrow, title, rows, glyph) { return `<section class="plain-section"><div class="section-heading"><div><div class="eyebrow">${esc(eyebrow)}</div><h2>${esc(title)}</h2></div></div>${rows.length ? rows.map((row) => statusRow(row, true)).join("") : emptyState(copy("ui.unavailable"), copy("ui.unavailableCopy"), glyph)}</section>`; }
 
 function secureDnsMarkup(dns) {
   const state = String(dns.effective_policy || "UNAVAILABLE");
   const transport = String(dns.effective_transport || "UNKNOWN");
-  const mode = String(dns.desired_policy || "Automatic");
+  const mode = String(dns.desired_policy || "");
   const toneName = state === "SecureProvider" ? "positive" : state === "VPNOwned" ? "neutral" : state === "CompatibilityFallback" ? "review" : "unavailable";
   const options = [["Automatic", "network.dns.mode.automatic"], ["Privacy", "network.dns.mode.privacy"], ["NetworkDefault", "network.dns.mode.networkDefault"]].map(([value, labelKey]) => `<option value="${value}"${value === mode ? " selected" : ""}>${esc(copy(labelKey))}</option>`).join("");
-  const chain = (dns.provider_order || ["quad9", "controld", "adguard"]).map((value) => ({quad9:"Quad9", controld:"Control D", adguard:"AdGuard"}[value] || value)).join(" \u2192 ");
+  const chain = (Array.isArray(dns.provider_order) ? dns.provider_order : []).map((value) => ({quad9:"Quad9", controld:"Control D", adguard:"AdGuard"}[value] || value)).join(" \u2192 ");
   const stateKey = {SecureProvider:"network.dns.state.secure", VPNOwned:"network.dns.state.vpn", CompatibilityFallback:"network.dns.state.fallback"}[state] || "network.dns.state.unavailable";
-  const detail = dns.degradation_reason ? copy("network.dns.detail.degraded") : (dns.effective_owner === "VPN" ? copy("network.dns.detail.vpn") : copy(dns.public_scope === "system" && state === "SecureProvider" ? "network.dns.detail.split" : "network.dns.detail.measured"));
+  const detail = toneName === "unavailable" ? copy("dns.noObservation") : dns.degradation_reason ? copy("network.dns.detail.degraded") : (dns.effective_owner === "VPN" ? copy("network.dns.detail.vpn") : copy(dns.public_scope === "system" && state === "SecureProvider" ? "network.dns.detail.split" : "network.dns.detail.measured"));
   const facts = `<p>${esc(copy("network.dns.facts", {transport, validation:dns.validation || copy("network.dns.unknown"), provider:dns.provider || copy("network.dns.unknown")}))}</p>`;
-  const readOnly = dns.runtime_mutation === "DISABLED_READ_ONLY";
-  return `<section class="secure-dns-panel tone-${toneName}"><div><div class="eyebrow">${esc(copy("network.dns.eyebrow"))}</div><h3>${esc(copy(stateKey))}</h3><p>${esc(detail)}</p><div class="secure-dns-facts"><span><b>${esc(copy("network.dns.configuredMode"))}</b> ${esc(copy({Automatic:"network.dns.mode.automatic", Privacy:"network.dns.mode.privacy", NetworkDefault:"network.dns.mode.networkDefault"}[mode] || "network.dns.unknown"))}</span><span><b>${esc(copy("network.dns.failoverChain"))}</b> ${esc(chain)}</span></div>${technicalDisclosure(copy("network.dns.resolverDetails"), "", facts)}</div><div class="secure-dns-controls"><label for="secure-dns-mode">${esc(copy("network.dns.modeLabel"))}</label><select id="secure-dns-mode" data-secure-dns-mode${readOnly ? ' disabled aria-disabled="true"' : ""}>${options}</select><button class="text-button" data-secure-dns-retry${readOnly ? ' disabled aria-disabled="true"' : ""}>${esc(copy("network.dns.retry"))} ${icon("refresh")}</button><small>${esc(readOnly ? copy("network.dns.readOnly") : copy("network.dns.verifyAfterChange"))}</small></div></section>`;
+  const configured = ["Automatic", "Privacy", "NetworkDefault"].includes(mode);
+  const readOnly = !configured || dns.runtime_mutation !== "ENABLED";
+  return `<section class="secure-dns-panel tone-${toneName}"><div><div class="eyebrow">${esc(copy("network.dns.eyebrow"))}</div><h3>${esc(copy(stateKey))}</h3><p>${esc(detail)}</p><div class="secure-dns-facts"><span><b>${esc(copy("network.dns.configuredMode"))}</b> ${esc(copy({Automatic:"network.dns.mode.automatic", Privacy:"network.dns.mode.privacy", NetworkDefault:"network.dns.mode.networkDefault"}[mode] || "network.dns.unknown"))}</span><span><b>${esc(copy("network.dns.failoverChain"))}</b> ${esc(chain || copy("network.dns.unknown"))}</span></div>${technicalDisclosure(copy("network.dns.resolverDetails"), "", facts)}</div><div class="secure-dns-controls"><label for="secure-dns-mode">${esc(copy("network.dns.modeLabel"))}</label><select id="secure-dns-mode" data-secure-dns-mode${readOnly ? ' disabled aria-disabled="true"' : ""}>${configured ? "" : `<option selected disabled>${esc(copy("network.dns.unknown"))}</option>`}${options}</select><button class="text-button" data-secure-dns-retry${readOnly ? ' disabled aria-disabled="true"' : ""}>${esc(copy("network.dns.retry"))} ${icon("refresh")}</button><small>${esc(readOnly ? copy("network.dns.readOnly") : copy("network.dns.verifyAfterChange"))}</small></div></section>`;
 }
 
 function networkProtectionMarkup(data) {
   const opensnitch = data.opensnitch || {};
   const linkState = String(opensnitch.state || "UNAVAILABLE").toUpperCase();
-  const healthState = String(opensnitch.health?.state || linkState).toUpperCase();
-  const healthFreshness = String(opensnitch.health?.freshness || "FRESH").toUpperCase();
+  const healthState = String(opensnitch.health?.state || "UNKNOWN").toUpperCase();
+  const policy = data.policy || {};
+  const policyState = ["LOADED", "DEGRADED", "STALE"].includes(policy.state) ? policy.state : "UNAVAILABLE";
+  const defaultAction = ["allow", "deny", "reject"].includes(policy.default_action) ? policy.default_action : "unknown";
+  const policyKnown = policy.ok === true && defaultAction !== "unknown" && Number.isSafeInteger(policy.custom_rules) && policy.custom_rules >= 0;
+  const policyConfirmed = policyKnown && policyState === "LOADED" && policy.recovery_degraded === false;
+  const policyDetail = policyKnown
+    ? copy("network.policy.summary", {action:copy("network.policy." + defaultAction), count:policy.custom_rules})
+    : copy("network.policy.unavailable");
+  const policyStatus = statusRow({label:copy("network.policy.label"), value:copy("network.policy." + policyState.toLowerCase()),
+    tone:policyConfirmed ? "positive" : "review",
+    detail:policyDetail + (policy.recovery_degraded ? " · " + copy("network.policy.recovery") : "")}, true);
+  const healthFreshness = String(opensnitch.health?.freshness || "UNKNOWN").toUpperCase();
   const firewalld = data.firewalld || {};
   const dns = data.secure_dns || {};
   const applications = data.applications || [];
@@ -507,20 +631,32 @@ function networkProtectionMarkup(data) {
   const firewallState = String(firewalld.state || "UNAVAILABLE").toUpperCase();
   const dnsState = String(dns.effective_policy || "UNAVAILABLE").toUpperCase();
   const firewallZone = String(firewalld.zone || "").trim().toUpperCase();
-  const firewallUnavailable = !firewalld.state || ["UNAVAILABLE", "UNKNOWN", "FAILED", "INACTIVE"].includes(firewallState) || !firewallZone || ["UNKNOWN", "NO ZONE REPORTED", "UNAVAILABLE"].includes(firewallZone);
-  const dnsDegraded = ["UNAVAILABLE", "UNKNOWN", "NONE", "COMPATIBILITYFALLBACK"].includes(dnsState);
+  const firewallUnavailable = firewallState !== "AVAILABLE" ||
+    !["PUBLIC","TRUSTED","HOME","WORK","DROP","BLOCK","EXTERNAL","DMZ"].includes(firewallZone);
+  const dnsDegraded = !["SECUREPROVIDER", "VPNOWNED"].includes(dnsState) || Boolean(dns.degradation_reason);
   const opensnitchDegraded = linkState === "DEGRADED" || healthState === "DEGRADED" || healthFreshness === "STALE";
-  const overallState = linkState === "UNAVAILABLE" || firewallUnavailable ? "UNAVAILABLE" : opensnitchDegraded || dnsDegraded ? "NEEDS ATTENTION" : "PROTECTED";
+  const serviceUnknown = !["OPERATING","DEGRADED"].includes(linkState)
+    || !["IDLE","ACTIVE","DEGRADED"].includes(healthState)
+    || !["FRESH","STALE"].includes(healthFreshness);
+  const overallState = serviceUnknown || firewallUnavailable ? "UNAVAILABLE"
+    : opensnitchDegraded || dnsDegraded || !policyConfirmed || opensnitch.health?.healthy !== true ? "NEEDS ATTENTION" : "PROTECTED";
   const connectionHeadline = overallState === "PROTECTED" ? copy("network.protection.protected") : overallState === "NEEDS ATTENTION" ? copy("network.protection.attention") : copy("network.protection.unavailable");
-  const healthLabel = healthState === "IDLE" && linkState === "OPERATING" && healthFreshness !== "STALE" ? copy("network.protection.visibility.ready") : healthState === "UNAVAILABLE" || linkState === "UNAVAILABLE" ? copy("network.protection.visibility.unavailable") : healthState === "DEGRADED" || linkState === "DEGRADED" || healthFreshness === "STALE" ? copy("network.protection.visibility.degraded") : copy("network.protection.visibility.active");
-  const statusMessage = linkState === "UNAVAILABLE" ? copy("network.protection.detail.unavailable") : firewallUnavailable ? copy("network.protection.firewallUnavailable") : opensnitchDegraded ? (opensnitch.health?.detail || opensnitch.detail || copy("network.protection.detail.degraded")) : dnsDegraded ? copy("network.protection.detail.dnsDegraded", {reason: dns.degradation_reason || copy("network.dns.unknown")}) : copy("network.protection.detail.active");
+  const healthLabel = serviceUnknown ? copy("network.protection.visibility.unavailable")
+    : opensnitchDegraded || opensnitch.health?.healthy !== true ? copy("network.protection.visibility.degraded")
+    : copy(healthState === "IDLE" ? "network.protection.visibility.ready" : "network.protection.visibility.active");
+  const statusMessage = serviceUnknown ? copy("network.protection.detail.unavailable")
+    : firewallUnavailable ? copy("network.protection.firewallUnavailable")
+    : opensnitchDegraded || opensnitch.health?.healthy !== true ? (opensnitch.health?.detail || opensnitch.detail || copy("network.protection.detail.degraded"))
+    : !policyConfirmed ? copy("policy.review")
+    : dnsDegraded ? copy("network.protection.detail.dnsDegraded", {reason: dns.degradation_reason || copy("network.dns.unknown")})
+    : copy("network.protection.detail.active");
   const zone = String(firewalld.zone || "").trim().toLowerCase();
   const zoneControls = zone === "trusted"
     ? `<span class="network-zone-current">${esc(copy("network.protection.trustedActive"))}</span>${actionButton(copy("network.protection.restorePublic"), copy("network.protection.restorePublicDetail"), "secondary", 'data-zone="public"', "network")}`
     : zone === "public"
       ? `${actionButton(copy("network.protection.trust"), copy("network.protection.trustDetail"), "secondary", 'data-zone="trusted"', "lock")}<span class="network-zone-current">${esc(copy("network.protection.publicActive"))}</span>`
       : `${actionButton(copy("network.protection.trust"), copy("network.protection.trustDetail"), "secondary", 'data-zone="trusted"', "lock")}${actionButton(copy("network.protection.restorePublic"), copy("network.protection.restorePublicDetail"), "secondary", 'data-zone="public"', "network")}`;
-  const controls = firewalld.interface ? `<div class="action-stack">${zoneControls}</div>` : emptyState(copy("network.protection.noConnection"), copy("network.protection.noConnectionCopy"), "network");
+  const controls = firewalld.interface && !firewallUnavailable ? `<div class="action-stack">${zoneControls}</div>` : emptyState(copy("network.protection.noConnection"), copy("network.protection.noConnectionCopy"), "network");
   const appRows = applications.length ? applications.map((item) => `<article class="network-app-row"><div class="network-app-title">${networkIdentityMark("application", [item.application, item.executable])}<div><strong>${esc(item.application || copy("network.protection.unknownApplication"))}</strong><small>${esc(item.executable || copy("network.protection.pathUnavailable"))}</small></div></div><div class="network-app-metrics"><span><b>${esc(item.allowed ?? 0)}</b> ${esc(copy("network.protection.allowed"))}</span><span><b>${esc(item.blocked ?? 0)}</b> ${esc(copy("network.protection.blocked"))}</span><span><b>${esc(item.unknown ?? 0)}</b> ${esc(copy("network.protection.unknown"))}</span></div><div class="network-app-destinations">${(item.destinations || []).slice(0, 4).map((destination) => `<span class="network-destination-chip">${networkDestinationIdentity(destination)}<span>${esc(destination)}</span></span>`).join("") || `<span>${esc(copy("network.protection.noDestination"))}</span>`}</div>${mutationAvailable && item.executable ? `<div class="network-app-actions"><button class="text-button" data-network-set data-application="${esc(item.executable)}" data-network-action="allow">${esc(copy("network.protection.alwaysAllow"))} ${icon("arrow")}</button><button class="text-button" data-network-set data-application="${esc(item.executable)}" data-network-action="deny">${esc(copy("network.protection.alwaysBlock"))} ${icon("arrow")}</button></div>` : ""}</article>`).join("") : emptyState(
     linkState === "UNAVAILABLE" ? copy("network.protection.visibility.unavailable") : copy("network.protection.noActivity"),
     linkState === "UNAVAILABLE" ? copy("network.protection.detail.unavailable") : copy("network.protection.noActivityCopy"),
@@ -529,7 +665,7 @@ function networkProtectionMarkup(data) {
   const ruleRows = rules.length ? rules.map((rule) => `<article class="network-rule-row"><div><strong>${esc(rule.name || copy("network.protection.connectionRule"))}</strong><p class="network-rule-scope"><span class="network-activity-identity">${networkIdentityMark("application", rule.scope?.application)}<span>${esc(rule.scope?.application || copy("network.protection.allApplications"))}</span></span>${rule.scope?.destination ? ` \u00b7 <span class="network-activity-identity">${networkDestinationIdentity(rule.scope.destination.host || rule.scope.destination.ip || copy("network.protection.noDestination"))}<span>${esc(rule.scope.destination.host || rule.scope.destination.ip || copy("network.protection.noDestination"))}${rule.scope.destination.port ? `:${esc(rule.scope.destination.port)}` : ""}</span></span>` : ""}</p></div>${status(rule.action || "UNKNOWN", rule.action === "ALLOW" ? "allowed" : "review")}${rule.mutable ? `<button class="text-button" data-network-remove data-rule-id="${esc(rule.id)}" title="${esc(copy("network.protection.removeRuleDetail"))}">${esc(copy("network.protection.removeRule"))} ${icon("clean")}</button>` : `<span class="network-readonly">${esc(copy("network.protection.managedElsewhere"))}</span>`}</article>`).join("") : emptyState(copy("network.protection.noRules"), linkState === "UNAVAILABLE" ? copy("network.protection.noRulesUnavailable") : copy("network.protection.noRulesCopy"), "shield");
   const capabilityDetails = `${statusRow({label:copy("network.protection.capability.installed"),value:opensnitch.capabilities?.installed ? "INSTALLED" : "UNAVAILABLE",tone:opensnitch.capabilities?.installed ? "positive" : "unavailable",detail:copy("network.protection.capability.installedDetail")}, true)}${statusRow({label:copy("network.protection.capability.activity"),value:opensnitch.capabilities?.activity && linkState === "OPERATING" ? "AVAILABLE" : "UNAVAILABLE",tone:opensnitch.capabilities?.activity && linkState === "OPERATING" ? "positive" : "unavailable",detail:copy("network.protection.capability.activityDetail")}, true)}${statusRow({label:copy("network.protection.capability.rules"),value:mutationAvailable ? "AVAILABLE" : "UNAVAILABLE",tone:mutationAvailable ? "positive" : "unavailable",detail:mutationAvailable ? copy("network.protection.capability.rulesAvailable") : copy("network.protection.capability.rulesUnavailable")}, true)}`;
   const actionStatus = data.probe_feedback || networkActionState.feedback || (opensnitch.capabilities?.interactive_prompts === "DEFERRED" ? copy("network.protection.interactiveDeferred") : statusMessage);
-  return `${pageHeader(copy("network.protection.eyebrow"), copy("network.protection"), copy("network.protection.copy"), actionButton(copy("ui.refresh"), copy("network.protection.refresh"), "secondary", "data-refresh", "refresh") + actionButton(copy("network.protection.test"), copy("network.protection.testDetail"), "secondary", "data-network-probe", "network"))}<section class="network-protection-hero tone-${tone(overallState)}"><div><h2>${esc(connectionHeadline)}</h2><p>${esc(overallState === "PROTECTED" ? copy("network.protection.detail.protected") : overallState === "UNAVAILABLE" ? copy("design.network.unavailable") : copy("design.network.attention"))}</p></div></section><section class="network-protection-grid"><article class="network-capability-card"><div class="eyebrow">${esc(copy("network.protection.appControl"))}</div><h3>${esc(healthLabel)}</h3>${technicalDisclosure(copy("ui.technical"), "", `<p>${esc(statusMessage)}</p>`)}<button class="text-button" data-page="activity">${esc(copy("network.protection.viewActivity"))} ${icon("arrow")}</button></article><article class="network-capability-card"><div class="eyebrow">${esc(copy("network.protection.firewallControl"))}</div><h3>${esc(firewalld.zone || copy("network.protection.noZone"))}</h3><p>${esc(copy("network.protection.firewallBoundary"))}</p><div class="network-card-actions">${controls}</div></article></section>${secureDnsMarkup(dns)}<div class="network-action-status" id="network-action-status" role="status" aria-live="polite">${esc(actionStatus)}</div><section class="plain-section network-applications-section"><div class="section-heading"><div><div class="eyebrow">${esc(copy("network.protection.appControl"))}</div><h2>${esc(copy("network.protection.observedApplications"))}</h2></div><span class="section-meta">${esc(applications.length)}</span></div><div class="network-app-list">${appRows}</div></section><section class="plain-section"><button class="text-button" data-page="network-rules">${esc(copy("network.rules.title"))} ${icon("arrow")}</button></section>${technicalDisclosure(copy("network.protection.savedRules"), rules.length, `<div class="network-rule-list">${ruleRows}</div>`)}${technicalDisclosure(copy("network.protection.capability"), "", capabilityDetails)}`;
+  return `${pageHeader(copy("network.protection.eyebrow"), copy("network.protection"), copy("network.protection.copy"), actionButton(copy("ui.refresh"), copy("network.protection.refresh"), "secondary", "data-refresh", "refresh") + actionButton(copy("network.protection.test"), copy("network.protection.testDetail"), "secondary", "data-network-probe", "network"))}<section class="network-protection-hero tone-${tone(overallState)}"><div><h2>${esc(connectionHeadline)}</h2><p>${esc(overallState === "PROTECTED" ? copy("network.protection.detail.protected") : overallState === "UNAVAILABLE" ? copy("design.network.unavailable") : copy("design.network.attention"))}</p></div></section>${policyStatus}<section class="network-protection-grid"><article class="network-capability-card"><div class="eyebrow">${esc(copy("network.protection.appControl"))}</div><h3>${esc(healthLabel)}</h3>${technicalDisclosure(copy("ui.technical"), "", `<p>${esc(statusMessage)}</p>`)}<button class="text-button" data-page="activity">${esc(copy("network.protection.viewActivity"))} ${icon("arrow")}</button></article><article class="network-capability-card"><div class="eyebrow">${esc(copy("network.protection.firewallControl"))}</div><h3>${esc(firewalld.zone || copy("network.protection.noZone"))}</h3><p>${esc(copy("network.protection.firewallBoundary"))}</p><div class="network-card-actions">${controls}</div></article></section>${secureDnsMarkup(dns)}<div class="network-action-status" id="network-action-status" role="status" aria-live="polite">${esc(actionStatus)}</div><section class="plain-section network-applications-section"><div class="section-heading"><div><div class="eyebrow">${esc(copy("network.protection.appControl"))}</div><h2>${esc(copy("network.protection.observedApplications"))}</h2></div><span class="section-meta">${esc(applications.length)}</span></div><div class="network-app-list">${appRows}</div></section><section class="plain-section"><button class="text-button" data-page="network-rules">${esc(copy("network.rules.title"))} ${icon("arrow")}</button></section>${technicalDisclosure(copy("network.protection.savedRules"), rules.length, `<div class="network-rule-list">${ruleRows}</div>`)}${technicalDisclosure(copy("network.protection.capability"), "", capabilityDetails)}`;
 }
 function threatEventMarkup(item, focused = false) {
   const destination = item.destination || {};
@@ -542,14 +678,28 @@ function threatEventMarkup(item, focused = false) {
 }
 function threatProtectionMarkup(data) {
   const threat = data || {};
-  const state = String(threat.state || "ERROR").toUpperCase();
+  const reported = String(threat.state || "UNKNOWN").toUpperCase();
+  const age = Date.now() - Date.parse(threat.last_successful_update);
+  const count = Number.isSafeInteger(threat.indicator_count) && threat.indicator_count >= 0 ? threat.indicator_count : null;
+  const valid = reported === "DISABLED" ? threat.enabled === false :
+    threat.enabled === true && ["READY", "EMPTY", "STALE"].includes(reported);
+  const state = !valid ? "UNAVAILABLE" : reported === "DISABLED" ? reported :
+    !(age >= 0 && age < 86400000) || reported === "STALE" ? "STALE" :
+    count === null || (reported === "EMPTY") !== (count === 0) ? "UNAVAILABLE" : reported;
+  const unknown = state === "UNAVAILABLE";
+  const missing = () => emptyState(copy("ui.unavailable"), copy("network.threats.unavailable"), "network");
+  if (unknown && !threat.recent_blocked_connections?.length && !threat.exceptions?.length) {
+    return pageHeader(copy("network.threats.eyebrow"), copy("network.threats"), copy("network.threats.copy"),
+      actionButton(copy("ui.refresh"), copy("network.protection.refresh"), "secondary", "data-refresh", "refresh"))
+      + emptyState(copy("network.threats.unavailable"), copy("feed.noReport"), "network");
+  }
   const recent = Array.isArray(threat.recent_blocked_connections) ? threat.recent_blocked_connections : [];
   const exceptions = Array.isArray(threat.exceptions) ? threat.exceptions : [];
-  const exceptionRows = exceptions.length ? exceptions.map((rule) => `<article class="network-rule-row"><div><strong>${esc(rule.name || copy("network.threats.exceptions"))}</strong><p>${esc(rule.scope?.application || copy("network.protection.unknownApplication"))} \u00b7 ${esc(rule.scope?.destination?.ip || "")}:${esc(rule.scope?.destination?.port || "")}</p></div><button class="text-button" data-network-remove data-rule-id="${esc(rule.id)}">${esc(copy("network.threats.revoke"))} ${icon("clean")}</button></article>`).join("") : emptyState(copy("network.threats.noExceptions"), copy("network.threats.noExceptionsCopy"), "shield");
-  const recentRows = recent.length ? recent.map((item) => threatEventMarkup(item, String(item.event_id) === focusedThreatEventId)).join("") : emptyState(copy("network.threats.empty"), copy("network.threats.emptyCopy"), "network");
-  const statusText = state === "DISABLED" ? copy("network.threats.disabled") : state === "READY" || state === "EMPTY" ? copy("network.threats.enabled") : copy("network.threats.unavailable");
-  const toggle = actionButton(state === "DISABLED" ? copy("network.threats.enable") : copy("network.threats.disable"), copy("network.threats.action"), state === "DISABLED" ? "primary" : "secondary", "data-threat-toggle", state === "DISABLED" ? "shield" : "clean");
-  return `${pageHeader(copy("network.threats.eyebrow"), copy("network.threats"), copy("network.threats.copy"), actionButton(copy("ui.refresh"), copy("network.protection.refresh"), "secondary", "data-refresh", "refresh"))}<section class="network-threat-hero tone-${tone(state)}"><div><div class="eyebrow">${esc(copy("network.threats.state"))}</div><h2>${esc(stateLabel(state))}</h2><p>${esc(statusText)}</p><div class="network-card-actions">${toggle}</div></div><div class="network-threat-facts"><span><b>${esc(copy("network.threats.provider"))}</b> Feodo</span><span><b>${esc(copy("network.threats.indicators"))}</b> ${esc(threat.indicator_count ?? 0)}</span><span><b>${esc(copy("network.threats.lastUpdate"))}</b> ${esc(threat.last_successful_update || copy("ui.unavailable"))}</span></div></section><div class="network-action-status" id="network-action-status" role="status" aria-live="polite">${esc(networkActionState.feedback || (focusedThreatEventId ? copy("network.threats.focused") : ""))}</div><section class="plain-section"><div class="section-heading"><div><div class="eyebrow">${esc(copy("network.threats.recent"))}</div><h2>${esc(copy("network.threats.recent"))}</h2></div><span class="section-meta">${esc(recent.length)}</span></div><div class="network-threat-list">${recentRows}</div></section><section class="plain-section"><div class="section-heading"><div><div class="eyebrow">${esc(copy("network.threats.exceptions"))}</div><h2>${esc(copy("network.threats.exceptions"))}</h2></div><span class="section-meta">${esc(exceptions.length)}</span></div><div class="network-rule-list">${exceptionRows}</div></section>`;
+  const exceptionRows = !exceptions.length && (unknown || !Array.isArray(threat.exceptions)) ? missing() : exceptions.length ? exceptions.map((rule) => `<article class="network-rule-row"><div><strong>${esc(rule.name || copy("network.threats.exceptions"))}</strong><p>${esc(rule.scope?.application || copy("network.protection.unknownApplication"))} \u00b7 ${esc(rule.scope?.destination?.ip || "")}:${esc(rule.scope?.destination?.port || "")}</p></div><button class="text-button" data-network-remove data-rule-id="${esc(rule.id)}">${esc(copy("network.threats.revoke"))} ${icon("clean")}</button></article>`).join("") : emptyState(copy("network.threats.noExceptions"), copy("network.threats.noExceptionsCopy"), "shield");
+  const recentRows = !recent.length && (unknown || !Array.isArray(threat.recent_blocked_connections)) ? missing() : recent.length ? recent.map((item) => threatEventMarkup(item, String(item.event_id) === focusedThreatEventId)).join("") : emptyState(copy("network.threats.empty"), copy("network.threats.emptyCopy"), "network");
+  const statusText = state === "DISABLED" ? copy("network.threats.disabled") : state === "STALE" ? copy("feed.stale") : state === "EMPTY" ? copy("feed.empty") : state === "READY" ? copy("feed.loaded") : copy("network.threats.unavailable");
+  const toggle = unknown ? "" : actionButton(state === "DISABLED" ? copy("network.threats.enable") : copy("network.threats.disable"), copy("network.threats.action"), state === "DISABLED" ? "primary" : "secondary", `data-threat-toggle="${state === "DISABLED"}"`, state === "DISABLED" ? "shield" : "clean");
+  return `${pageHeader(copy("network.threats.eyebrow"), copy("network.threats"), copy("network.threats.copy"), actionButton(copy("ui.refresh"), copy("network.protection.refresh"), "secondary", "data-refresh", "refresh"))}<section class="network-threat-hero tone-${tone(state)}"><div><div class="eyebrow">${esc(copy("network.threats.state"))}</div><h2>${esc(state === "EMPTY" ? copy("feed.noEntries") : state === "READY" ? copy("feed.ready") : stateLabel(state))}</h2><p>${esc(statusText)}</p><div class="network-card-actions">${toggle}</div></div><div class="network-threat-facts"><span><b>${esc(copy("network.threats.provider"))}</b> Feodo</span><span><b>${esc(copy("network.threats.indicators"))}</b> ${esc(unknown ? copy("ui.unavailable") : count ?? copy("ui.unavailable"))}</span><span><b>${esc(copy("network.threats.lastUpdate"))}</b> ${esc(localizedTime(threat.last_successful_update, copy("ui.unavailable")))}</span></div></section><div class="network-action-status" id="network-action-status" role="status" aria-live="polite">${esc(networkActionState.feedback || (focusedThreatEventId ? copy("network.threats.focused") : ""))}</div><section class="plain-section"><div class="section-heading"><div><h2>${esc(copy("network.threats.recent"))}</h2></div><span class="section-meta">${esc((unknown && !recent.length) || !Array.isArray(threat.recent_blocked_connections) ? "—" : recent.length)}</span></div><div class="network-threat-list">${recentRows}</div></section><section class="plain-section"><div class="section-heading"><div><h2>${esc(copy("network.threats.exceptions"))}</h2></div><span class="section-meta">${esc((unknown && !exceptions.length) || !Array.isArray(threat.exceptions) ? "—" : exceptions.length)}</span></div><div class="network-rule-list">${exceptionRows}</div></section>`;
 }
 function networkActivityDestination(item) {
   const destination = item?.destination || {};
@@ -667,6 +817,8 @@ function networkActivityStatusText() {
     : copy("network.activity.updating");
   return [
     status,
+    networkActivityState.paused && networkActivityState.state !== "OPERATING"
+      ? copy(networkActivityState.state === "DEGRADED" ? "network.activity.state.delayed" : "network.activity.state.unavailable") : "",
     networkActivityState.pending ? copy("network.activity.newEvents", {count: networkActivityState.pending}) : "",
     networkActivityState.liveBacklog ? copy("network.history.catchUp") : "",
     networkActivityState.liveGap ? copy("network.history.gap") : "",
@@ -796,7 +948,8 @@ function syncNetworkActivityControls() {
 function networkActivityMatches(item) {
   if(item.observed_attempt && !behavioral.focus()) {
     const seconds=networkActivityState.mode!=="history"?1800:({"30m":1800,"6h":21600,"24h":86400,"7d":604800}[networkActivityState.filters.window]||1800);
-    if(Date.parse(item.occurred_at)<Date.now()-seconds*1000)return false;
+    const anchor = networkActivityState.mode === "live" && networkActivityState.frozen?.receivedAt;
+    if(Date.parse(item.occurred_at)<(anchor || Date.now())-seconds*1000)return false;
   }
   // Persisted History rows already match the server query. Applying a
   // second textual search would hide fields only present in saved evidence.
@@ -831,7 +984,7 @@ function networkActivityRowMarkup(item) {
     ? copy(localEgress ? "network.history.localEgressHint" : "network.history.kernelAllowedHint") : "";
   const inbound = isInboundNetworkEvent(item);
   const unscored = ["conntrack", "sshd", "firewalld"].includes(item.source);
-  const mutationAvailable = !inbound && !unscored && !item.observed_attempt && networkActivityState.mutationAvailable && Boolean(item.executable);
+  const mutationAvailable = !inbound && !unscored && !item.observed_attempt && !networkActivityState.paused && networkActivityState.mutationAvailable && Boolean(item.executable);
   const dnsBypass = mutationAvailable && [53, 853].includes(Number(destination.port));
   const actions = mutationAvailable && (destination.host || destination.ip) ? `<div class="network-activity-actions"><button class="text-button" data-network-set data-application="${esc(item.executable)}" data-network-host="${esc(destination.host || "")}" data-network-ip="${esc(destination.ip || "")}" data-network-port="${esc(destination.port || "")}" data-network-protocol="${esc(item.protocol || "")}" data-network-action="allow">${esc(copy("network.protection.alwaysAllow"))} ${icon("arrow")}</button>${dnsBypass ? `<button class="text-button" data-network-set data-network-dns-bypass="true" data-application="${esc(item.executable)}" data-network-port="${esc(destination.port || "")}" data-network-protocol="${esc(item.protocol || "")}" data-network-action="allow">${esc(copy("network.protection.allowDnsBypass"))} ${icon("arrow")}</button>` : ""}<button class="text-button" data-network-set data-application="${esc(item.executable)}" data-network-host="${esc(destination.host || "")}" data-network-ip="${esc(destination.ip || "")}" data-network-port="${esc(destination.port || "")}" data-network-protocol="${esc(item.protocol || "")}" data-network-action="deny">${esc(copy("network.protection.alwaysBlock"))} ${icon("arrow")}</button></div>` : "";
   const occurredAt = localizedTime(item.occurred_at, copy("network.activity.unknownTime"));
@@ -869,14 +1022,22 @@ function networkActivityRowsMarkup() {
 function networkActivitySummaryMarkup() {
   const view = networkActivityState.frozen || networkActivityState;
   const summary = view.summary || {};
-  const buckets = Array.isArray(summary.buckets) ? summary.buckets : [];
-  const peak = Math.max(1, ...buckets.map((bucket) => Number(bucket.total || 0)));
-  const bars = buckets.slice(-30).map((bucket) => `<span style="height:${Math.max(8, Math.round((Number(bucket.total || 0) / peak) * 100))}%" title="${esc(copy("network.activity.observedEvents", {count: bucket.total || 0}))}"></span>`).join("");
-  const state = String(view.state || "UNAVAILABLE").toUpperCase();
-  const headline = state === "OPERATING" ? copy("network.activity.state.active") : state === "DEGRADED" ? copy("network.activity.state.delayed") : copy("network.activity.state.unavailable");
-  const detail = view.unifiedSnapshot ? copy(state === "OPERATING" ? "network.history.unifiedActive" : "network.history.unifiedLimited") : state === "OPERATING" ? copy("network.activity.detail.operating") : view.detail || copy("network.activity.detail.unavailable");
-  const count = (value) => state === "UNAVAILABLE" ? "—" : (value || 0);
-  return `<section class="network-activity-summary"${networkActivityState.mode === "history" ? " hidden" : ""} data-state="${esc(state)}"><article class="network-activity-health"><div class="eyebrow">${esc(copy("network.activity.observation"))}</div><h2>${esc(headline)}</h2><p>${esc(detail)}</p>${status(headline, state === "OPERATING" ? "positive" : state === "DEGRADED" ? "review" : "unknown")}</article><article class="network-summary-card"><span>${esc(copy("network.activity.observed"))}</span><strong>${esc(count(summary.total))}</strong><small>${esc(copy("network.activity.lastThirtyMinutes"))}</small></article><article class="network-summary-card is-allowed"><span>${esc(copy("network.activity.decision.allowed"))}</span><strong>${esc(count(summary.allowed))}</strong><small>${esc(copy("network.activity.observedDecisions"))}</small></article><article class="network-summary-card${Number(summary.blocked) > 0 ? " is-blocked" : ""}"><span>${esc(copy("network.activity.decision.blocked"))}</span><strong>${esc(count(summary.blocked))}</strong><small>${esc(copy("network.activity.observedDecisions"))}</small></article><article class="network-activity-chart"${state === "UNAVAILABLE" ? " hidden" : ""}><div><span>${esc(copy("network.activity.rhythm"))}</span><small>${esc(copy("network.activity.boundedWindow"))}</small></div><div class="network-activity-sparkline" aria-label="${esc(copy("network.activity.chartLabel"))}">${bars || "<span style=\"height:8%\"></span>"}</div></article></section>`;
+  const paused = Boolean(networkActivityState.frozen);
+  const reported = String(view.state || "UNAVAILABLE").toUpperCase();
+  const measured = n => Number.isSafeInteger(n) && n >= 0;
+  const complete = [summary.total, summary.allowed, summary.blocked, summary.unknown].every(measured);
+  const inconsistent = complete && summary.allowed + summary.blocked + summary.unknown !== summary.total;
+  const usable = ["OPERATING","DEGRADED"].includes(reported) && !inconsistent;
+  const state = paused ? "PAUSED" : !usable ? "UNAVAILABLE" :
+    !complete || networkActivityState.liveGap ? "DEGRADED" : reported;
+  const headline = copy(paused ? "flow.paused" : state === "OPERATING" ? "network.activity.state.active"
+    : state === "DEGRADED" ? "network.activity.state.delayed" : "network.activity.state.unavailable");
+  const detail = paused ? copy("flow.frozen") : !usable ? copy("network.activity.detail.unavailable")
+    : state === "DEGRADED" ? copy("flow.partial")
+    : copy(view.unifiedSnapshot ? "network.history.unifiedActive" : "network.activity.detail.operating");
+  const count = value => usable && measured(value) ? value : "—";
+  const chart = usable && Array.isArray(summary.buckets) && summary.buckets.length ? globalThis.GREYWARD_ACTIVITY_CHART.preview(summary,copy,esc) : "";
+  return `<section class="network-activity-summary"${networkActivityState.mode === "history" ? " hidden" : ""} data-state="${esc(state)}"><article class="network-activity-health"><div class="eyebrow">${esc(copy("network.activity.observation"))}</div><h2>${esc(headline)}</h2><p>${esc(detail)}</p>${status(headline, state === "OPERATING" ? "positive" : state === "DEGRADED" ? "review" : "unknown")}</article><article class="network-summary-card"><span>${esc(copy("network.activity.observed"))}</span><strong>${esc(count(summary.total))}</strong><small>${esc(copy("network.activity.lastThirtyMinutes"))}</small></article><article class="network-summary-card is-allowed"><span>${esc(copy("network.activity.decision.allowed"))}</span><strong>${esc(count(summary.allowed))}</strong><small>${esc(copy("network.activity.observedDecisions"))}</small></article><article class="network-summary-card${Number(summary.blocked) > 0 ? " is-blocked" : ""}"><span>${esc(copy("network.activity.decision.blocked"))}</span><strong>${esc(count(summary.blocked))}</strong><small>${esc(copy("network.activity.observedDecisions"))}</small></article>${chart}</section>`;
 }
 function networkSeveritySortLabel() {
   return `${copy("network.activity.legend.risk")} ${networkSeveritySort ? "↓" : "↕"}`;
@@ -888,7 +1049,7 @@ function networkActivityLegendMarkup() {
   <span>${esc(copy("network.activity.legend.connection"))}</span><span>${esc(copy("network.activity.legend.time"))}</span><span></span></div>`;
 }
 function syncNetworkActivityData(payload, {trackPending = false} = {}) {
-  if (!payload || typeof payload !== "object") return;
+  if (!payload || typeof payload !== "object" || !Array.isArray(payload.events)) payload = {state:"UNAVAILABLE"};
   const sessionId = payload.session_id || null;
   const hadSession = Boolean(networkActivityState.sessionId);
   const sessionChanged = Boolean(networkActivityState.sessionId && sessionId && networkActivityState.sessionId !== sessionId);
@@ -900,7 +1061,10 @@ function syncNetworkActivityData(payload, {trackPending = false} = {}) {
     return 0;
   }
   networkActivityState.liveBacklog = payload.has_more === true;
-  networkActivityState.liveGap ||= payload.gap === true || sessionChanged;
+  // Unified reads replace the whole bounded window. A gap on an older
+  // window must not survive a fresh, complete snapshot forever.
+  networkActivityState.liveGap = payload.gap === true || sessionChanged ||
+    (!payload.reset && networkActivityState.liveGap);
   const incoming = Array.isArray(payload.events) ? payload.events.filter((event) => event && event.event_id) : [];
   let addedCount = 0;
   if (!networkActivityState.sessionId || sessionChanged || payload.reset) {
@@ -921,10 +1085,11 @@ function syncNetworkActivityData(payload, {trackPending = false} = {}) {
   networkActivityState.sessionId = sessionId;
   networkActivityState.unifiedSnapshot = payload.unified_snapshot === true;
   networkActivityState.nextSequence = Number(payload.next_sequence ?? networkActivityState.nextSequence ?? 0);
-  networkActivityState.summary = payload.summary || networkActivityState.summary;
+  networkActivityState.summary = payload.summary || null;
+  networkActivityState.receivedAt = Date.now();
   networkActivityState.state = payload.state || "UNAVAILABLE";
   networkActivityState.detail = payload.detail || copy("network.activity.detail.unavailable");
-  networkActivityState.mutationAvailable = payload.rule_mutation === "TYPED_POLICY";
+  networkActivityState.mutationAvailable = payload.state === "OPERATING" && payload.rule_mutation === "TYPED_POLICY";
   if (!networkActivityState.paused) pruneNetworkExpansions();
   return addedCount;
 }
@@ -932,7 +1097,7 @@ function renderNetworkActivityView({renderRows = true} = {}) {
   if (currentPage !== "activity") return;
   const active = document.activeElement;
   const list = app.querySelector("[data-network-activity-list]");
-  const listMarkup = networkActivityRowsMarkup();
+  const listMarkup = renderRows ? networkActivityRowsMarkup() : null;
   const focusedRow = list?.contains(active) ? active?.closest?.('[data-activity-event]') : null;
   const focusedId = focusedRow?.dataset.activityEvent;
   const focusIndex = focusedRow ? [...focusedRow.querySelectorAll('button,a')].indexOf(active) : -1;
@@ -952,7 +1117,9 @@ function renderNetworkActivityView({renderRows = true} = {}) {
   const summary = app.querySelector(".network-activity-summary");
   const summaryMarkup = networkActivitySummaryMarkup();
   if (summary && summaryMarkup !== networkActivityState.renderedSummaryMarkup) {
+    const chartFocused = active?.hasAttribute?.("data-activity-chart");
     summary.outerHTML = summaryMarkup;
+    if (chartFocused) app.querySelector("[data-activity-chart]")?.focus({preventScroll:true});
     networkActivityState.renderedSummaryMarkup = summaryMarkup;
   }
   const observation=app.querySelector('[data-network-behavioral-status]');
@@ -991,7 +1158,8 @@ async function refreshNetworkActivity() {
     if (!isCurrent()) return;
     networkActivityState.state = "UNAVAILABLE";
     networkActivityState.detail = actionError(error, copy("network.activity.refreshAction"));
-    if (!networkActivityState.paused) renderNetworkActivityView();
+    networkActivityState.mutationAvailable = false;
+    renderNetworkActivityView({renderRows: !networkActivityState.paused});
   } finally {
     networkActivityState.requestBusy = false;
   }
@@ -1163,7 +1331,7 @@ function bindNetworkActivityContent() {
     loadNetworkHistory();
   }));
   bindOnce(app.querySelector("[data-activity-clear]"), "click", () => { networkActivityState.filters = networkActivityDefaultFilters(); if (networkActivityState.mode === "history") loadNetworkHistory(); else renderNetworkActivityView(); });
-  app.querySelectorAll("[data-activity-mode]").forEach((button) => bindOnce(button, "click", async (event) => { networkActivityState.mode = event.currentTarget.dataset.activityMode; startNetworkActivityPolling(); if (networkActivityState.mode === "history") await loadNetworkHistory(); else { cancelNetworkHistoryLoad(); renderNetworkActivityView(); } }));
+  app.querySelectorAll("[data-activity-mode]").forEach((button) => bindOnce(button, "click", async (event) => { networkActivityState.mode = event.currentTarget.dataset.activityMode; startNetworkActivityPolling(); if (networkActivityState.mode === "history") await loadNetworkHistory(); else { cancelNetworkHistoryLoad(); renderNetworkActivityView(); void refreshNetworkActivity(); } }));
   bindOnce(app.querySelector("[data-activity-load-more]"), "click", () => loadNetworkHistory(historyQuerySequence, "older"));
   bindOnce(app.querySelector("[data-activity-newer]"), "click", () => loadNetworkHistory(historyQuerySequence, "newer"));
   app.querySelectorAll("[data-activity-pivot]").forEach(button => bindOnce(button, "click", () => pivotNetworkHistory(button)));
@@ -1171,7 +1339,7 @@ function bindNetworkActivityContent() {
   bindOnce(app.querySelector("[data-activity-pause]"), "click", () => { networkActivityState.paused = !networkActivityState.paused;
     if (networkActivityState.paused) {
       const {events, summary, state, detail, unifiedSnapshot} = networkActivityState;
-      networkActivityState.frozen = {events: events.slice(), summary, state, detail, unifiedSnapshot};
+      networkActivityState.frozen = {events: events.slice(), summary, state, detail, unifiedSnapshot, receivedAt: networkActivityState.receivedAt};
     } else {
       networkActivityState.frozen = null;
       networkActivityState.pending = 0;
@@ -1194,12 +1362,16 @@ function bindNetworkActivityContent() {
   }));
 }
 function networkActivityMarkup(data, embedded = false) {
+  // A new DOM cannot reuse the previous page's last incremental diff.
+  networkActivityState.renderedListMarkup = null;
+  networkActivityState.renderedSummaryMarkup = null;
+  networkActivityState.renderedProtocolOptions = null;
   syncNetworkActivityData(data);
   const pauseLabel = networkActivityState.paused ? copy("network.activity.resume") : copy("network.activity.pause");
   const pause = actionButton(pauseLabel, copy("network.activity.pauseDetail"), "secondary", `data-activity-pause aria-pressed="${networkActivityState.paused ? "true" : "false"}"`, networkActivityState.paused ? "play" : "pause");
   const header = embedded ? `<div class="section-heading"><div><h2>${esc(copy("network.activity.title"))}</h2><p>${esc(copy("network.activity.copy"))}</p></div>${pause}</div>`
     : pageHeader(copy("network.activity.eyebrow"), copy("network.activity.title"), copy("network.activity.copy"), pause + actionButton(copy("ui.refresh"), copy("network.activity.refreshDetail"), "secondary", "data-refresh", "refresh"));
-  return `${header}${networkActivitySummaryMarkup()}<section class="plain-section network-activity-workspace">${networkActivityToolbarMarkup()}${networkActivityLegendMarkup()}<p class="network-location-credit">Local IP geolocation: <a href="https://db-ip.com" target="_blank" rel="noopener noreferrer">DB-IP</a> · CC BY 4.0. Approximate country, not a risk factor. Risk 1–2: low · 3–4: inspect · 5–6: inspect first.</p><div data-network-behavioral-status></div><div class="network-activity-list" data-network-activity-list>${networkActivityRowsMarkup()}</div></section><div class="network-action-status" id="network-action-status" role="status" aria-live="polite">${esc(networkActionState.feedback || "")}</div>`;
+  return `${header}${networkActivitySummaryMarkup()}<section class="plain-section network-activity-workspace">${networkActivityToolbarMarkup()}${networkActivityLegendMarkup()}<p class="network-location-credit">${esc(copy("activity.location"))} · <a href="https://db-ip.com" target="_blank" rel="noopener noreferrer">DB-IP</a> · CC BY 4.0 · ${esc(copy("activity.scale"))}</p><div data-network-behavioral-status></div><div class="network-activity-list" data-network-activity-list>${networkActivityRowsMarkup()}</div></section><div class="network-action-status" id="network-action-status" role="status" aria-live="polite">${esc(networkActionState.feedback || "")}</div>`;
 }
 function securityHistoryMarkup(data) {
   return `${pageHeader(copy("workspace.monitor"), copy("history.title"), copy("history.copy"), actionButton(copy("ui.refresh"), copy("guard.activity.refresh"), "secondary", "data-refresh", "refresh"))}${securityHistory.markup(data)}`;
@@ -1243,7 +1415,7 @@ function applicationsMarkup(data) {
 }function recoveryTime(value) {
   if (!value) return copy("backup.time.notRecorded");
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString([], {dateStyle: "medium", timeStyle: "short"});
+  return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString(globalThis.GREYWARD_I18N?.locale || [], {dateStyle: "medium", timeStyle: "short"});
 }
 
 let guardResourceLabel = "";
@@ -1470,19 +1642,20 @@ function recoveryQueueMarkup(data) {
     const [labelKey, descriptionKey] = recoveryOperationLabels[command];
     const label = copy(labelKey); const description = copy(descriptionKey);
     const item = recoveryQueueItem(command, data);
-    const state = String(item.state || "READY").toUpperCase();
+    const state = String(item.state || "UNKNOWN").toUpperCase();
     const stateTone = state === "COMPLETED" ? "positive" : state === "FAILED" ? "critical" : state === "RUNNING" ? "uncertain" : state === "BLOCKED" ? "unknown" : "review";
     const progress = ["RUNNING", "PREPARING", "QUEUED"].includes(state) ? `<div class="recovery-operation-progress" role="progressbar" aria-label="${esc(copy("backup.queue.progress", {name: label}))}"><span></span></div>` : "";
-    return `<article class="recovery-operation-row state-${state.toLowerCase()}" aria-label="${esc(label)}: ${esc(state)}"><span class="recovery-operation-copy"><strong>${esc(label)}</strong><small>${esc(description)}</small><em>${esc(item.detail || "")}</em></span><span class="recovery-operation-state">${status(state, stateTone)}</span>${progress}</article>`;
+    return `<article class="recovery-operation-row state-${esc(state.toLowerCase())}" aria-label="${esc(label)}: ${esc(state)}"><span class="recovery-operation-copy"><strong>${esc(label)}</strong><small>${esc(description)}</small><em>${esc(item.detail || "")}</em></span><span class="recovery-operation-state">${status(stateLabel(state), stateTone)}</span>${progress}</article>`;
   }).join("");
   return `<section class="recovery-operation-queue"><div class="section-heading"><div><div class="eyebrow">${esc(copy("backup.queue.eyebrow"))}</div><h2>${esc(copy("backup.queue.title"))}</h2></div><span class="section-meta">${esc(copy("backup.queue.operations", {count: commands.length}))}</span></div><div class="recovery-operation-list">${rows}</div></section>`;
 }
 function recoveryMarkup(data) {
   const recovery = data.recovery_v1 || {};
-  const recoveryUnavailable = recovery.ok === false;
+  const recoveryUnavailable = recovery.ok !== true || !Array.isArray(recovery.points);
   const points = recoveryUnavailable ? [] : (recovery.points || []);
   const backup = data.backup || {};
-  const backupUnavailable = backup.ok === false;
+  const backupUnavailable = backup.ok !== true || typeof backup.configured !== "boolean"
+    || (backup.configured && typeof backup.destination_available !== "boolean");
   const backupDestinationUnavailable = !backupUnavailable && backup.configured === true && backup.destination_available === false;
   const repositoryMissing = !backupUnavailable && backup.configured === true && backup.destination_available === true && backup.repository_available !== true;
   const backupReady = !backupUnavailable && backup.configured === true && backup.destination_available === true && backup.repository_available === true;
@@ -1516,37 +1689,52 @@ function recoveryMarkup(data) {
   const retention = backup.retention ? copy("backup.panel.retention", {daily: backup.retention.daily || 0, weekly: backup.retention.weekly || 0}) : copy("backup.panel.retentionUnavailable");
   const cleanupAvailable = !recoveryUnavailable && (points.length > 3 || points.some((point) => point.status === "failed"));
   const cleanupControl = cleanupAvailable ? `<button class="text-button" data-recovery-cleanup>${esc(copy("backup.recovery.cleanup"))} ${icon("clean")}</button>` : "";
-  return `${recoveryQueueMarkup(data)}<div class="recovery-workspaces"><section class="recovery-v1-panel"><div class="recovery-v1-heading"><div><div class="eyebrow">${esc(copy("backup.recovery.localEyebrow"))}</div><h2>${esc(copy("backup.recovery.title"))}</h2><p>${esc(copy("backup.recovery.copy"))}</p></div>${recoveryUnavailable ? status("UNAVAILABLE", "unknown") : latest ? status("AVAILABLE", "positive") : points.length ? status("INCOMPLETE", "review") : status("NOT CREATED", "muted")}</div><div class="recovery-facts"><div><span>${esc(copy("backup.recovery.latest"))}</span><strong>${esc(recoveryUnavailable ? copy("backup.verify.unavailable") : latest ? recoveryTime(latest.created_at) : copy("backup.recovery.notCreated"))}</strong></div><div><span>${esc(copy("backup.recovery.retention"))}</span><strong>${esc(recoveryUnavailable ? copy("backup.verify.unavailable") : copy("backup.recovery.retentionValue"))}</strong></div><div><span>${esc(copy("backup.recovery.home"))}</span><strong>${esc(recoveryUnavailable ? copy("backup.verify.unavailable") : copy("backup.recovery.homeExcluded"))}</strong></div></div><div class="recovery-actions">${actionButton(copy("backup.recovery.create"), copy("backup.recovery.createDetail"), "primary", recoveryActionAttrs, "recovery")}${cleanupControl}</div><div id="recovery-point-status" class="action-status" role="status" aria-live="polite"></div><details class="technical-disclosure"><summary><span>${esc(copy("backup.recovery.availablePoints"))}</span><span class="section-meta">${esc(points.length)}</span></summary><div class="recovery-point-list">${pointRows}</div></details></section><section class="recovery-v1-panel"><div class="recovery-v1-heading"><div><div class="eyebrow">${esc(copy("backup.panel.eyebrow"))}</div><h2>${esc(copy("backup.panel.title"))}</h2><p>${esc(copy("backup.panel.copy"))}</p></div>${status(backupState, backupTone)}</div><div class="recovery-facts"><div><span>${esc(copy("backup.panel.destination"))}</span><strong>${esc(backupDestination)}</strong></div><div><span>${esc(copy("backup.panel.lastBackup"))}</span><strong>${esc(backupUnavailable ? copy("backup.verify.unavailable") : recoveryTime(backup.last_backup_at))}</strong></div><div><span>${esc(copy("backup.panel.integrity"))}</span><strong>${esc(integrityLabel)}</strong></div></div><div class="recovery-actions">${actionButton(backupConfigureLabel, backupConfigureDetail, backupReady ? "secondary" : "primary", backupConfigureAttrs, "folder")}${actionButton(backupNowLabel, backupNowDetail, backupReady ? "primary" : "secondary", backupNowAttrs, "export")}${actionButton(copy("backup.verify"), copy("backup.panel.verifyDetail"), "secondary", backupVerifyAttrs, "check")}${actionButton(copy("backup.restore"), copy("backup.panel.restoreDetail"), "secondary", backupRestoreAttrs, "file")}</div><div id="backup-action-status" class="action-status" role="status" aria-live="polite">${backupActionStatus}</div>${restorePanel}<details class="technical-disclosure"><summary><span>${esc(copy("backup.panel.scope"))}</span></summary><div class="technical-disclosure-content"><p>${scope} \u00b7 ${esc(retention)} \u00b7 ${esc(copy("backup.panel.noSystemFiles"))}</p></div></details></section></div>`;
+  return `${recoveryQueueMarkup(data)}<div class="recovery-workspaces"><section class="recovery-v1-panel"><div class="recovery-v1-heading"><div><div class="eyebrow">${esc(copy("backup.recovery.localEyebrow"))}</div><h2>${esc(copy("backup.recovery.title"))}</h2><p>${esc(copy("backup.recovery.copy"))}</p></div>${recoveryUnavailable ? status(stateLabel("UNAVAILABLE"), "unknown") : latest ? status(stateLabel("AVAILABLE"), "positive") : points.length ? status(copy("recovery.incomplete"), "review") : status(copy("recovery.noPoint"), "muted")}</div><div class="recovery-facts"><div><span>${esc(copy("backup.recovery.latest"))}</span><strong>${esc(recoveryUnavailable ? copy("backup.verify.unavailable") : latest ? recoveryTime(latest.created_at) : copy("backup.recovery.notCreated"))}</strong></div><div><span>${esc(copy("backup.recovery.retention"))}</span><strong>${esc(recoveryUnavailable ? copy("backup.verify.unavailable") : copy("backup.recovery.retentionValue"))}</strong></div><div><span>${esc(copy("backup.recovery.home"))}</span><strong>${esc(recoveryUnavailable ? copy("backup.verify.unavailable") : copy("backup.recovery.homeExcluded"))}</strong></div></div><div class="recovery-actions">${actionButton(copy("backup.recovery.create"), copy("backup.recovery.createDetail"), "primary", recoveryActionAttrs, "recovery")}${cleanupControl}</div><div id="recovery-point-status" class="action-status" role="status" aria-live="polite"></div><details class="technical-disclosure"><summary><span>${esc(copy("backup.recovery.availablePoints"))}</span><span class="section-meta">${esc(recoveryUnavailable ? "—" : points.length)}</span></summary><div class="recovery-point-list">${pointRows}</div></details></section><section class="recovery-v1-panel"><div class="recovery-v1-heading"><div><div class="eyebrow">${esc(copy("backup.panel.eyebrow"))}</div><h2>${esc(copy("backup.panel.title"))}</h2><p>${esc(copy("backup.panel.copy"))}</p></div>${status(repositoryMissing || backup.last_backup_status === "PARTIAL" && backupReady ? backupState : stateLabel(backupState), backupTone)}</div><div class="recovery-facts"><div><span>${esc(copy("backup.panel.destination"))}</span><strong>${esc(backupDestination)}</strong></div><div><span>${esc(copy("backup.panel.lastBackup"))}</span><strong>${esc(backupUnavailable ? copy("backup.verify.unavailable") : recoveryTime(backup.last_backup_at))}</strong></div><div><span>${esc(copy("backup.panel.integrity"))}</span><strong>${esc(integrityLabel)}</strong></div></div><div class="recovery-actions">${actionButton(backupConfigureLabel, backupConfigureDetail, backupReady ? "secondary" : "primary", backupConfigureAttrs, "folder")}${actionButton(backupNowLabel, backupNowDetail, backupReady ? "primary" : "secondary", backupNowAttrs, "export")}${actionButton(copy("backup.verify"), copy("backup.panel.verifyDetail"), "secondary", backupVerifyAttrs, "check")}${actionButton(copy("backup.restore"), copy("backup.panel.restoreDetail"), "secondary", backupRestoreAttrs, "file")}</div><div id="backup-action-status" class="action-status" role="status" aria-live="polite">${backupActionStatus}</div>${restorePanel}<details class="technical-disclosure"><summary><span>${esc(copy("backup.panel.scope"))}</span></summary><div class="technical-disclosure-content"><p>${scope} \u00b7 ${esc(retention)} \u00b7 ${esc(copy("backup.panel.noSystemFiles"))}</p></div></details></section></div>`;
 }
 function devicesMarkup(data) {
   const history = data.device_history || {};
   const summary = history.summary || {};
-  const records = Array.isArray(summary.new_unknown) ? summary.new_unknown : [];
-  const connected = Array.isArray(history.devices) ? history.devices.filter((item) => item.connected) : [];
-  const deviceRows = connected.length ? connected.map((item) => `<article class="activity-row device-history-row"><span class="activity-icon">${icon("devices")}</span><div><strong>${esc(item.name || copy("devices.history.externalDevice"))}</strong><p>${esc(item.device_class || copy("devices.history.externalDevice"))} \u00b7 ${esc(item.trusted ? copy("devices.history.known") : copy("devices.history.unknown"))}</p></div><time>${esc(item.last_seen || copy("ui.unknown"))}</time></article>`).join("") : emptyState(summary.source_state === "UNAVAILABLE" ? copy("devices.history.unavailable") : copy("devices.history.empty"), summary.source_state === "UNAVAILABLE" ? copy("devices.history.unavailableCopy") : copy("devices.history.emptyCopy"), "devices");
-  const unknownRows = records.length ? records.map((item) => `<article class="activity-row device-history-row"><span class="activity-icon">${icon("warning")}</span><div><strong>${esc(item.name || copy("devices.history.unknownDevice"))}</strong><p>${esc(item.connected ? copy("devices.history.firstSeenCurrent", {time: item.first_seen || copy("ui.unknown")}) : copy("devices.history.firstSeenLast", {first: item.first_seen || copy("ui.unknown"), last: item.last_seen || copy("ui.unknown")}))}</p></div>${status(item.connected ? "REVIEW NEEDED" : copy("devices.history.recorded"), item.connected ? "review" : "muted", {canonical: item.connected})}</article>`).join("") : emptyState(copy(summary.source_state === "UNAVAILABLE" ? "devices.history.unavailable" : "devices.history.noNew"), copy(summary.source_state === "UNAVAILABLE" ? "devices.history.unavailableCopy" : "devices.history.noNewCopy"), "devices");
+  const measured = summary.source_state === "AVAILABLE" && Array.isArray(history.devices)
+    && Array.isArray(summary.new_unknown) && [summary.connected_external, summary.new_unknown_count]
+      .every(count => Number.isSafeInteger(count) && count >= 0);
+  const records = measured ? summary.new_unknown : [];
+  const connected = measured ? history.devices.filter((item) => item.connected) : [];
+  const deviceRows = connected.length ? connected.map((item) => `<article class="activity-row device-history-row"><span class="activity-icon">${icon("devices")}</span><div><strong>${esc(item.name || copy("devices.history.externalDevice"))}</strong><p>${esc(item.device_class || copy("devices.history.externalDevice"))} \u00b7 ${esc(item.trusted ? copy("devices.history.known") : copy("devices.history.unknown"))}</p></div><time>${esc(item.last_seen || copy("ui.unknown"))}</time></article>`).join("") : emptyState(!measured ? copy("devices.history.unavailable") : copy("devices.history.empty"), !measured ? copy("devices.history.unavailableCopy") : copy("devices.history.emptyCopy"), "devices");
+  const unknownRows = records.length ? records.map((item) => `<article class="activity-row device-history-row"><span class="activity-icon">${icon("warning")}</span><div><strong>${esc(item.name || copy("devices.history.unknownDevice"))}</strong><p>${esc(item.connected ? copy("devices.history.firstSeenCurrent", {time: item.first_seen || copy("ui.unknown")}) : copy("devices.history.firstSeenLast", {first: item.first_seen || copy("ui.unknown"), last: item.last_seen || copy("ui.unknown")}))}</p></div>${status(item.connected ? "REVIEW NEEDED" : copy("devices.history.recorded"), item.connected ? "review" : "muted", {canonical: item.connected})}</article>`).join("") : emptyState(copy(!measured ? "devices.history.unavailable" : "devices.history.noNew"), copy(!measured ? "devices.history.unavailableCopy" : "devices.history.noNewCopy"), "devices");
   const usbRows = (data.usb || []).length ? data.usb.map((row) => statusRow(row)).join("") : emptyState(copy("devices.usb.unavailable"), copy("devices.usb.unavailableCopy"), "devices");
-  return `${pageHeader(copy("devices.eyebrow"), copy("route.devices"), copy("devices.copy"), actionButton(copy("ui.refresh"), copy("devices.refresh.detail"), "secondary", "data-refresh", "refresh"))}<div class="action-status deviation-action-status" role="status" aria-live="polite"></div><div class="device-inventory"><section class="device-history-section"><div class="section-heading"><div><div class="eyebrow">${esc(copy("devices.history.connectedEyebrow"))}</div><h2>${esc(summary.source_state === "UNAVAILABLE" ? copy("state.unavailable") : copy("devices.history.connected", {count: summary.connected_external ?? 0}))}</h2></div></div>${deviceRows}</section><section class="device-history-section"><div class="section-heading"><div><div class="eyebrow">${esc(copy("devices.history.weekEyebrow"))}</div><h2>${esc(copy("devices.history.newUnknown"))}</h2></div><span class="section-meta">${esc(summary.source_state === "UNAVAILABLE" ? copy("state.unavailable") : summary.new_unknown_count ?? 0)}</span></div>${unknownRows}</section></div><div class="two-column"><section class="plain-section feature-section"><div class="feature-heading"><span class="feature-icon">${icon("devices")}</span><div><div class="eyebrow">${esc(copy("devices.usb.eyebrow"))}</div><h2>${esc(copy("devices.usb.title"))}</h2></div></div>${usbRows}</section>${tpmGuideMarkup(data.tpm, data.tpm_guide_read)}</div>`;
+  return `${pageHeader(copy("devices.eyebrow"), copy("route.devices"), copy("devices.copy"), actionButton(copy("ui.refresh"), copy("devices.refresh.detail"), "secondary", "data-refresh", "refresh"))}<div class="action-status deviation-action-status" role="status" aria-live="polite"></div><div class="device-inventory"><section class="device-history-section"><div class="section-heading"><div><div class="eyebrow">${esc(copy("devices.history.connectedEyebrow"))}</div><h2>${esc(!measured ? copy("state.unavailable") : copy("devices.history.connected", {count: summary.connected_external ?? 0}))}</h2></div></div>${deviceRows}</section><section class="device-history-section"><div class="section-heading"><div><div class="eyebrow">${esc(copy("devices.history.weekEyebrow"))}</div><h2>${esc(copy("devices.history.newUnknown"))}</h2></div><span class="section-meta">${esc(!measured ? copy("state.unavailable") : summary.new_unknown_count ?? 0)}</span></div>${unknownRows}</section></div><div class="two-column"><section class="plain-section feature-section"><div class="feature-heading"><span class="feature-icon">${icon("devices")}</span><div><div class="eyebrow">${esc(copy("devices.usb.eyebrow"))}</div><h2>${esc(copy("devices.usb.title"))}</h2></div></div>${usbRows}</section>${tpmGuideMarkup(data.tpm, data.tpm_guide_read)}</div>`;
 }
 function evidenceMarkup(data) {
-  const sections = data.sections || [];
-  const rows = sections.flatMap((section) => section.rows || []);
-  const findings = rows.filter((row) => ["REVIEW NEEDED", "ACTION REQUIRED", "UNAVAILABLE", "UNKNOWN"].includes(String(row.state || "").toUpperCase()) && row.accepted_deviation !== true);
+  const sections = Array.isArray(data.sections) ? data.sections : [];
+  const rows = sections.flatMap(section => Array.isArray(section?.rows) ? section.rows : []);
+  const applicable = rows.filter(row => row?.state !== "NOT APPLICABLE");
+  const header = pageHeader(t("system.checks.eyebrow"), t("system.checks.title"), t("system.checks.copy"),
+    actionButton(t("ui.refresh"), copy("evidence.refresh.detail"), "secondary", "data-refresh", "refresh"));
+  if (!applicable.length || !assessmentCurrent("evidence", data)) {
+    return header + emptyState(t("checks.missing"), t("checks.missingCopy"), "evidence");
+  }
+  const findings = applicable.filter(row => row.accepted_deviation !== true
+    && !["SECURE", "PROTECTED"].includes(row.state))
+    .sort((a, b) => Number(b.state === "ACTION REQUIRED") - Number(a.state === "ACTION REQUIRED"));
+  const limitations = applicable.some(row => row.accepted_deviation === true);
   const protectedCount = rows.filter((row) => ["SECURE", "PROTECTED"].includes(row.state)).length;
-  const resolution = findings.length ? findings.map(evidenceResolutionMarkup).join("") : emptyState(t("system.checks.noFindings"), t("system.checks.noFindings.copy"), "shield");
+  const resolution = findings.length ? findings.map(evidenceResolutionMarkup).join("") : emptyState(t(limitations ? "checks.limits" : "system.checks.noFindings"), t(limitations ? "checks.limitsCopy" : "system.checks.noFindings.copy"), "shield");
   const groups = sections.length ? sections.map((section) => {
     const domain = copy(section.domain || "evidence.domain.unknown");
     return `<details class="evidence-group"><summary><span><span class="eyebrow">${esc(domain)}</span><strong>${esc(copy("evidence.domainChecks", {domain}))}</strong></span><span class="section-meta">${esc(copy("evidence.checkCount", {count: section.count}))}</span></summary><div class="evidence-rows">${(section.rows || []).map(evidenceTechnicalMarkup).join("")}</div></details>`;
   }).join("") : emptyState(copy("evidence.none.title"), copy("evidence.none.copy"), "evidence");
-  return `${pageHeader(t("system.checks.eyebrow"), t("system.checks.title"), t("system.checks.copy"), actionButton(t("ui.refresh"), copy("evidence.refresh.detail"), "secondary", "data-refresh", "refresh"))}<div class="action-status deviation-action-status" role="status" aria-live="polite"></div><section class="evidence-banner"><span class="feature-icon">${icon("evidence")}</span><div><strong>${esc(copy("design.checks.assessment"))}</strong><p>${esc(copy("evidence.checked", {time: localizedTime(data.generated_at)}))}</p></div></section><section class="evidence-resolution"><div class="section-heading"><div><div class="eyebrow">${esc(t("system.checks.resolve"))}</div><h2>${findings.length ? esc(t("system.checks.findings", {count: findings.length, suffix: findings.length === 1 ? "" : "s"})) : esc(t("system.checks.allClear"))}</h2><p>${esc(t("system.checks.resolve.copy"))}</p></div><div class="evidence-summary"><span><b>${esc(findings.length)}</b> ${esc(t("system.checks.toReview"))}</span><span><b>${esc(protectedCount)}</b> ${esc(t("system.checks.protected"))}</span></div></div><div class="evidence-resolution-list">${resolution}</div></section><details class="technical-disclosure evidence-all-checks"><summary><span>${esc(t("system.checks.all"))}</span><span class="section-meta">${esc(copy("evidence.checkCount", {count: rows.length}))}</span></summary>${technicalDisclosure(copy("evidence.policy"), "", `<code>${esc(data.policy_profile || copy("ui.unavailable"))}</code>`)}<div class="evidence-groups">${groups}</div></details>`;
+  return `${header}<div class="action-status deviation-action-status" role="status" aria-live="polite"></div><section class="evidence-banner"><span class="feature-icon">${icon("evidence")}</span><div><strong>${esc(copy("design.checks.assessment"))}</strong><p>${esc(copy("evidence.checked", {time: localizedTime(data.generated_at)}))}</p></div></section><section class="evidence-resolution"><div class="section-heading"><div><div class="eyebrow">${esc(t("system.checks.resolve"))}</div><h2>${findings.length ? esc(t("system.checks.findings", {count: findings.length, suffix: findings.length === 1 ? "" : "s"})) : esc(t(limitations ? "checks.reviewed" : "system.checks.allClear"))}</h2><p>${esc(t("system.checks.resolve.copy"))}</p></div><div class="evidence-summary"><span><b>${esc(findings.length)}</b> ${esc(t("system.checks.toReview"))}</span><span><b>${esc(protectedCount)}</b> ${esc(t("system.checks.protected"))}</span></div></div><div class="evidence-resolution-list">${resolution}</div></section><details class="technical-disclosure evidence-all-checks"><summary><span>${esc(t("system.checks.all"))}</span><span class="section-meta">${esc(copy("evidence.checkCount", {count: rows.length}))}</span></summary>${technicalDisclosure(copy("evidence.policy"), "", `<code>${esc(data.policy_profile || copy("ui.unavailable"))}</code>`)}<div class="evidence-groups">${groups}</div></details>`;
 }
 
 function fileSecurityOperationMarkup(operation) {
   const state = String(operation?.state || "UNAVAILABLE").toUpperCase();
   const active = ["QUEUED", "SCANNING", "FINALIZING"].includes(state);
+  const clean = state === "COMPLETED" && operation.detection_count === 0 && operation.error_count === 0
+    && operation.skipped_count === 0 && Number.isSafeInteger(operation.files_inspected) && operation.files_inspected > 0;
+  const detected = Number.isSafeInteger(operation.detection_count) && operation.detection_count > 0;
   const label = state === "SCANNING" ? copy(operation.mode === "SYSTEM" ? "file.scan.systemWorking" : "file.scan.selectionWorking") : state === "COMPLETED" ? copy("file.scan.completed") : stateLabel(state);
   const detail = active ? copy("file.scan.workingCopy")
-    : state === "COMPLETED" ? Number(operation.detection_count || 0) > 0 ? copy("file.operation.detectedCopy") : copy("file.operation.cleanCopy")
+    : state === "COMPLETED" ? detected ? copy("file.operation.detectedCopy") : copy(clean ? "file.operation.cleanCopy" : "scan.incomplete")
       : state === "PARTIAL" ? copy("file.operation.partialCopy")
         : state === "CANCELLED" ? copy("file.operation.cancelledCopy")
           : state === "INTERRUPTED" ? copy("file.operation.interruptedCopy")
@@ -1557,22 +1745,27 @@ function fileSecurityOperationMarkup(operation) {
   const scope = operation.scope?.label || scanKind;
   const timestamp = active ? operation.started_at : operation.ended_at || operation.started_at;
   const whenLabel = active ? copy("file.operation.started") : copy("file.operation.completed");
-  const operationTone = active ? "review" : state === "COMPLETED" ? "positive" : state === "PARTIAL" ? "review" : state === "CANCELLED" ? "muted" : "critical";
+  const operationTone = detected ? "critical" : clean ? "positive" : active || ["COMPLETED", "PARTIAL"].includes(state) ? "review" : state === "CANCELLED" ? "muted" : "critical";
   const skipped = Number(operation.skipped_count || 0) > 0 ? `<span>${esc(copy("file.operation.skipped", {count: operation.skipped_count}))}</span>` : "";
-  return `<article class="file-security-operation ${active ? "is-active" : ""}" data-file-operation="${esc(operation.operation_id || "")}"><div class="operation-heading"><div><div class="eyebrow">${esc(active ? copy("file.operation.currentEyebrow") : copy("file.operation.lastEyebrow"))}</div><h3>${esc(label)}</h3><p>${esc(detail)}</p><p class="section-meta"><b>${esc(copy("file.operation.scope"))}</b> ${esc(scope)} \u00b7 <b>${esc(whenLabel)}</b> ${esc(recoveryTime(timestamp))}</p></div>${status(state, operationTone, {canonical:true})}</div>${active ? `<div class="progress-block indeterminate" role="progressbar" aria-label="${esc(label)}"><div class="progress-track"><span></span></div></div>` : ""}<div class="file-operation-counts"><span>${esc(copy("file.operation.inspected", {count: operation.files_inspected || 0}))}</span><span>${esc(copy("file.operation.detections", {count: operation.detection_count || 0}))}</span><span>${esc(copy("file.operation.errors", {count: operation.error_count || 0}))}</span>${skipped}</div>${cancel}</article>`;
+  return `<article class="file-security-operation ${active ? "is-active" : ""}" data-file-operation="${esc(operation.operation_id || "")}"><div class="operation-heading"><div><div class="eyebrow">${esc(active ? copy("file.operation.currentEyebrow") : copy("file.operation.lastEyebrow"))}</div><h3>${esc(label)}</h3><p>${esc(detail)}</p><p class="section-meta"><b>${esc(copy("file.operation.scope"))}</b> ${esc(scope)} \u00b7 <b>${esc(whenLabel)}</b> ${esc(recoveryTime(timestamp))}</p></div>${status(state, operationTone, {canonical:true})}</div>${active ? `<div class="progress-block indeterminate" role="progressbar" aria-label="${esc(label)}"><div class="progress-track"><span></span></div></div>` : ""}<div class="file-operation-counts"><span>${esc(copy("file.operation.inspected", {count: operation.files_inspected ?? "—"}))}</span><span>${esc(copy(operation.detection_count === 1 ? "scan.oneDetection" : "file.operation.detections", {count: operation.detection_count ?? "—"}))}</span><span>${esc(copy("file.operation.errors", {count: operation.error_count ?? "—"}))}</span>${skipped}</div>${cancel}</article>`;
 }
 
 function filesMarkup(data) {
   const loading = data.loading === true;
   const detectionsAvailable = !loading && (data.detections_state ?? data.state) === "AVAILABLE" && Array.isArray(data.detections);
   const detections = detectionsAvailable ? data.detections : [];
-  const clamavState = String(data.clamav?.status || "UNAVAILABLE").toUpperCase();
+  const database = data.clamav;
+  const verified = database?.definitions_state === "CURRENT"
+    && Number.isSafeInteger(database.database_age_seconds)
+    && database.database_age_seconds >= 0 && database.database_age_seconds <= 604800;
+  const clamavState = database?.status === "CURRENT" && !verified ? "UNAVAILABLE" :
+    String(database?.status || "UNAVAILABLE").toUpperCase();
   const scanAvailable = !loading && data.state === "AVAILABLE" && clamavState === "CURRENT" && Boolean(data.clamav?.engine_version);
   const definitionAge = Number.isSafeInteger(data.clamav?.database_age_seconds) && data.clamav.database_age_seconds >= 0 ? `${Math.floor(Number(data.clamav.database_age_seconds) / 86400)}d ${Math.floor((Number(data.clamav.database_age_seconds) % 86400) / 3600)}h` : copy("ui.unavailable");
   const clamav = loading
     ? `<div class="fact-line"><div><span>${esc(copy("file.definitions"))}</span><strong>${esc(copy("file.reading"))}</strong></div><div><span>${esc(copy("file.lastUpdate"))}</span><strong>${esc(copy("file.checkingStatus"))}</strong></div></div>`
     : data.clamav
-    ? `<div class="fact-line"><div><span>${esc(copy("file.definitions"))}</span><strong>${esc(data.clamav.status || copy("ui.unavailable"))}</strong></div><div><span>${esc(copy("file.lastUpdate"))}</span><strong>${esc(localizedTime(data.clamav.database_timestamp))}</strong></div><div><span>${esc(copy("file.definitionFreshness"))}</span><strong>${esc(definitionAge)}</strong></div><div><span>${esc(copy("file.updater"))}</span><strong>${esc(data.clamav.update_service_state || copy("ui.unavailable"))}</strong></div></div>${data.arrival_scanning ? `<p class="muted">${esc(copy("file.arrivalState"))}: ${esc(data.arrival_scanning.state)} · ${esc(data.arrival_scanning.pending || 0)} ${esc(copy("file.arrivalPending"))}. ${esc(data.arrival_scanning.detail || "")}</p>` : ""}${data.clamav.update_failure_state ? `<p class="muted">${esc(copy("file.updateRetry"))}</p>` : ""}${technicalDisclosure(copy("file.scannerDetails"), "", `<p>${esc(copy("file.engineDatabase", {engine: data.clamav.engine_version || copy("ui.unavailable"), database: data.clamav.database_version || copy("ui.unavailable")}))}</p><p>${esc(copy("file.definitionAge", {age: definitionAge}))}</p><p>${esc(data.clamav.detail || "")}</p>`)}`
+    ? `<div class="fact-line"><div><span>${esc(copy("file.definitions"))}</span><strong>${esc(stateLabel(clamavState))}</strong></div><div><span>${esc(copy("file.lastUpdate"))}</span><strong>${esc(localizedTime(data.clamav.database_timestamp))}</strong></div><div><span>${esc(copy("file.definitionFreshness"))}</span><strong>${esc(definitionAge)}</strong></div><div><span>${esc(copy("file.updater"))}</span><strong>${esc(data.clamav.update_service_state || copy("ui.unavailable"))}</strong></div></div>${data.arrival_scanning ? `<p class="muted">${esc(copy("file.arrivalState"))}: ${esc(data.arrival_scanning.state)} · ${esc(data.arrival_scanning.pending ?? "—")} ${esc(copy("file.arrivalPending"))}. ${esc(data.arrival_scanning.detail || "")}</p>` : ""}${data.clamav.update_failure_state ? `<p class="muted">${esc(copy("file.updateRetry"))}</p>` : ""}${technicalDisclosure(copy("file.scannerDetails"), "", `<p>${esc(copy("file.engineDatabase", {engine: data.clamav.engine_version || copy("ui.unavailable"), database: data.clamav.database_version || copy("ui.unavailable")}))}</p><p>${esc(copy("file.definitionAge", {age: definitionAge}))}</p><p>${esc(data.clamav.detail || "")}</p>`)}`
     : emptyState(copy("file.scannerUnavailable"), copy("file.scannerUnavailableCopy"), "shield");
   const renderDetection = (item) => {
     const state = item.state === "DETECTED" && item.source_status === "MISSING" ? "SOURCE_MISSING" : String(item.state || "DETECTED").toUpperCase();
@@ -1604,17 +1797,20 @@ function filesMarkup(data) {
       : emptyState(copy("file.detections.none"), copy("file.detections.noneCopy"), "file");
   const active = data.active_scan || null;
   const latest = data.latest_scan || null;
-  const operation = active || latest ? fileSecurityOperationMarkup(active || latest) : emptyState(copy("file.scan.none"), copy("file.scan.noneCopy"), "activity");
+  const operation = active || latest ? fileSecurityOperationMarkup(active || latest) :
+    loading ? emptyState(copy("file.reading"), copy("file.checkingStatus"), "activity") :
+    data.state === "AVAILABLE" ? emptyState(copy("file.scan.none"), copy("file.scan.noneCopy"), "activity") :
+    emptyState(copy("file.scan.statusUnavailable"), copy("scan.noReport"), "activity");
   const activity = (data.activity || []).filter((item) => /threat|scan|quarantine|restore|delete|safe open|sanit/i.test(`${item.title || ""} ${item.detail || ""}`));
   const safeOpen = `<div class="safe-open-controls"><input id="safe-open-path" type="text" placeholder="${esc(copy("file.safeOpen.placeholder"))}" aria-label="${esc(copy("file.safeOpen.pathLabel"))}">${actionButton(copy("file.safeOpen.choose"), copy("file.safeOpen.chooseDetail"), "secondary", "data-safe-open-pick", "folder")}${actionButton(copy("file.safeOpen.open"), copy("file.safeOpen.openDetail"), "primary", "data-safe-open", "lock")}</div><div class="workflow-feedback"><div id="safe-open-status" class="action-status" role="status" aria-live="polite">${esc(copy("file.safeOpen.noneSelected"))}</div><div class="inline-actions"><button class="text-button" data-provenance>${esc(copy("file.safeOpen.details"))} ${icon("arrow")}</button><button class="text-button" data-sanitize>${esc(copy("file.safeOpen.sanitize"))} ${icon("arrow")}</button></div><div id="provenance-status" class="action-status" role="status" aria-live="polite"></div></div>`;
-  const protectionState = loading ? copy("file.protection.checking") : reviewCount ? copy("file.protection.review") : clamavState === "INITIALIZING" ? copy("file.protection.initializing") : clamavState === "UPDATING" ? copy("file.protection.updating") : !scanAvailable ? copy("file.protection.unavailable") : copy("file.protection.ready");
-  const protectionCopy = loading ? copy("file.protection.checkingCopy") : reviewCount ? copy("file.protection.reviewCopy") : clamavState === "INITIALIZING" ? copy("file.protection.initializingCopy") : clamavState === "UPDATING" ? copy("file.protection.updatingCopy") : !scanAvailable ? (data.state === "UNAVAILABLE" ? copy("file.protection.unavailableState") : copy("file.protection.updateRequired")) : copy("file.protection.readyCopy");
-  const scanAttrs = scanAvailable ? "" : 'disabled aria-disabled="true"';
-  const unavailableHint = scanAvailable ? "" : `<p class="action-status" role="status">${esc(copy("file.protection.disabledHint"))}</p>`;
+  const protectionState = active && !reviewCount ? copy("scan.busy") : loading ? copy("file.protection.checking") : reviewCount ? copy("file.protection.review") : clamavState === "INITIALIZING" ? copy("file.protection.initializing") : clamavState === "UPDATING" ? copy("file.protection.updating") : !scanAvailable ? copy("file.protection.unavailable") : copy("file.protection.ready");
+  const protectionCopy = active && !reviewCount ? copy("scan.busyCopy") : loading ? copy("file.protection.checkingCopy") : reviewCount ? copy("file.protection.reviewCopy") : clamavState === "INITIALIZING" ? copy("file.protection.initializingCopy") : clamavState === "UPDATING" ? copy("file.protection.updatingCopy") : !scanAvailable ? (data.state === "UNAVAILABLE" ? copy("file.protection.unavailableState") : copy("file.protection.updateRequired")) : copy("file.protection.readyCopy");
+  const scanAttrs = scanAvailable && !active && !fileSecurityState.starting ? "" : 'disabled aria-disabled="true"';
+  const unavailableHint = scanAvailable || loading ? "" : `<p class="action-status" role="status">${esc(copy("file.protection.disabledHint"))}</p>`;
   const scanActions = `<div class="file-scan-actions">${actionButton(copy("files.scanFile"), copy("file.scan.fileDetail"), "primary", `${scanAttrs} data-file-scan-file`, "file")}${actionButton(copy("files.scanFolder"), copy("file.scan.folderDetail"), "secondary", `${scanAttrs} data-file-scan-folder`, "folder")}${actionButton(copy("files.scanSystem"), copy("file.scan.systemDetail"), "secondary", `${scanAttrs} data-file-scan-system`, "shield")}</div>`;
   const scanFeedback = `<div id="file-security-action-status" class="action-status" role="status" aria-live="polite">${esc(fileSecurityState.feedback)}</div>${unavailableHint}`;
   const scanSurface = `<section class="plain-section file-scan-surface"><div id="file-security-operation">${operation}</div></section>`;
-  return `${pageHeader(copy("file.eyebrow"), copy("file.title"), copy("file.copy"), actionButton(copy("ui.refresh"), copy("file.refresh.detail"), "secondary", "data-refresh", "refresh"))}${scanActions}${scanFeedback}${active ? scanSurface : ""}<section class="file-security-hero"><div><div class="eyebrow">${esc(copy("file.protection.eyebrow"))}</div><h2>${esc(protectionState)}</h2><p>${esc(protectionCopy)}</p></div><div class="file-security-definitions">${clamav}</div></section><section class="plain-section"><div class="section-heading"><div><div class="eyebrow">${esc(copy("file.detections.eyebrow"))}</div><h2>${esc(copy("file.detections.title"))}</h2></div>${detectionsAvailable ? `<span class="section-meta">${esc(reviewCount)}</span>` : ""}</div><div class="file-detection-list">${detectionRows}</div>${resolvedDetections.length ? technicalDisclosure(copy("design.files.resolved"), resolvedDetections.length, resolvedDetections.map(renderDetection).join("")) : ""}</section>${active ? "" : scanSurface}${technicalDisclosure(copy("file.tools.title"), "", `<div class="workflow-step"><div><div class="eyebrow">${esc(copy("file.tools.eyebrow"))}</div><h2>${esc(copy("file.tools.heading"))}</h2><p>${esc(copy("file.tools.copy"))}</p></div>${safeOpen}</div>`)}${technicalDisclosure(copy("file.activity.title"), activity.length, activity.length ? `<div class="activity-list">${activity.map(activityMarkup).join("")}</div>` : emptyState(copy("file.activity.none"), copy("file.activity.noneCopy"), "activity"))}`;
+  return `${pageHeader(copy("file.eyebrow"), copy("file.title"), copy("file.copy"), actionButton(copy("ui.refresh"), copy("file.refresh.detail"), "secondary", "data-refresh", "refresh"))}${scanActions}${scanFeedback}${active ? scanSurface : ""}<section class="file-security-hero" data-scanner="${loading ? "loading" : reviewCount ? "review" : active ? "busy" : scanAvailable ? "current" : "unavailable"}"><div><div class="eyebrow">${esc(copy("file.protection.eyebrow"))}</div><h2>${esc(protectionState)}</h2><p>${esc(protectionCopy)}</p></div><div class="file-security-definitions">${clamav}</div></section><section class="plain-section"><div class="section-heading"><div><div class="eyebrow">${esc(copy("file.detections.eyebrow"))}</div><h2>${esc(copy("file.detections.title"))}</h2></div>${detectionsAvailable ? `<span class="section-meta">${esc(reviewCount)}</span>` : ""}</div><div class="file-detection-list">${detectionRows}</div>${resolvedDetections.length ? technicalDisclosure(copy("design.files.resolved"), resolvedDetections.length, resolvedDetections.map(renderDetection).join("")) : ""}</section>${active ? "" : scanSurface}${technicalDisclosure(copy("file.tools.title"), "", `<div class="file-inspection"><div><h2>${esc(copy("file.tools.heading"))}</h2><p>${esc(copy("file.tools.copy"))}</p></div>${safeOpen}</div>`)}${technicalDisclosure(copy("file.activity.title"), activity.length, activity.length ? `<div class="activity-list">${activity.map(activityMarkup).join("")}</div>` : emptyState(copy("file.activity.none"), copy("file.activity.noneCopy"), "activity"))}`;
 }
 
 function privacyHistoryLabel(data) {
@@ -1648,10 +1844,10 @@ function updateProviderAvailability(data) {
   states.push(...transactionStates);
   const unavailable = states.filter((state) => state === "UNAVAILABLE").length;
   const degraded = states.filter((state) => state === "DEGRADED").length;
-  const available = states.filter((state) => ["AVAILABLE", "CHECKING"].includes(state)).length;
+  const available = states.filter(state => state === "AVAILABLE").length;
   if (!states.length || unavailable === states.length) return "UNAVAILABLE";
-  if (degraded || unavailable) return "DEGRADED";
-  return available ? "AVAILABLE" : "UNAVAILABLE";
+  if (degraded || unavailable || available !== states.length) return "DEGRADED";
+  return "AVAILABLE";
 }
 
 function updateTransactionHasProviderFailure(data) {
@@ -1659,11 +1855,17 @@ function updateTransactionHasProviderFailure(data) {
     && data.transaction.provider_results.some((item) => ["DEGRADED", "UNAVAILABLE"].includes(String(item?.state || "").toUpperCase()));
 }
 
+let reviewedFirmware = null;
+let firmwareTimer = null;
+let updateCommandBusy = false;
+
 function updatePresentation(data) {
   const transaction = data?.transaction || {};
   const phase = String(transaction.phase || "IDLE").toUpperCase();
   const records = Array.isArray(data?.records) ? data.records : [];
-  const available = records.filter((item) => item?.update_available === true);
+  const held = records.filter(item => item?.metadata?.compatibility_hold === true);
+  const available = records.filter(item => item?.update_available === true && !item.metadata?.compatibility_hold);
+  const ordinaryCount = available.filter(item => item.category !== "firmware").length;
   const driverIssues = records.filter((item) => item?.metadata?.driver_support === true && item?.metadata?.resolution === "UNRESOLVED");
   const snapshotRefreshing = data?.snapshot_refreshing === true;
   const providerState = updateProviderAvailability(data);
@@ -1676,22 +1878,26 @@ function updatePresentation(data) {
   else if (phase === "READY_TO_RESTART") state = "READY_TO_RESTART";
   else if (phase === "FAILED" || transaction.error) state = "FAILED";
   else if (available.length) state = phase === "RESOLVED" ? "RESOLVED" : "AVAILABLE";
-  else if (data?.snapshot_error || transactionProviderFailure || ["DEGRADED", "UNAVAILABLE"].includes(providerState)) {
+  else if (!Array.isArray(data?.records) || data?.snapshot_error || transactionProviderFailure || ["DEGRADED", "UNAVAILABLE"].includes(providerState)) {
     state = providerState === "UNAVAILABLE" ? "UNAVAILABLE" : "DEGRADED";
   }
+  else if (held.length || driverIssues.length) state = "REVIEW";
   else if (phase === "COMPLETE") state = "COMPLETE";
   else if (phase === "CANCELLED") state = "CANCELLED";
   else if (phase === "IDLE") state = "CURRENT";
   const presentation = UPDATE_PHASE_PRESENTATION[state] || UPDATE_PHASE_PRESENTATION.IDLE;
   const action = state === "FAILED" && transaction.restart_required === "REQUIRED"
     ? "restart"
-    : presentation.action;
+    : presentation.action === "apply" && !available.some(item => item.category !== "firmware")
+      ? "check"
+      : presentation.action;
   return {
     ...presentation,
     action,
     phase,
     state,
     available,
+    held, ordinaryCount,
     availableCount: available.length,
     driverIssues,
     providerState,
@@ -1758,25 +1964,40 @@ function updatesMarkup(data) {
   const transaction = data.transaction || {};
   const presentation = updatePresentation(data);
   updatePhase = presentation.phase;
-  const {available, driverIssues, snapshotRefreshing} = presentation;
+  const {driverIssues, snapshotRefreshing} = presentation;
+  const firmwareItems = presentation.available.filter(item => item.category === "firmware");
+  const available = presentation.available.filter(item => item.category !== "firmware");
+  const firmwareOnly = firmwareItems.length && !available.length && ["AVAILABLE","RESOLVED"].includes(presentation.state);
+  if (reviewedFirmware && (!firmwareItems.length || presentation.busy || presentation.action === "restart"
+      || Date.now() >= reviewedFirmware.deadline || performance.now() >= reviewedFirmware.until)) discardFirmwareReview();
   updateListState.limit = Math.max(UPDATE_PAGE_SIZE, Math.min(updateListState.limit, Math.max(available.length, UPDATE_PAGE_SIZE)));
   const visibleAvailable = available.slice(0, updateListState.limit);
-  const heroState = copy(presentation.stateKey);
+  const heroState = copy(firmwareOnly ? "firmware.only" : presentation.stateKey);
   const heroMessage = presentation.state === "FAILED" && transaction.error
     ? transaction.error
     : presentation.state === "READY_TO_RESTART" && transaction.recovery_point_status === "VALID"
       ? copy("updates.message.restartSafe")
       : presentation.transactionActive && transaction.current_item
         ? transaction.current_item
-        : copy(presentation.messageKey);
+        : copy(firmwareOnly ? "firmware.separate" : presentation.messageKey);
   const action = presentation.action === "none" ? actionButton(copy("updates.action.checking"), copy("updates.action.checkingDetail"), "secondary", 'disabled aria-disabled="true"', "updates")
     : presentation.action === "apply" ? actionButton(copy("updates.action.all"), copy("updates.action.allDetail"), "primary", "data-update-apply", "updates")
       : presentation.action === "restart" ? actionButton(copy("updates.restart"), copy("updates.action.restartDetail"), "primary", "data-update-restart", "updates")
         : presentation.action === "cancel-or-none" && transaction.cancellable === true ? actionButton(copy("ui.cancel"), copy("updates.action.cancelDetail"), "secondary", "data-update-cancel", "clean")
           : presentation.action === "cancel-or-none" ? `<span>${esc(copy("updates.message.notCancellable"))}</span>`
             : actionButton(copy("updates.check"), copy("updates.action.checkDetail"), "secondary", "data-update-resolve", "updates");
-  const hasProgress = Number.isFinite(Number(transaction.progress));
+  const hasProgress = Number.isFinite(transaction.progress) && transaction.progress >= 0 && transaction.progress <= 100;
   const progress = presentation.progress ? `<div class="progress-block ${hasProgress && presentation.transactionActive ? "" : "indeterminate"}" role="progressbar" aria-label="${esc(copy(presentation.progressKey))}" aria-valuemin="0" aria-valuemax="100"${hasProgress && presentation.transactionActive ? ` aria-valuenow="${Math.max(0, Math.min(100, Number(transaction.progress)))}"` : ""}><div class="progress-track"><span${hasProgress && presentation.transactionActive ? ` style="width:${Math.max(0, Math.min(100, Number(transaction.progress)))}%"` : ""}></span></div><p role="status" aria-live="polite">${esc(copy(presentation.progressKey))}</p></div>` : "";
+  const reviewAllowed = !presentation.busy && presentation.action !== "restart";
+  const firmwareReview = firmwareItems.length ? `<section class="update-manifest firmware-offers">
+    <div class="section-heading"><h2>${esc(copy("firmware.section"))}</h2></div>
+    ${!firmwareOnly ? `<p>${esc(copy("firmware.separate"))}</p>` : ""}
+    ${reviewAllowed ? `<div data-firmware-panel>${firmwareReviewMarkup()}</div>` : ""}
+    ${technicalDisclosure(copy("firmware.discovery"), firmwareItems.length, firmwareItems.map(item =>
+      `<article class="update-row"><div><h3>${esc(item.name || copy("ui.unknown"))}</h3>
+        <p>${esc(copy("updates.item.versions",{current:item.current_version || copy("ui.unknown"),
+          available:item.available_version || copy("ui.unknown"),restart:""}))}</p></div></article>`).join(""))}
+    </section>` : "";
   const providerRows = Object.entries(data.providers || {}).map(([name, item]) => statusRow({label:name, value:item.state || "UNKNOWN", tone:item.state, detail:item.reason || copy("updates.provider.noDetails")}, true)).join("");
   const providerResultRows = Array.isArray(transaction.provider_results) ? transaction.provider_results.map((item) => {
     const state = String(item?.state || "UNKNOWN").toUpperCase();
@@ -1794,16 +2015,21 @@ function updatesMarkup(data) {
   const driverIssueRows = driverIssues.map((item) => `<article class="update-row"><div><span class="eyebrow">${esc(copy("updates.driver.reviewEyebrow"))}</span><h3>${esc(item.name || copy("updates.item.unnamed"))}</h3></div>${status("REVIEW", "review", {canonical:true})}<p>${esc(copy("updates.driver.unresolved"))}</p></article>`).join("");
   const history = updateHistoryMarkup(data.history || []);
   const availableSection = available.length
-    ? `<section class="update-manifest"><div class="section-heading"><div><div class="eyebrow">${esc(copy("updates.available.eyebrow"))}</div><h2>${esc(copy("updates.available.count", {count: available.length}))}</h2></div><span class="section-count">${String(available.length).padStart(2, "0")}</span></div>${updateRows}${visibleAvailable.length < available.length ? `<div class="update-list-more">${actionButton(copy("updates.available.more", {count: Math.min(UPDATE_PAGE_SIZE, available.length - visibleAvailable.length)}), copy("updates.available.moreDetail"), "secondary", "data-updates-show-more", "arrow")}</div>` : ""}</section>`
+    ? `<section class="update-manifest"><div class="section-heading"><div><h2>${esc(copy("updates.available.count", {count: available.length}))}</h2></div></div>${updateRows}${visibleAvailable.length < available.length ? `<div class="update-list-more">${actionButton(copy("updates.available.more", {count: Math.min(UPDATE_PAGE_SIZE, available.length - visibleAvailable.length)}), copy("updates.available.moreDetail"), "secondary", "data-updates-show-more", "arrow")}</div>` : ""}</section>`
     : "";
   const driverIssueSection = driverIssues.length
-    ? `<section class="update-manifest"><div class="section-heading"><div><div class="eyebrow">${esc(copy("updates.driver.eyebrow"))}</div><h2>${esc(copy("updates.driver.unresolvedCount", {count: driverIssues.length}))}</h2></div><span class="section-count">${String(driverIssues.length).padStart(2, "0")}</span></div>${driverIssueRows}</section>`
+    ? `<section class="update-manifest"><div class="section-heading"><div><div class="eyebrow">${esc(copy("updates.driver.eyebrow"))}</div><h2>${esc(copy("updates.driver.unresolvedCount", {count: driverIssues.length}))}</h2></div></div>${driverIssueRows}</section>`
     : "";
+  const heldSection = presentation.held.length ? technicalDisclosure(copy("updates.held"), presentation.held.length,
+    `<p>${esc(copy("updates.held.detail"))}</p>` + presentation.held.map(item =>
+      `<div class="update-row"><strong>${esc(item.name || item.metadata.package_name || item.id || copy("ui.unknown"))}</strong><span>${esc(item.available_version || "—")}</span></div>`).join("")) : "";
+  const coverageGap = available.length && (presentation.providerState !== "AVAILABLE" || data.snapshot_error)
+    ? `<p class="source-warning">${esc(copy("updates.message.degraded"))}</p>` : "";
   const sources = (providerRows || providerResultRows) ? `${providerRows}${providerResultRows}` : emptyState(copy("updates.sources.empty"), copy("updates.sources.emptyCopy"), "updates");
   const diagnostic = transaction.details && ["FAILED", "DEGRADED"].includes(presentation.state)
     ? `<details class="technical-disclosure update-diagnostic"><summary>${esc(copy("updates.diagnostic.title"))}</summary><p>${esc(transaction.details)}</p></details>`
     : "";
-  return `${pageHeader(copy("updates.eyebrow"), copy("nav.updates"), "", actionButton(copy("ui.refresh"), copy("updates.refresh.detail"), "secondary", "data-updates-refresh", "refresh"))}<section class="transaction-field" data-update-state="${esc(presentation.state)}" data-update-available-count="${available.length}"><div><div class="eyebrow">${esc(copy("updates.status.eyebrow"))}</div><h2>${esc(heroState)}</h2><p data-update-status role="status" aria-live="polite">${esc(heroMessage)}</p>${progress}${diagnostic}</div><aside>${action}<span>${esc(copy("updates.available.short", {count: available.length}))}</span></aside></section>${availableSection}${driverIssueSection}${technicalDisclosure(copy("updates.sources.title"), Object.keys(data.providers || {}).length, sources)}<section class="plain-section journal-section"><div class="section-heading"><div><div class="eyebrow">${esc(copy("updates.history.eyebrow"))}</div><h2>${esc(copy("updates.history.title"))}</h2></div></div>${history || emptyState(copy("updates.history.empty"), copy("updates.history.emptyCopy"), "activity")}</section>`;
+  return `${pageHeader(copy("updates.eyebrow"), copy("nav.updates"), "", actionButton(copy("ui.refresh"), copy("updates.refresh.detail"), "secondary", "data-updates-refresh", "refresh"))}<section class="transaction-field" data-update-state="${esc(presentation.state)}" data-update-available-count="${available.length}"><div><div class="eyebrow">${esc(copy("updates.status.eyebrow"))}</div><h2>${esc(heroState)}</h2><p data-update-status role="status" aria-live="polite">${esc(heroMessage)}</p>${coverageGap}${progress}${diagnostic}</div><aside>${action}${presentation.ordinaryCount ? `<span>${esc(copy(presentation.ordinaryCount === 1 ? "updates.oneReady" : "updates.available.short", {count: presentation.ordinaryCount}))}</span>` : ""}</aside></section>${firmwareReview}${availableSection}${heldSection}${driverIssueSection}${technicalDisclosure(copy("updates.sources.title"), Object.keys(data.providers || {}).length, sources)}<section class="plain-section journal-section"><div class="section-heading"><div><div class="eyebrow">${esc(copy("updates.history.eyebrow"))}</div><h2>${esc(copy("updates.history.title"))}</h2></div></div>${history || emptyState(copy("updates.history.empty"), copy("updates.history.emptyCopy"), "activity")}</section>`;
 }
 
 function contextNavigation(page) {
@@ -1900,7 +2126,17 @@ function updateGuardOverview(value, sequence) {
     if (brief && next && brief.innerHTML !== next.innerHTML) {
       const viewState = captureViewState();
       brief.replaceWith(next);
+      next.querySelector("[data-review-updates]")?.addEventListener("click", reviewUpdates);
       next.querySelectorAll("[data-page]").forEach(button => button.addEventListener("click", () => loadPage(button.dataset.page)));
+      restoreViewState(viewState);
+    }
+    const findings = app.querySelector("[data-overview-findings]");
+    const replacement = template.content.querySelector("[data-overview-findings]");
+    if (findings && replacement && findings.innerHTML !== replacement.innerHTML) {
+      const viewState = captureViewState();
+      findings.replaceWith(replacement);
+      replacement.querySelectorAll("[data-review-updates]").forEach(button => button.addEventListener("click", reviewUpdates));
+      replacement.querySelectorAll("[data-page]").forEach(button => button.addEventListener("click", () => loadPage(button.dataset.page)));
       restoreViewState(viewState);
     }
     const domains = app.querySelector(".domain-list"), nextDomains = template.content.querySelector(".domain-list");
@@ -1922,7 +2158,7 @@ function updateGuardOverview(value, sequence) {
     target.querySelector("button").addEventListener("click", () => loadPage("protected-data"));
   }
   const remaining = Date.parse(value?.coverage?.fresh_until) - Date.now();
-  if (remaining > 0 && remaining <= 5000) guardExpiryTimer = window.setTimeout(() => {
+  if (remaining > 0 && remaining <= 30000) guardExpiryTimer = window.setTimeout(() => {
     guardExpiryTimer = null;
     updateGuardOverview({coverage: {source_state: {state: "UNAVAILABLE"}}}, sequence);
   }, remaining + 2);
@@ -1941,8 +2177,9 @@ function watchGuardWorkspace(route, sequence) {
   }, () => !document.hidden && currentPage === route && requestSequence === sequence);
 }
 
-function getPageData(page) {
+function getPageData(page, force = false) {
   const key = page === "history" ? `history:${JSON.stringify(securityHistory.filters())}` : page;
+  if (force) pageDataRequests.delete(key);
   const existing = pageDataRequests.get(key);
   if (existing) return existing;
   const initialOverview = page === "overview" && !window.__greywardStartupOverviewRequested;
@@ -1991,8 +2228,12 @@ async function refreshUpdates() {
     }
     if (!updatePresentation(data).busy) stopUpdatePolling();
   } catch (_) {
-    // Keep the last authoritative update state visible while a transient
-    // provider read is unavailable. The next bounded poll retries it.
+    if (currentPage !== "updates" || document.hidden || request !== requestSequence) return;
+    discardFirmwareReview();
+    pageCache.delete("updates");
+    mountPage(pageFailure(copy("updates.readbackLost")));
+    bindContent();
+    // Recover on the next poll without resubmitting the operation.
   } finally {
     updateRequestBusy = false;
   }
@@ -2006,7 +2247,7 @@ function stopUpdatePolling() {
   updatePoll = null;
 }
 function pageLoading(page) { const labels = {overview:"loading.overview", system:"loading.system", network:"loading.system", privacy:"loading.privacy", updates:"loading.updates", files:"loading.status", applications:"loading.status", devices:"loading.status", evidence:"loading.status", activity:"loading.status", threats:"network.threats"}; return loadingState(copy(labels[page] || "loading.status")); }
-function pageFailure(error) { return pageHeader(copy("error.eyebrow"), t("ui.unavailable"), t("ui.stillWorks")) + errorState(t("ui.retry"), actionError(error, copy("error.view"))); }
+function pageFailure(error) { return pageHeader(copy("error.eyebrow"), pageName(currentPage), t("ui.stillWorks")) + errorState(t("ui.unavailable"), actionError(error, copy("error.view"))); }
 
 function provenanceSummary(value) {
   if (!value || typeof value !== "object") return String(value || copy("file.context.unavailable"));
@@ -2028,6 +2269,20 @@ function focusPageTarget(selector, request) {
     target.focus({preventScroll: true});
   });
 }
+function armAssessment(route, data) {
+  window.clearTimeout(assessmentTimer);
+  assessmentTimer = null;
+  if (!PAGE_CACHE_REUSE_ROUTES.has(route) || !assessmentCurrent(route, data)) return;
+  const deadline = assessmentDeadline(route, data);
+  assessmentTimer = window.setTimeout(() => {
+    assessmentTimer = null;
+    if (currentPage !== route || !app.querySelector(".overview-brief, .evidence-banner")) return;
+    pageCache.delete(route);
+    mountPage(renderContent(route, {}));
+    bindContent();
+    if (!document.hidden) void loadPage(route, {force:true});
+  }, Math.max(0, deadline - Date.now()) + 1);
+}
 async function loadPage(page = currentPage, options = {}) {
   applicationSecurity.cancelDetail();
   if (stopGuardWatch) stopGuardWatch();
@@ -2035,6 +2290,7 @@ async function loadPage(page = currentPage, options = {}) {
   if (guardExpiryTimer) window.clearTimeout(guardExpiryTimer);
   guardExpiryTimer = null;
   const destination = normalizePage(page);
+  if (reviewedFirmware) discardFirmwareReview();
   if (destination !== currentPage) deviationState.feedback = "";
   if (!["network", "threats"].includes(destination)) networkActionState.feedback = "";
   if (destination !== "privacy" && !privacyState.profilePending && !privacyState.localActionPending) { privacyState.feedback = ""; privacyState.exportPath = ""; }
@@ -2045,20 +2301,22 @@ async function loadPage(page = currentPage, options = {}) {
   currentPage = pages.includes(destination) ? destination : "overview";
   const request = ++requestSequence;
   if (updatePoll) { window.clearInterval(updatePoll); updatePoll = null; }
-  if (options.force === true) {
-    pageCache.delete(currentPage);
-    pageDataRequests.delete(currentPage);
-  }
+  if (options.force === true) pageCache.delete(currentPage);
   const cached = pageCache.get(currentPage);
   const cachedData = cached?.data;
-  const initialCachedData = currentPage === "overview" && !applicationSecurity.live(cachedData?.guard?.coverage)
-    ? null : cachedData;
+  // Never flash a previous visit's mutable records while a new read is pending.
+  const initialCachedData = PAGE_CACHE_REUSE_ROUTES.has(currentPage)
+    && assessmentCurrent(currentPage, cachedData)
+    && (currentPage !== "overview" || applicationSecurity.live(cachedData?.guard?.coverage))
+    ? cachedData : null;
   const canReuseCachedPage = !options.focusTarget && options.force !== true && PAGE_CACHE_REUSE_ROUTES.has(currentPage) && Boolean(initialCachedData) && (Date.now() - cached.loadedAt) < PAGE_CACHE_TTL_MS;
   const refreshInPlace = preserveScroll && Boolean(app.querySelector(".app-shell .content-frame")) && !canReuseCachedPage;
-  if (canReuseCachedPage && preserveScroll) {
-    if (currentPage === "overview") watchGuardWorkspace(currentPage, request);
-    const activeFileOperation = app.querySelector("[data-file-operation]");
-    if (currentPage === "files" && activeFileOperation?.classList.contains("is-active")) startFileSecurityPolling();
+  if (canReuseCachedPage) armAssessment(currentPage, initialCachedData);
+  if (canReuseCachedPage && preserveScroll && app.querySelector(".overview-brief, .evidence-banner")) {
+    if (currentPage === "overview") {
+      updateGuardOverview(initialCachedData.guard, request);
+      watchGuardWorkspace(currentPage, request);
+    }
     return;
   }
   const refreshContext = refreshInPlace ? captureViewState() : null;
@@ -2080,7 +2338,10 @@ async function loadPage(page = currentPage, options = {}) {
     bind();
   }
   if (canReuseCachedPage) {
-    if (currentPage === "overview") watchGuardWorkspace(currentPage, request);
+    if (currentPage === "overview") {
+      updateGuardOverview(initialCachedData.guard, request);
+      watchGuardWorkspace(currentPage, request);
+    }
     return;
   }
   if (initialCachedData && !refreshInPlace) setRefreshBusy(true);
@@ -2089,9 +2350,10 @@ async function loadPage(page = currentPage, options = {}) {
   const permissionsRequest = currentPage === "applications"
     ? invokeBounded("get_applications", undefined, 12000).catch(() => ({inventory_state: "UNAVAILABLE"})) : null;
   try {
-    const data = await getPageData(currentPage);
+    const data = await getPageData(currentPage, options.force === true);
     if (request !== requestSequence) return;
     pageCache.set(currentPage, {data, loadedAt: Date.now()});
+    armAssessment(currentPage, data);
     if (refreshInPlace) {
       scrollPosition = readPageScrollPosition();
       const viewState = captureViewState();
@@ -2146,14 +2408,11 @@ async function loadPage(page = currentPage, options = {}) {
     }
   } catch (error) {
     if (request !== requestSequence) return;
-    if (refreshInPlace) {
-      setRefreshBusy(false);
-      setStatus("[data-live-status]", actionError(error, copy("feedback.refresh")));
-    } else {
-      mountPage(pageFailure(error));
-      applyPageScroll(scrollPosition);
-      bind();
-    }
+    pageCache.delete(currentPage);
+    window.clearTimeout(assessmentTimer);
+    mountPage(pageFailure(error));
+    resetPageScroll();
+    bind();
   }
 }
 
@@ -2195,6 +2454,8 @@ function resetPageScroll() {
 
 function bind() {
   try {
+    const finder = app.querySelector(".find-page");
+    if (finder) finder.onclick = showPageFinder;
     app.querySelectorAll(".nav-item").forEach(element => {
       if (element.dataset.navigationBound === "true") return;
       element.dataset.navigationBound = "true";
@@ -2253,14 +2514,12 @@ function bindContent() {
   app.querySelector("[data-network-probe]")?.addEventListener("click", (event) => probeNetwork(event.currentTarget));
   app.querySelector("[data-updates-refresh]")?.addEventListener("click", () => loadPage("updates", {force: true}));
   app.querySelector("[data-update-resolve]")?.addEventListener("click", (event) => runUpdateAction("resolve_system_update", event.currentTarget, "CHECKING"));
+  bindFirmwarePanel();
   app.querySelector("[data-update-apply]")?.addEventListener("click", (event) => runUpdateAction("apply_system_update", event.currentTarget, "RESOLVING"));
   app.querySelector("[data-update-restart]")?.addEventListener("click", (event) => runUpdateAction("restart_apply_update", event.currentTarget, "RESTARTING"));
   app.querySelector("[data-update-cancel]")?.addEventListener("click", (event) => runUpdateAction("cancel_update", event.currentTarget, "CANCELLED"));
   app.querySelector("[data-updates-show-more]")?.addEventListener("click", () => { updateListState.limit += UPDATE_PAGE_SIZE; loadPage("updates", {force: true}); });
   app.querySelectorAll("[data-zone]").forEach((button) => button.addEventListener("click", () => changeZone(button.dataset.zone)));
-  app.querySelectorAll("[data-network-set]").forEach((button) => button.addEventListener("click", () => setNetworkRule(button)));
-  app.querySelectorAll("[data-threat-exception]").forEach((button) => button.addEventListener("click", () => setThreatException(button)));
-  app.querySelectorAll("[data-threat-toggle]").forEach((button) => button.addEventListener("click", () => setThreatProtectionEnabled(button)));
   app.querySelectorAll("[data-network-remove]").forEach((button) => button.addEventListener("click", () => removeNetworkRule(button)));
   app.querySelectorAll("[data-acknowledge-check]").forEach(button => button.addEventListener("click", () => {
     deviationState.acknowledged.add(button.dataset.acknowledgeCheck);
@@ -2313,6 +2572,10 @@ function bindContent() {
   app.querySelector("[data-recovery-restore-cancel]")?.addEventListener("click", () => resetRestorePicker());
   app.querySelector("[data-safe-open]")?.addEventListener("click", safeOpen);
   app.querySelector("[data-open-software]")?.addEventListener("click", (event) => launchSoftware(event.currentTarget));
+  app.querySelector("#safe-open-path")?.addEventListener("input", () => {
+    setStatus("#provenance-status", "");
+    setStatus("#safe-open-status", "");
+  });
   app.querySelector("[data-safe-open-pick]")?.addEventListener("click", pickSafeOpen);
   app.querySelector("[data-provenance]")?.addEventListener("click", showProvenance);
   app.querySelector("[data-sanitize]")?.addEventListener("click", createSanitizedCopy);
@@ -2554,7 +2817,128 @@ async function reviewUpdates() {
   const button = app.querySelector("[data-updates-refresh]");
   if (button) await runUpdateAction("resolve_system_update", button, "CHECKING");
 }
-async function runUpdateAction(command, button, phase) { const buttons = [...app.querySelectorAll(".action-button")]; buttons.forEach((item) => { item.disabled = true; }); const pending = UPDATE_PHASE_PRESENTATION[phase] || UPDATE_PHASE_PRESENTATION.CHECKING; beginButton(button, copy(pending.stateKey)); setStatus("[data-update-status]", copy(pending.messageKey)); try { const result = await invokeBounded(command, undefined, 15000); pageCache.delete("updates"); await loadPage("updates"); if (command === "restart_apply_update" && result?.error) setStatus("[data-update-status]", result.error); } catch (error) { setStatus("[data-update-status]", actionError(error, copy("feedback.update"))); buttons.forEach((item) => { item.disabled = false; }); endButton(button); } }
+// The user service grants a single-use review for five minutes. Start the
+// local deadline before IPC so transport delay cannot extend that lease.
+const FIRMWARE_REVIEW_MS = 300000;
+function discardFirmwareReview() {
+  window.clearTimeout(firmwareTimer);
+  firmwareTimer = null;
+  reviewedFirmware = null;
+}
+function bindFirmwarePanel() {
+  app.querySelector("[data-firmware-review]")?.addEventListener("click", event => reviewFirmware(event.currentTarget));
+  app.querySelectorAll("[data-firmware-install]").forEach(button => button.addEventListener("click", () => installFirmware(button)));
+}
+function expireFirmwareReview() {
+  discardFirmwareReview();
+  const panel = app.querySelector("[data-firmware-panel]");
+  if (currentPage !== "updates" || !panel) return;
+  const hadFocus = panel.contains(document.activeElement);
+  panel.innerHTML = firmwareReviewMarkup() + `<p class="action-status" role="status">${esc(copy("firmware.expired"))}</p>`;
+  bindFirmwarePanel();
+  if (hadFocus) panel.querySelector("button")?.focus({preventScroll:true});
+}
+function firmwareReviewMarkup() {
+  const button = actionButton(copy("updates.firmware.review"), copy("updates.firmware.reviewDetail"),
+    "secondary", "data-firmware-review", "updates");
+  if (reviewedFirmware === null) return button;
+  if (!reviewedFirmware.offers.length) return button + statusRow({label:copy("updates.firmware.review"), value:copy("updates.firmware.none"), tone:"muted"});
+  return '<section class="update-manifest" aria-label="' + esc(copy("updates.firmware.review")) + '">' +
+    '<p class="firmware-window">' + esc(copy("firmware.until", {time:new Date(reviewedFirmware.deadline)
+      .toLocaleTimeString(globalThis.GREYWARD_I18N?.locale || [])})) + '</p>' +
+    reviewedFirmware.offers.map(offer => {
+      const requirements = [offer.shutdown ? copy("updates.firmware.shutdown") : offer.restart ? copy("updates.firmware.restart") : "",
+        offer.ac_power ? copy("updates.firmware.power") : ""].filter(Boolean).join(" · ");
+      return '<article class="update-row"><div><h3>' + esc(offer.name) + '</h3><p>' +
+        esc(copy("updates.item.versions", {current:offer.current_version, available:offer.target_version, restart:""})) +
+        '</p><p>' + esc(requirements) + '</p></div>' +
+        actionButton(copy("updates.firmware.install"), copy("updates.firmware.installDetail"), "primary",
+          'data-firmware-install="' + esc(offer.id) + '"', "updates") + '</article>';
+    }).join("") + '</section>';
+}
+function validFirmwareOffers(offers) {
+  return Array.isArray(offers) && offers.length <= 32 && offers.every(offer =>
+    typeof offer?.id === "string" && /^[0-9a-f]{64}$/.test(offer.id) &&
+    [offer.name, offer.current_version, offer.target_version].every(v => typeof v === "string" && v.trim()) &&
+    [offer.restart, offer.shutdown, offer.ac_power].every(v => typeof v === "boolean")) &&
+    new Set(offers.map(offer => offer.id)).size === offers.length;
+}
+function beginUpdateCommand(button, label) {
+  if (updateCommandBusy || currentPage !== "updates" || !button?.isConnected || button.disabled) return null;
+  updateCommandBusy = true;
+  const controls = [...app.querySelectorAll(".content-frame .action-button:not(:disabled)")];
+  controls.forEach(item => { item.disabled = true; });
+  beginButton(button, label);
+  return () => {
+    updateCommandBusy = false;
+    controls.forEach(item => { if (item.isConnected) item.disabled = false; });
+    endButton(button);
+  };
+}
+async function reviewFirmware(button) {
+  const finish = beginUpdateCommand(button,copy("firmware.reading"));
+  if (!finish) return;
+  const visit = requestSequence;
+  discardFirmwareReview();
+  const deadline = Date.now() + FIRMWARE_REVIEW_MS;
+  const until = performance.now() + FIRMWARE_REVIEW_MS;
+  try {
+    const result = await invokeBounded("review_firmware_updates", undefined, 12000);
+    if (visit !== requestSequence || !button.isConnected) return;
+    if (result?.ok !== true || !validFirmwareOffers(result.offers)) throw new Error(copy("firmware.invalid"));
+    reviewedFirmware = {offers:result.offers, deadline, until};
+    firmwareTimer = window.setTimeout(expireFirmwareReview, Math.max(0,deadline-Date.now()));
+    await refreshUpdates();
+  } catch (error) {
+    if (visit === requestSequence) setStatus("[data-update-status]", actionError(error, copy("updates.firmware.review")));
+  } finally { finish(); }
+}
+async function installFirmware(button) {
+  const review = reviewedFirmware;
+  const reviewId = button.dataset.firmwareInstall;
+  if (!review?.offers.some(offer => offer.id === reviewId)) return;
+  if (Date.now() >= review.deadline || performance.now() >= review.until) {
+    expireFirmwareReview();
+    return;
+  }
+  const finish = beginUpdateCommand(button,copy("firmware.requesting"));
+  if (!finish) return;
+  const visit = requestSequence;
+  discardFirmwareReview();
+  try {
+    const result = await invokeBounded("apply_firmware_update", {reviewId}, 15000);
+    if (visit !== requestSequence) return;
+    if (!result || result.error || result.ok === false) throw new Error(result?.error || result?.detail || copy("updates.readbackLost"));
+    startUpdatePolling();
+    await refreshUpdates();
+  } catch (error) {
+    if (visit !== requestSequence) return;
+    await refreshUpdates();
+    if (visit === requestSequence) setStatus("[data-update-status]", actionError(error, copy("updates.firmware.install")));
+  } finally { finish(); }
+}
+async function runUpdateAction(command, button, phase) {
+  const pending = UPDATE_PHASE_PRESENTATION[phase] || UPDATE_PHASE_PRESENTATION.CHECKING;
+  const finish = beginUpdateCommand(button,copy(pending.stateKey));
+  if (!finish) return;
+  const visit = requestSequence;
+  setStatus("[data-update-status]", copy(pending.messageKey));
+  discardFirmwareReview();
+  try {
+    const result = await invokeBounded(command, undefined, 15000);
+    if (visit !== requestSequence || currentPage !== "updates") return;
+    const failure = !result ? copy("updates.readbackLost") : result.error || (result.ok === false && (result.detail || copy("feedback.update")));
+    pageCache.delete("updates");
+    await loadPage("updates", {force:true});
+    if (failure && currentPage === "updates" && requestSequence === visit + 1) setStatus("[data-update-status]", failure);
+  } catch (error) {
+    if (visit !== requestSequence || currentPage !== "updates") return;
+    // A timeout can mean that the transaction started but its reply was lost.
+    // Read back state before making another operation available.
+    await loadPage("updates", {force:true});
+    if (requestSequence === visit + 1) setStatus("[data-update-status]", actionError(error, copy("feedback.update")));
+  } finally { finish(); }
+}
 async function probeNetwork(button) { beginButton(button, copy("network.feedback.testing")); setStatus("#network-action-status", copy("network.feedback.probing")); try { const result = await invokeBounded("get_network_protection", undefined, 9000); result.probe_feedback = copy("network.feedback.probeComplete"); pageCache.set("network", {data: result, loadedAt: Date.now()}); const frame = app.querySelector(".content-frame"); if (frame && currentPage === "network") { frame.innerHTML = renderContent("network", result); bindContent(); } } catch (error) { setStatus("#network-action-status", actionError(error, copy("network.feedback.probeAction"))); endButton(button); } }
 async function changeZone(target) { const buttons = [...app.querySelectorAll("[data-zone]")]; const button = buttons.find((item) => item.dataset.zone === target); buttons.forEach((item) => { item.disabled = true; }); beginButton(button, target === "trusted" ? copy("network.zone.trusting") : copy("network.zone.restoring")); setStatus("#network-action-status, #action-status", copy("network.zone.changing")); try { const network = await invokeBounded("get_network", undefined, 9000); if (!network.interface) throw new Error("No active connection is available."); const result = await invokeBounded("set_network_trust_zone", {interface: network.interface, target}, 15000); if (!result.ok) throw new Error(result.message || "The network zone could not be changed."); setStatus("#network-action-status, #action-status", copy("network.zone.updated")); await loadPage("network", {force: true}); } catch (error) { setStatus("#network-action-status, #action-status", actionError(error, copy("network.zone.action"))); buttons.forEach((item) => { item.disabled = false; }); endButton(button); } }
 async function setNetworkRule(button) {
@@ -2570,17 +2954,24 @@ async function setNetworkRule(button) {
 }
 
 async function removeNetworkRule(button) {
+  const request = requestSequence + 1;
   await loadPage("network-rules", {force: true});
+  if (currentPage !== "network-rules" || requestSequence !== request) return;
   await networkRules.reviewCommands([{operation: "delete", id: button.dataset.ruleId}]);
 }
 async function setThreatException(button) {
   const rule = {path: button.dataset.application, action: "allow", ip: button.dataset.threatIp, port: Number(button.dataset.threatPort)};
+  const request = requestSequence + 1;
   await loadPage("network-rules", {force: true});
+  if (currentPage !== "network-rules" || requestSequence !== request) return;
   await networkRules.reviewCommands([{operation: "threat_exception", rule}]);
 }
 async function setThreatProtectionEnabled(button) {
-  const enabled = button.textContent.includes(copy("network.threats.enable"));
+  if (!["true", "false"].includes(button.dataset.threatToggle)) return;
+  const enabled = button.dataset.threatToggle === "true";
+  const request = requestSequence + 1;
   await loadPage("network-rules", {force: true});
+  if (currentPage !== "network-rules" || requestSequence !== request) return;
   await networkRules.reviewCommands([{operation: "threat_settings", enabled}]);
 }
 function privacyActionError(error, fallback) { const raw = String(error?.message || error || "").trim().replace(/\s+/g, " "); return raw ? `${fallback}: ${raw}` : fallback; }
@@ -2701,42 +3092,87 @@ async function runPrivacyAction(command, button) {
   }
 }
 async function runDeviation(button) { const accepted = button.dataset.deviationAccepted === "true"; const pageBeforeAction = currentPage; const workingCopy = copy(accepted ? "evidence.deviation.recording" : "evidence.deviation.removing"); beginButton(button, workingCopy); setDeviationFeedback(workingCopy); try { const updatedOverview = await invokeBounded("set_deviation", {checkId: button.dataset.deviationId, accepted}, 12000); pageCache.delete("system"); pageCache.delete("devices"); pageCache.delete("evidence"); if (updatedOverview?.posture && Array.isArray(updatedOverview.domains)) pageCache.set("overview", {data: updatedOverview, loadedAt: Date.now()}); else pageCache.delete("overview"); await loadPage(pageBeforeAction); setDeviationFeedback(copy(accepted ? "evidence.deviation.recorded" : "evidence.deviation.removed")); } catch (error) { endButton(button); setDeviationFeedback(actionError(error, copy("evidence.deviation.action"))); } }
-async function pickSafeOpen() { const button = app.querySelector("[data-safe-open-pick]"); beginButton(button, copy("file.safeOpen.choose")); try { const result = await invokeBounded("pick_safe_open_file", undefined, 300000); if (result) { app.querySelector("#safe-open-path").value = result; setStatus("#safe-open-status", copy("file.feedback.selected")); } else { setStatus("#safe-open-status", copy("file.safeOpen.noneSelected")); } } catch (error) { setStatus("#safe-open-status", actionError(error, copy("file.selection.action"))); } finally { endButton(button); } }
+async function pickSafeOpen() {
+  const button = app.querySelector("[data-safe-open-pick]");
+  const input = app.querySelector("#safe-open-path");
+  beginButton(button, copy("file.safeOpen.choose"));
+  try {
+    const result = await invokeBounded("pick_safe_open_file", undefined, 300000);
+    if (!input?.isConnected || !result) return;
+    input.value = result;
+    setStatus("#provenance-status", "");
+    setStatus("#safe-open-status", copy("file.feedback.selected"));
+  } catch (error) {
+    if (button.isConnected) setStatus("#safe-open-status", actionError(error, copy("file.selection.action")));
+  } finally { endButton(button); }
+}
 function beginFileContextAction(button, label) {
   if (fileContextActionPending) return false;
   fileContextActionPending = true;
-  app.querySelectorAll("[data-safe-open], [data-provenance], [data-sanitize]").forEach((control) => { control.disabled = true; });
+  app.querySelectorAll("[data-safe-open], [data-provenance], [data-sanitize], [data-safe-open-pick], #safe-open-path").forEach((control) => { control.disabled = true; });
   beginButton(button, label);
   return true;
 }
 function endFileContextAction(button) {
   fileContextActionPending = false;
-  app.querySelectorAll("[data-safe-open], [data-provenance], [data-sanitize]").forEach((control) => { control.disabled = false; });
+  app.querySelectorAll("[data-safe-open], [data-provenance], [data-sanitize], [data-safe-open-pick], #safe-open-path").forEach((control) => { control.disabled = false; });
   endButton(button);
 }
-async function safeOpen() { const input = app.querySelector("#safe-open-path"); const button = app.querySelector("[data-safe-open]"); const path = input?.value.trim(); if (!path) { setStatus("#safe-open-status", copy("file.feedback.chooseFirst")); return; } if (!beginFileContextAction(button, copy("file.feedback.opening"))) return; setStatus("#safe-open-status", copy("file.feedback.openingCopy")); try { const result = await invokeBounded("safe_open", {path}, 15000); if (!result.ok) throw new Error(result.detail || "Restricted view could not start."); setStatus("#safe-open-status", copy("file.feedback.opened")); } catch (error) { setStatus("#safe-open-status", actionError(error, copy("file.safeOpen.action"))); } finally { endFileContextAction(button); } }
-async function showProvenance() { const path = app.querySelector("#safe-open-path")?.value.trim(); const button = app.querySelector("[data-provenance]"); if (!path) { setStatus("#provenance-status", copy("file.feedback.chooseFirst")); return; } if (!beginFileContextAction(button, copy("file.feedback.reading"))) return; setStatus("#provenance-status", copy("file.feedback.readingCopy")); try { const result = await invokeBounded("get_provenance", {path}, 12000); setStatus("#provenance-status", `${provenanceSummary(result)}. ${result.limitation || copy("file.feedback.evidenceLimit")}`); } catch (error) { setStatus("#provenance-status", actionError(error, copy("file.information.action"))); } finally { endFileContextAction(button); } }
-async function createSanitizedCopy() { const path = app.querySelector("#safe-open-path")?.value.trim(); const button = app.querySelector("[data-sanitize]"); if (!path) { setStatus("#provenance-status", copy("file.feedback.chooseFirst")); return; } if (!beginFileContextAction(button, copy("file.feedback.creating"))) return; setStatus("#provenance-status", copy("file.feedback.creatingCopy")); try { const result = await invokeBounded("sanitize_copy", {path}, 15000); if (!result.ok) throw new Error(result.detail || "Sanitization was refused."); setStatus("#provenance-status", copy("file.feedback.sanitized", {path: result.output || copy("file.feedback.localOutput")})); } catch (error) { setStatus("#provenance-status", actionError(error, copy("file.sanitize.action"))); } finally { endFileContextAction(button); } }
+async function safeOpen() { const input = app.querySelector("#safe-open-path"); const button = app.querySelector("[data-safe-open]"); const path = input?.value; if (!path) { setStatus("#safe-open-status", copy("file.feedback.chooseFirst")); return; } if (!beginFileContextAction(button, copy("file.feedback.opening"))) return; setStatus("#safe-open-status", copy("file.feedback.openingCopy")); try { const result = await invokeBounded("safe_open", {path}, 15000); if (!button.isConnected) return; if (result?.ok !== true) throw new Error(result?.detail || copy("file.safeOpen.action")); setStatus("#safe-open-status", copy("file.feedback.opened")); } catch (error) { if (button.isConnected) setStatus("#safe-open-status", actionError(error, copy("file.safeOpen.action"))); } finally { endFileContextAction(button); } }
+async function showProvenance() { const path = app.querySelector("#safe-open-path")?.value; const button = app.querySelector("[data-provenance]"); if (!path) { setStatus("#provenance-status", copy("file.feedback.chooseFirst")); return; } if (!beginFileContextAction(button, copy("file.feedback.reading"))) return; setStatus("#provenance-status", copy("file.feedback.readingCopy")); try { const result = await invokeBounded("get_provenance", {path}, 15000); if (!button.isConnected) return; setStatus("#provenance-status", `${provenanceSummary(result)}. ${result.limitation || copy("file.feedback.evidenceLimit")}`); } catch (error) { if (button.isConnected) setStatus("#provenance-status", actionError(error, copy("file.information.action"))); } finally { endFileContextAction(button); } }
+async function createSanitizedCopy() {
+  const path = app.querySelector("#safe-open-path")?.value;
+  const button = app.querySelector("[data-sanitize]");
+  if (!path) { setStatus("#safe-open-status", copy("file.feedback.chooseFirst")); return; }
+  if (!beginFileContextAction(button, copy("file.feedback.creating"))) return;
+  setStatus("#provenance-status", copy("file.feedback.creatingCopy"));
+  try {
+    const result = await invokeBounded("sanitize_copy", {path}, 45000);
+    if (!button.isConnected) return;
+    const key = new Map([
+      ["Plain-text copy","copy.plain"],
+      ["PDF document metadata removed","copy.pdf"],
+      ["Image metadata removed","copy.image"],
+    ]).get(result?.method);
+    if (!key || result.ok !== true || result.state !== "SANITIZED" || !result.output || result.original_unchanged !== true) {
+      throw new Error(result?.detail || copy("copy.unconfirmed"));
+    }
+    setStatus("#provenance-status", copy(key, {path:result.output}));
+  } catch (error) {
+    if (button.isConnected) setStatus("#provenance-status", actionError(error, copy("file.sanitize.action")));
+  } finally { endFileContextAction(button); }
+}
 
 async function startFileSecurityScan(mode, path) {
+  const visit = requestSequence;
+  if (fileSecurityState.starting || currentPage !== "files") return;
   if (mode === "SYSTEM" && !await confirmAction(copy("files.scanSystem"), copy("file.scan.confirm"), copy("files.scanSystem"))) return;
+  if (visit !== requestSequence || fileSecurityState.starting) return;
+  fileSecurityState.starting = true;
+  const controls = app.querySelectorAll(".file-scan-actions button:not(:disabled)");
+  controls.forEach(button => { button.disabled = true; });
   try {
     const result = await invokeBounded("start_file_security_scan", {mode, paths: path ? [path] : []}, 15000);
-    if (!result?.operation_id) throw new Error(result?.detail || "The scan could not start.");
+    if (visit !== requestSequence) return;
+    if (!result?.operation_id) throw new Error(result?.detail || copy("file.scan.action"));
     fileSecurityState.operationId = result.operation_id;
     setFileSecurityFeedback(copy("file.feedback.scanStarted"));
     startFileSecurityPolling();
     await refreshFileSecurityOperation();
   } catch (error) {
-    setFileSecurityFeedback(actionError(error, copy("file.scan.action")));
+    if (visit === requestSequence) setFileSecurityFeedback(actionError(error, copy("file.scan.action")));
+  } finally {
+    fileSecurityState.starting = false;
+    if (currentPage === "files" && !document.hidden) void loadPage("files", {force:true});
   }
 }
 async function pickAndStartFileSecurityScan(mode, directory) {
+  const visit = requestSequence;
   try {
     const path = await invokeBounded("pick_file_security_source", {directory}, 300000);
-    if (path) await startFileSecurityScan(mode, path);
+    if (visit === requestSequence && path) await startFileSecurityScan(mode, path);
   } catch (error) {
-    setFileSecurityFeedback(actionError(error, copy("file.selection.action")));
+    if (visit === requestSequence) setFileSecurityFeedback(actionError(error, copy("file.selection.action")));
   }
 }
 async function refreshFileSecurityOperation() {
@@ -2899,7 +3335,10 @@ function handleVisibilityChange() {
   }
   startNavigationPolling();
   if (currentPage === "activity") {
-    if (networkActivityState.mode === "live") refreshNetworkActivity();
+    if (networkActivityState.mode === "live") {
+      startNetworkActivityPolling();
+      void refreshNetworkActivity();
+    }
     else loadNetworkHistory();
   } else {
     loadPage(currentPage);
@@ -2928,6 +3367,40 @@ const securityHistory = window.GREYWARD_SECURITY_HISTORY.create({request: invoke
   }});
 const applicationView = window.GREYWARD_APPLICATION_VIEW.create({esc, copy, icon, live: applicationSecurity.live, time: localizedTime, eventRow: securityHistory.row});
 bindStateEvents();
+// A segment is a pointer shortcut to its labelled, keyboard-accessible row.
+// Resolve the current row on every event as live evidence can replace both.
+function linkedDomain(target) {
+  const part = target?.closest?.("[data-domain-segment], [data-domain-row]");
+  if (!part) return null;
+  const index = Number(part.dataset.domainSegment ?? part.dataset.domainRow);
+  if (!Number.isInteger(index)) return null;
+  return {row:app.querySelector(`[data-domain-row="${index}"]`),
+    segment:app.querySelector(`[data-domain-segment="${index}"]`)};
+}
+function syncDomainFocus(event) {
+  const pair = linkedDomain(event.target);
+  if (!pair) return;
+  const keyboard = event.type.startsWith("focus");
+  const present = event.type === "focusin" || event.type === "pointerover";
+  for (const part of [pair.row, pair.segment]) {
+    part?.classList.toggle(keyboard ? "linked-focus" : "linked-hover", present);
+  }
+}
+for (const name of ["pointerover","pointerout","focusin","focusout"]) app.addEventListener(name, syncDomainFocus);
+// The summary is replaced on a live tick. Keep one listener on the stable shell.
+app.addEventListener("click", event => {
+  if (event.target.closest("[data-domain-segment]")) linkedDomain(event.target)?.row?.click();
+  if (!event.target.closest("[data-activity-chart]") || currentPage !== "activity") return;
+  const view = networkActivityState.frozen || networkActivityState;
+  globalThis.GREYWARD_ACTIVITY_CHART.inspect(view.summary, view.receivedAt, copy, esc);
+});
+document.addEventListener("keydown", event => {
+  if (event.defaultPrevented || event.isComposing || event.repeat || !event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return;
+  if (event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    showPageFinder();
+  }
+});
 document.addEventListener("visibilitychange", handleVisibilityChange);
 startupMarkOnce("frontend_bootstrap_complete");
 const startupParameters = new URLSearchParams(window.location.search);

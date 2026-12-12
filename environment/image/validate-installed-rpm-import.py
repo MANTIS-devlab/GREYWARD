@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify an explicit import of the runtime RPM artifacts installed on .150.
+"""Verify an explicit import of the runtime RPM artifacts installed on the reference host.
 
 This is an internal test-image path. It records that the packages were copied
 from an installed, RPM-verified system; it does not claim that their sources
@@ -45,7 +45,7 @@ def validate(manifest_path, rpm_paths):
     manifest = read_manifest(manifest_path)
     required = {
         "schema": "greyward.security-center-installed-import/v1",
-        "origin": "bare-metal-.150",
+        "origin": "bare-metal-reference",
         "source_validation": "not-performed",
     }
     for key, value in required.items():
@@ -61,7 +61,7 @@ def validate(manifest_path, rpm_paths):
             raise ValueError("Unexpected or duplicate imported RPM: " + name)
         selected[name] = path
     if set(selected) != set(EXPECTED):
-        raise ValueError("Import must contain exactly the five approved .150 runtime RPMs")
+        raise ValueError("Import must contain exactly the five approved reference runtime RPMs")
 
     for name, label in EXPECTED.items():
         path = selected[name]
@@ -79,11 +79,11 @@ def validate(manifest_path, rpm_paths):
         with path.open("rb") as stream:
             sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
         if sha256 != expected_sha256:
-            raise ValueError(f"Imported {name} bytes differ from the captured .150 RPM")
+            raise ValueError(f"Imported {name} bytes differ from the captured reference RPM")
         nevra = rpm_value(path, "%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}")
         header = rpm_value(path, "%{SHA1HEADER}").lower()
         if nevra != expected_nevra or header != expected_header:
-            raise ValueError(f"Imported {name} RPM identity differs from the captured .150 package")
+            raise ValueError(f"Imported {name} RPM identity differs from the captured the reference host package")
     return manifest
 
 
@@ -93,4 +93,4 @@ if __name__ == "__main__":
     parser.add_argument("--rpm", type=Path, action="append", required=True)
     args = parser.parse_args()
     validate(args.manifest, args.rpm)
-    print("Installed .150 RPM import matches all five SHA-256 and RPM header pins")
+    print("Installed reference RPM import matches all five SHA-256 and RPM header pins")

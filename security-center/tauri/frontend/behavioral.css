@@ -38,7 +38,6 @@
 @media(max-height:760px){
 .page-header:has(+.network-activity-summary){margin-bottom:15px}
 .network-activity-summary>article{padding:10px 12px}
-.network-activity-summary>.network-activity-chart{display:none}
 .network-activity-health h2,.network-summary-card strong{font-size:22px}
 .network-activity-health p,.network-summary-card small{font-size:11px}
 .network-activity-workspace{margin-top:12px}

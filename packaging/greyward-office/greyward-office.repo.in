@@ -1,8 +1,8 @@
-# Publication template only. Do not install before the signed repository and
-# its independently verified production public key have been published.
+# Signed Office generation 41 is published for f44 and verified on Fedora 45.
+# Keep this Office-only channel until the signed successor is available.
 [greyward-office]
 name=GREYWARD Office
-mirrorlist=https://raw.githubusercontent.com/MANTIS-devlab/GREYWARD-office-updates/main/channel/f$releasever-$basearch/mirrorlist.txt
+mirrorlist=https://raw.githubusercontent.com/MANTIS-devlab/GREYWARD-office-updates/main/channel/f44-$basearch/mirrorlist.txt
 enabled=0
 gpgcheck=1
 repo_gpgcheck=1

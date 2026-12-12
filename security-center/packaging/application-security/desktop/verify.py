@@ -103,7 +103,7 @@ def administration_worker(path, uid, context, cgroup):
     return record['manifest'] == hashlib.sha256(private_file(Path('/usr/lib/greyward/application-security/administration/manifest.json'))).hexdigest()
 
 
-def verify(uid):
+def verify(uid, mode='verified'):
     manifest = generation()
     seat = json.loads(private_file(STATE / f'seat-{uid}.json'))
     if seat['uid'] != uid or seat['boot'] != Path('/proc/sys/kernel/random/boot_id').read_text().strip() or seat['manifest'] != hashlib.sha256(private_file(BASE / 'desktop.json', 1024 * 1024)).hexdigest():
@@ -219,17 +219,32 @@ def verify(uid):
             'system_u:object_r:greyward_as_seat_tty_t:s0', 'chr_file', ['read'])
         if sequence != final_sequence:
             raise RuntimeError('Kernel changed during readback')
-        return ready['exclusiveInput'] is True if len(sys.argv) == 3 and sys.argv[2] == '--locked' else True
+        if mode == 'locked':
+            return ready['exclusiveInput'] is True
+        if mode == 'unlocked':
+            return ready['exclusiveInput'] is False
+        return True
     finally:
         for fd in handles:
             os.close(fd)
 
 
 if __name__ == '__main__':
-    if os.getuid() != 0 or os.geteuid() != 0 or len(sys.argv) not in [2, 3] or (len(sys.argv) == 3 and sys.argv[2] != '--locked'):
+    if os.getuid() != 0 or os.geteuid() != 0:
+        raise RuntimeError('Root bounded readback required')
+    if len(sys.argv) == 3 and sys.argv[1] == '--systemd-check':
+        instance = re.fullmatch(r'([1-9][0-9]{0,9})-(verified|locked|unlocked)', sys.argv[2])
+        if instance is None or int(instance[1]) >= 2**32 - 1:
+            raise SystemExit(2)
+        try:
+            result = verify(int(instance[1]), instance[2])
+        except Exception:
+            result = False
+        raise SystemExit(0 if result else 1)
+    if len(sys.argv) not in [2, 3] or (len(sys.argv) == 3 and sys.argv[2] != '--locked'):
         raise RuntimeError('Root bounded readback required')
     try:
-        result = verify(int(sys.argv[1]))
+        result = verify(int(sys.argv[1]), 'locked' if len(sys.argv) == 3 else 'verified')
     except Exception:
         result = False
     print(json.dumps({'verified': result}))

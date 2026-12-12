@@ -1,6 +1,6 @@
 Name:           greyward-security-center
 Version:        0.1.0
-Release:        146%{?dist}
+Release:        158%{?dist}
 Summary:        GREYWARD local security posture and control application
 License:        GPL-3.0-only AND Apache-2.0 AND OFL-1.1 AND CC0-1.0 AND MIT
 Source0:        %{name}-%{version}.tar.gz
@@ -127,6 +127,22 @@ install -Dm0755 greyward-safe-open.so \
 %postun
 /usr/bin/fc-cache -f >/dev/null 2>&1 || :
 %changelog
+* Sat Dec 12 2026 MANTIS SYSTEMS - 0.1.0-158
+- Inspect observed decisions by minute and restore live evidence after interruptions.
+
+* Sat Dec 12 2026 MANTIS SYSTEMS - 0.1.0-157
+- Show evidence lifetimes and action priority across the desktop workspaces.
+
+* Tue Dec 08 2026 MANTIS SYSTEMS - 0.1.0-156
+- Stage GREYWARD Fedora 45 ISO service confinement and journal evidence.
+
+* Tue Dec 08 2026 MANTIS SYSTEMS - 0.1.0-155
+- Pair this build with the OpenSnitch runtime-compatible Security Context.
+
+* Tue Dec 08 2026 MANTIS SYSTEMS - 0.1.0-154
+- Separate firmware review and approval from system and application updates.
+- Show the authenticated OpenSnitch policy summary in Network Protection.
+
 * Fri Nov 20 2026 MANTIS SYSTEMS - 0.1.0-146
 - Build the reviewed network and recovery sources for Sophon 0.5.7.
 

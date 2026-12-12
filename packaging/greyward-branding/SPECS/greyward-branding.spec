@@ -1,6 +1,6 @@
 Name:           greyward-branding
 Version:        0.1.0
-Release:        25%{?dist}
+Release:        26%{?dist}
 Summary:        GREYWARD-owned shell, Anaconda, wallpaper, and Plymouth branding assets
 License:        GPL-3.0-only AND LicenseRef-GREYWARD-Branding
 BuildArch:      noarch
@@ -111,6 +111,9 @@ fi
 %license %{_licensedir}/%{name}/GREYWARD-Branding-NOTICE
 
 %changelog
+* Sat Dec 12 2026 MANTIS SYSTEMS - 0.1.0-26
+- Preserve Sophon boot branding with Fedora 45 keyboard selection.
+
 * Fri Nov 20 2026 MANTIS SYSTEMS - 0.1.0-25
 - Refine disk unlock and show a scrolling hexadecimal verification animation.
 

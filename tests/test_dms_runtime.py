@@ -35,6 +35,7 @@ class NativeLockReadinessTests(unittest.TestCase):
 
     def run_check(self, desktop_only, routing='', subject='greyward_guard_u:greyward_guard_r:greyward_guard_t:s0', api=34, expected=34):
         server = {'apiVersion': api, 'capabilities': ['dgop']}
+        sampler = 'memory' if desktop_only else 'network'
         unsafe_lock = {'loginctlLocked': False, 'shouldLock': True, 'sessionLockSecure': False}
         with mock.patch.object(module, 'selected_api_version', return_value=expected), \
              mock.patch.dict(module.os.environ, {'DMS_SOCKET': '/run/test-shell.sock'}), \
@@ -42,10 +43,11 @@ class NativeLockReadinessTests(unittest.TestCase):
              mock.patch.object(module.Path, 'stat', return_value=SimpleNamespace(
                  st_mode=stat.S_IFSOCK | 0o600, st_uid=1001)), \
              mock.patch.object(module.Path, 'read_text', return_value=subject), \
-             mock.patch.object(module, 'request', side_effect=[server, {'network': {}}, {'pong': True}]), \
+             mock.patch.object(module, 'request', side_effect=[server, {sampler: {}}, {'pong': True}]) as request, \
              mock.patch.object(module.subprocess, 'check_output', side_effect=[json.dumps(routing), json.dumps(unsafe_lock)]) as ipc, \
              contextlib.redirect_stdout(io.StringIO()) as output:
             module.check(desktop_only=desktop_only)
+            request.assert_any_call(module.Path('/run/test-shell.sock'), 'dgop.meta', {'modules': [sampler]})
             return json.loads(output.getvalue()), ipc.call_count
 
     def test_2_0_api_matches_selected_receipt_and_rejects_the_previous_backend(self):

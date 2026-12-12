@@ -52,6 +52,11 @@ def result_for(result, source_present=True):
         return {'state':'THREAT','detail':f'ClamAV detected {detection}.','detection_name':detection}
     return {'state':'UNAVAILABLE','detail':'ClamAV could not complete the requested scan.'}
 
+def selected_scan_parser():
+    """Use the package entry point for descriptor scans in the system service."""
+    return os.environ.get("GREYWARD_SELECTED_SCAN_PARSER", "clamscan")
+
+
 def scan(path, timeout=60, uid=None):
     # Compatibility entry point. The context-menu UI uses asynchronous StartScan.
     from .file_security import _open_readonly_nofollow, _hash_descriptor, _safe_path, _reject_protected_scan
@@ -73,7 +78,7 @@ def scan(path, timeout=60, uid=None):
         _reject_protected_scan(descriptor)
         if not stat.S_ISREG(metadata.st_mode) or (uid is not None and metadata.st_uid != uid):
             return {'state':'ERROR','detail':'The selected file changed before scanning.'}
-        result = subprocess.run(['clamscan','--no-summary','--alert-exceeds-max=yes',
+        result = subprocess.run([selected_scan_parser(),'--no-summary','--alert-exceeds-max=yes',
             '--follow-file-symlinks=2','--max-filesize=256M','--max-scansize=512M',
             '--',f'/proc/self/fd/{descriptor}'], pass_fds=(descriptor,),
             capture_output=True,text=True,timeout=timeout,check=False)

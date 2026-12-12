@@ -15,7 +15,6 @@ from pathlib import Path
 
 DNF = "/usr/bin/dnf5"
 FLATPAK = "/usr/bin/flatpak"
-FWUPD = "/usr/bin/fwupdmgr"
 OFFLINE_DIR = Path("/usr/lib/sysimage/libdnf5/offline")
 SYSTEM_UPDATE_LINK = Path("/system-update")
 OPTIONAL_REPO = "fedora-cisco-openh264"
@@ -26,6 +25,7 @@ RPM_QUERY_TIMEOUT = 30
 PACKAGE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9+_.:-]*$")
 OPERATION_ID = re.compile(r"^dnf5-[0-9]{1,39}$")
 PREPARATION_LOCK = Path("/run/lock/greyward-offline-prepare.lock")
+AUTO_UPDATE_LOCK = Path("/run/lock/greyward-auto-update.lock")
 MAX_DRIVER_PACKAGES = 32
 HELPER = "/usr/libexec/greyward-update-action"
 WORKER_SOCKET = "/run/greyward-update-worker.sock"
@@ -143,7 +143,7 @@ def apply(args):
     driver_packages = validate_driver_packages(args.driver_package)
     if driver_packages and not args.system:
         raise ValueError("driver packages require the system update provider")
-    if not (args.system or args.system_flatpak or args.firmware):
+    if not (args.system or args.system_flatpak):
         raise ValueError("no privileged update provider was selected")
 
     results = []
@@ -151,28 +151,23 @@ def apply(args):
     optional_repo_skipped = False
     restart_marker = None
     if args.system:
-        with PREPARATION_LOCK.open("a", encoding="ascii") as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError as error:
-                raise RuntimeError("Another system update is being prepared.") from error
-            if SYSTEM_UPDATE_LINK.exists() or SYSTEM_UPDATE_LINK.is_symlink():
-                raise RuntimeError("An offline update is already scheduled. Restart or cancel it first.")
-            emit("phase", phase="CHECKPOINTING", message="Creating a local recovery point before the system update.")
-            recovery_point = load_recovery_create()("pre-update", args.operation_id)
-            if not recovery_point.get("id") or recovery_point.get("status") != "valid":
-                raise RuntimeError("The recovery helper did not create a valid safety point.")
-            emit("recovery", recovery_point={"id": recovery_point["id"], "status": recovery_point["status"]})
-            emit("phase", phase="PREPARING_RESTART", message="Downloading and preparing the system update for the next restart.")
-            returncode, optional_repo_skipped = prepare_dnf(driver_packages, args.operation_id)
-            if returncode != 0:
-                emit("provider", provider="DNF5", state="DEGRADED", reason="DNF5 could not prepare the offline update.")
-                return returncode
-            from greyward_security_context.update_center import offline_marker_identity
-            restart_marker = offline_marker_identity(SYSTEM_UPDATE_LINK, OFFLINE_DIR)
-            if restart_marker is None:
-                emit("provider", provider="DNF5", state="DEGRADED", reason="The prepared offline restart marker is unavailable.")
-                return 1
+        if SYSTEM_UPDATE_LINK.exists() or SYSTEM_UPDATE_LINK.is_symlink():
+            raise RuntimeError("An offline update is already scheduled. Restart or cancel it first.")
+        emit("phase", phase="CHECKPOINTING", message="Creating a local recovery point before the system update.")
+        recovery_point = load_recovery_create()("pre-update", args.operation_id)
+        if not recovery_point.get("id") or recovery_point.get("status") != "valid":
+            raise RuntimeError("The recovery helper did not create a valid safety point.")
+        emit("recovery", recovery_point={"id": recovery_point["id"], "status": recovery_point["status"]})
+        emit("phase", phase="PREPARING_RESTART", message="Downloading and preparing the system update for the next restart.")
+        returncode, optional_repo_skipped = prepare_dnf(driver_packages, args.operation_id)
+        if returncode != 0:
+            emit("provider", provider="DNF5", state="DEGRADED", reason="DNF5 could not prepare the offline update.")
+            return returncode
+        from greyward_security_context.update_center import offline_marker_identity
+        restart_marker = offline_marker_identity(SYSTEM_UPDATE_LINK, OFFLINE_DIR)
+        if restart_marker is None:
+            emit("provider", provider="DNF5", state="DEGRADED", reason="The prepared offline restart marker is unavailable.")
+            return 1
         results.append({"provider": "DNF5", "state": "SUCCESS", "reason": "The native offline system update is prepared."})
         emit("provider", **results[-1])
 
@@ -182,14 +177,6 @@ def apply(args):
         state = "SUCCESS" if result.returncode == 0 else "DEGRADED"
         reason = "System applications were updated through Flatpak." if result.returncode == 0 else "System Flatpak reported a failure."
         results.append({"provider": "Flatpak (system)", "state": state, "reason": reason})
-        emit("provider", **results[-1])
-
-    if args.firmware:
-        emit("phase", phase="UPDATING_FIRMWARE", message="Applying the available firmware updates.")
-        result = run([FWUPD, "update", "--assume-yes"], timeout=PROVIDER_TIMEOUT)
-        state = "SUCCESS" if result.returncode == 0 else "DEGRADED"
-        reason = "Firmware updates completed through fwupd." if result.returncode == 0 else "fwupd reported a failure."
-        results.append({"provider": "fwupd", "state": state, "reason": reason})
         emit("provider", **results[-1])
 
     emit(
@@ -214,7 +201,7 @@ def privileged_worker(args):
     if not OPERATION_ID.fullmatch(args.operation_id):
         raise ValueError("invalid update operation id")
     packages = validate_driver_packages(getattr(args, "driver_package", []))
-    if args.command == "apply" and (not (args.system or args.system_flatpak or args.firmware) or (packages and not args.system)):
+    if args.command == "apply" and (not (args.system or args.system_flatpak) or (packages and not args.system)):
         raise ValueError("invalid privileged update provider plan")
     if args.worker:
         context = Path('/proc/self/attr/current').read_text().strip('\0\n')
@@ -232,14 +219,34 @@ def privileged_worker(args):
             constraints()
             emit("preflight", state="AVAILABLE")
             return 0
-        return apply(args)
+        with PREPARATION_LOCK.open("a", encoding="ascii") as lock, AUTO_UPDATE_LOCK.open("a", encoding="ascii") as timer_lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(timer_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise RuntimeError("Another privileged update is in progress.") from error
+            if args.command == "firmware":
+                if SYSTEM_UPDATE_LINK.exists() or SYSTEM_UPDATE_LINK.is_symlink():
+                    raise RuntimeError("Restart to finish the prepared system update first.")
+                sys.path.insert(0, "/usr/lib/greyward-security-context")
+                from greyward_security_context.firmware_update import install
+                emit("phase", phase="UPDATING_FIRMWARE", message="Installing the reviewed firmware release.")
+                result = {"provider": "fwupd", "state": "SUCCESS", "reason": install(args.review)}
+                emit("provider", **result)
+                emit("complete", provider_results=[result])
+                return 0
+            return apply(args)
     command = [args.command, "--operation-id", args.operation_id]
     if args.command == "apply":
-        for name, flag in (("system", "--system"), ("system_flatpak", "--system-flatpak"), ("firmware", "--firmware")):
+        for name, flag in (("system", "--system"), ("system_flatpak", "--system-flatpak")):
             if getattr(args, name):
                 command.append(flag)
         for package in packages:
             command.extend(("--driver-package", package))
+    return send_worker(command)
+
+
+def send_worker(command):
     result = None
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as worker:
         worker.settimeout(WORKER_RUNTIME_LIMIT + 30)
@@ -262,7 +269,7 @@ def privileged_worker(args):
     return result
 
 
-def main(argv=None):
+def main(argv=None, *, from_socket=False):
     arguments = list(sys.argv[1:] if argv is None else argv)
     if arguments == ['serve']:
         # Socket activation supplies a connected descriptor, never a user path.
@@ -278,11 +285,11 @@ def main(argv=None):
         if len(payload) > 16384 or not payload.endswith(b'\n'):
             raise ValueError("Invalid update request size")
         request = json.loads(payload)
-        if (not isinstance(request, list) or not request or request[0] not in ('apply', 'check')
+        if (not isinstance(request, list) or not request or request[0] not in ('apply', 'check', 'firmware')
                 or len(request) > 72 or any(not isinstance(v, str) or len(v) > 240 for v in request)
                 or '--worker' in request):
             raise ValueError("Invalid update worker request")
-        status = main([*request, '--worker'])
+        status = main([*request, '--worker'], from_socket=True)
         emit('worker_exit', status=status)
         return status
     parser = argparse.ArgumentParser(description="GREYWARD fixed native-provider update transaction")
@@ -291,12 +298,16 @@ def main(argv=None):
     apply_parser.add_argument("--operation-id", required=True)
     apply_parser.add_argument("--system", action="store_true")
     apply_parser.add_argument("--system-flatpak", action="store_true")
-    apply_parser.add_argument("--firmware", action="store_true")
     apply_parser.add_argument("--driver-package", action="append", default=[])
     apply_parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     check_parser = subparsers.add_parser("check", help="Check privileged recovery and desktop policy readiness without preparing updates")
     check_parser.add_argument("--operation-id", required=True)
     check_parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
+    if from_socket:
+        firmware_parser = subparsers.add_parser("firmware")
+        firmware_parser.add_argument("--operation-id", required=True)
+        firmware_parser.add_argument("--review", required=True)
+        firmware_parser.add_argument("--worker", action="store_true", required=True, help=argparse.SUPPRESS)
     args = parser.parse_args(arguments)
     try:
         return privileged_worker(args)

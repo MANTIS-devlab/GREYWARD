@@ -11,4 +11,14 @@
     </defaults>
     <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/greyward-update-action</annotate>
   </action>
+  <action id="org.greyward.Update1.firmware">
+    <description>Install the reviewed GREYWARD firmware release</description>
+    <message>Authenticate separately to install the firmware release you reviewed.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_self</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/greyward-firmware-action</annotate>
+  </action>
 </policyconfig>

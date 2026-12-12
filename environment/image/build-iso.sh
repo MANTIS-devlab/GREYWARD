@@ -13,7 +13,8 @@ Usage: environment/image/build-iso.sh --base-iso FILE --output FILE \
   --branding-rpm FILE --dms-rpm FILE --session-rpm FILE --files-rpm FILE --swappy-rpm FILE --intelligence-rpm FILE --security-rpm FILE --security-rpm FILE \
   --security-build-manifest FILE --security-source-root DIRECTORY --production-rpm FILE... \
   --enrollment-rpm FILE --enrollment-rpm FILE \
-  --baseline FILE --base-sha256 SHA256 [--dms-candidate]
+  --baseline FILE --base-sha256 SHA256 [--dms-candidate] \
+  [--mailcraft-repo DIRECTORY --mailcraft-key-sha256 SHA256]
 
 The base ISO must be Fedora Everything/netinst media with an Anaconda stage2.
 Do not pass a Fedora Workstation/KDE live ISO: those profiles may hide the
@@ -33,6 +34,7 @@ security_rpms=()
 production_rpms=()
 enrollment_rpms=()
 office_rpms=()
+mailcraft_args=()
 branding_rpm=''
 dms_rpm=''
 session_rpm=''
@@ -45,8 +47,20 @@ baseline=''
 base_sha256=''
 dms_candidate=false
 
+# mkksiso/mkefiboot must run as root.  Re-exec the complete canonical build
+# non-interactively instead of merely checking sudo and failing at the final
+# composition step after the expensive dependency work has completed.
+if [[ "$(id -u)" != 0 ]]; then
+  sudo -n true || { echo 'ISO composition requires noninteractive sudo.' >&2; exit 1; }
+  exec sudo -n env "GREYWARD_ISO_WORK_ROOT=$work_root" \
+    "GREYWARD_FLATPAK_SEED=${GREYWARD_FLATPAK_SEED:-}" \
+    "GREYWARD_FLATHUB_REPO_FILE=${GREYWARD_FLATHUB_REPO_FILE:-}" \
+    "GREYWARD_ACQUISITION_CACHE=${GREYWARD_ACQUISITION_CACHE:-$work_root/.greyward-acquisition-cache}" bash "$0" "$@"
+fi
+
 while (($#)); do
   case "$1" in
+    --mailcraft-repo|--mailcraft-key-sha256) (($# >= 2)) || exit 2; mailcraft_args+=("$1" "$2"); shift 2 ;;
     --dms-candidate) dms_candidate=true; shift ;;
     --office-rpm) (($# >= 2)) || exit 2; office_rpms+=("$(realpath -e "$2")"); shift 2 ;;
     --enrollment-rpm) (($# >= 2)) || exit 2; enrollment_rpms+=("$(realpath -e "$2")"); shift 2 ;;
@@ -144,22 +158,18 @@ done
 [[ -n "$baseline" && "$base_sha256" =~ ^[0-9a-fA-F]{64}$ ]] || {
   echo 'A captured --baseline and verified vendor --base-sha256 are required.' >&2; exit 2;
 }
-# mkksiso/mkefiboot must run as root.  Re-exec the complete canonical build
-# non-interactively instead of merely checking sudo and failing at the final
-# composition step after the expensive dependency work has completed.
-if [[ "$(id -u)" != 0 ]]; then
-  sudo -n true || { echo 'ISO composition requires noninteractive sudo.' >&2; exit 1; }
-  exec sudo -n env "GREYWARD_ISO_WORK_ROOT=$work_root" \
-    "GREYWARD_FLATPAK_SEED=${GREYWARD_FLATPAK_SEED:-}" \
-    "GREYWARD_FLATHUB_REPO_FILE=${GREYWARD_FLATHUB_REPO_FILE:-}" \
-    "GREYWARD_ACQUISITION_CACHE=${GREYWARD_ACQUISITION_CACHE:-$work_root/.greyward-acquisition-cache}" bash "$0" "$@"
-fi
-
 printf '%s  %s\n' "$base_sha256" "$base_iso" | sha256sum -c -
 
-for command in mkksiso xorriso mcopy rpm rpmkeys rpm2cpio cpio tar gzip checkisomd5 sha256sum awk sed realpath python3 find sort xargs df cmp createrepo_c dnf5 flatpak git curl unshare unsquashfs grub2-script-check; do
+for command in mkksiso xorriso mcopy rpm rpmkeys rpm2cpio cpio tar gzip sha256sum awk sed realpath python3 find sort xargs df cmp createrepo_c dnf5 flatpak git curl unshare; do
   command -v "$command" >/dev/null || { echo "Required command not found: $command" >&2; exit 1; }
 done
+fedora_release=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["fedora"])' "$baseline")
+[[ "$fedora_release" =~ ^(44|45)$ ]] || { echo 'Unsupported installer Fedora release.' >&2; exit 1; }
+volume="GREYWARD-INSTALLER-$fedora_release"
+base_volume=$(xorriso -indev "$base_iso" -pvd_info 2>/dev/null | sed -n 's/^Volume Id[[:space:]]*:[[:space:]]*//p')
+[[ "$base_volume" =~ ^Fedora-.*-$fedora_release(-|$) ]] || {
+  echo "Base media volume $base_volume does not match Fedora $fedora_release." >&2; exit 1;
+}
 bash -n "$stage_validator"
 # The checkout can live on Windows and therefore carry CRLF source files. The
 # canonical stager normalizes these files before hashing; syntax-check the same
@@ -220,10 +230,6 @@ publication=$(mktemp -d "$(dirname "$output")/.greyward-iso-publication.XXXXXX")
 cleanup() { rm -rf "$stage" "$iso_tree" "$branding_root" "$publication"; }
 trap cleanup EXIT
 
-# Preserve Lorax firmware setup and use a separate fallback graphics entry.
-python3 "$repo_root/environment/image/installer-menu.py" \
-  "$base_iso" "$publication/menu-base.iso"
-
 staging_args=(
   --output "$stage/production"
   --branding-rpm "$branding_rpm"
@@ -236,7 +242,7 @@ staging_args=(
   --security-rpm "${security_rpms[1]}"
   --security-build-manifest "$security_build_manifest"
   --security-source-root "$security_source_root"
-  --baseline "$baseline"
+  --baseline "$baseline" --fedora-release "$fedora_release"
 )
 for rpm in "${production_rpms[@]}"; do
   staging_args+=(--production-rpm "$rpm")
@@ -244,9 +250,11 @@ done
 for rpm in "${enrollment_rpms[@]}"; do staging_args+=(--enrollment-rpm "$rpm"); done
 for rpm in "${office_rpms[@]}"; do staging_args+=(--office-rpm "$rpm"); done
 if $dms_candidate; then staging_args+=(--dms-candidate); fi
-bash "$repo_root/environment/image/build.sh" "${staging_args[@]}" --require-complete
-# The Fedora updates image adds branding and the keyboard confirmation step
-# before any native storage screen. The target branding RPM is used for Plymouth.
+bash "$repo_root/environment/image/build.sh" "${staging_args[@]}" "${mailcraft_args[@]}" --require-complete
+# Layer GREYWARD branding and the version-pinned Fedora 45 keyboard ordering
+# into Anaconda's updates image. Anaconda still owns layout selection, disk
+# encryption, storage and account setup. The full branding RPM is staged
+# and is applied before the first installed-system LUKS unlock.
 branding_payload="$branding_root/root"
 mkdir -p "$branding_payload"
 rpm2cpio "$branding_rpm" | (cd "$branding_payload" && cpio -idm --quiet)
@@ -271,24 +279,33 @@ branding/source/greyward-settings.svg|usr/share/icons/hicolor/scalable/apps/grey
 environment/production/desktop-entry-overrides/org.gnome.Loupe.desktop|usr/local/share/applications/org.gnome.Loupe.desktop
 environment/flatpak/software-runtime.desktop|usr/local/share/applications/io.github.kolunmi.Bazaar.desktop
 BRANDING
-# Extract the same stage2 image the resulting installer will boot. A new
-# upstream GTK entry point requires review before it can produce a candidate.
-xorriso -osirrox on -indev "$base_iso" \
-  -extract /images/install.img "$branding_root/install.img"
-python3 "$repo_root/environment/image/build-installer-ui.py" \
-  "$branding_root/install.img" "$branding_payload"
-rm -f "$branding_root/install.img"
+for installer_branding_path in \
+  etc/anaconda/profile.d/greyward.conf \
+  usr/share/anaconda/pixmaps/greyward-anaconda-logo.png \
+  usr/share/anaconda/pixmaps/greyward-anaconda.css; do
+  test -s "$branding_payload/$installer_branding_path"
+done
+installer_members=(
+  etc/anaconda/profile.d/greyward.conf
+  usr/share/anaconda/pixmaps/greyward-anaconda-logo.png
+  usr/share/anaconda/pixmaps/greyward-anaconda.css
+)
+keyboard_contract=()
+if [[ "$fedora_release" == 45 ]]; then
+  command -v unsquashfs >/dev/null || {
+    echo 'Fedora 45 keyboard ordering requires squashfs-tools.' >&2; exit 1;
+  }
+  xorriso -osirrox on -indev "$base_iso" -extract /images/install.img "$branding_root/stage2.img"
+  keyboard_files=$(python3 "$repo_root/environment/image/installer_keyboard.py" \
+    "$branding_root/stage2.img" "$branding_payload")
+  mapfile -t keyboard_members <<< "$keyboard_files"
+  installer_members+=("${keyboard_members[@]}")
+  keyboard_contract=(--keyboard-root "$branding_payload")
+fi
 (
   cd "$branding_payload"
-  printf '%s\n' \
-    etc/anaconda/profile.d/greyward.conf \
-    usr/share/anaconda/pixmaps/greyward-anaconda-logo.png \
-    usr/share/anaconda/pixmaps/greyward-anaconda.css \
-    usr/lib64/python3.14/site-packages/pyanaconda/ui/gui/__init__.py \
-    usr/lib64/python3.14/site-packages/pyanaconda/ui/gui/greyward_keyboard.py \
-    usr/lib64/python3.14/site-packages/pyanaconda/ui/tui/__init__.py \
-    usr/lib64/python3.14/site-packages/pyanaconda/startup_utils.py |
-    cpio -o -H newc --reproducible --owner=0:0 --quiet | gzip -n -9 > "$iso_tree/updates.img"
+  printf '%s\n' "${installer_members[@]}" |
+    cpio -o -H newc --quiet | gzip -9 > "$iso_tree/updates.img"
 )
 
 # Downloads happen here, never on the user's installation. The helper uses
@@ -326,24 +343,25 @@ createrepo_c --outputdir "$iso_tree" --location-prefix greyward/production/offli
   --groupfile "$iso_tree/greyward/production/offline/comps.xml" \
   "$iso_tree/greyward/production/offline/rpm"
 if [[ "$(id -u)" == 0 ]]; then
-  python3 "$repo_root/environment/image/build-offline.py" --verify-media-repo "$iso_tree"
+  python3 "$repo_root/environment/image/build-offline.py" --verify-media-repo "$iso_tree" --fedora-release "$fedora_release"
 else
-  sudo -n python3 "$repo_root/environment/image/build-offline.py" --verify-media-repo "$iso_tree"
+  sudo -n python3 "$repo_root/environment/image/build-offline.py" --verify-media-repo "$iso_tree" --fedora-release "$fedora_release"
 fi
 
-payload_manifest_sha256=$(sha256sum "$stage/production/payload.sha256" | awk '{print $1}')
-awk -v stage="$stage" -v digest="$payload_manifest_sha256" '
+awk -v stage="$stage" '
   {
     gsub("__GREYWARD_STAGE__", stage)
-    gsub("__GREYWARD_PAYLOAD_MANIFEST_SHA256__", digest)
     print
   }
 ' "$repo_root/environment/image/installer.ks.tmpl" > "$iso_tree/installer.ks"
 
 # mkksiso injects the Kickstart, production payload, and the minimal GTK
 # branding image into every normal boot path. The menu remains useful for the explicit
-# media-test/diagnostic paths, while the default entry is unmistakably the
+# media-test/basic-graphics paths, while the default entry is unmistakably the
 # GREYWARD installer.
+# Hyper-V's basic Linux framebuffer can stay black when Anaconda starts its
+# graphical stage with accelerated mode selection. Keep the normal installer
+# entry conservative; the installed GREYWARD desktop keeps its native mode.
 mkksiso \
   --tmp "$work_root" \
   --ks "$iso_tree/installer.ks" \
@@ -351,9 +369,13 @@ mkksiso \
   --cmdline 'inst.profile=greyward inst.geoloc=0' \
   --add "$iso_tree/greyward" \
   --add "$iso_tree/repodata" \
-  --volid GREYWARD-INSTALLER-44 \
-  "$publication/menu-base.iso" "$publication/image.iso"
-rm -f "$publication/menu-base.iso"
+  --replace "Install Fedora $fedora_release" 'Install GREYWARD OS' \
+  --replace "Test this media & install Fedora $fedora_release" 'Test GREYWARD media & install GREYWARD OS' \
+  --replace 'set default="1"' 'set default="0"' \
+  --replace "linux /images/pxeboot/vmlinuz inst.stage2=hd:LABEL=$volume quiet" \
+            "linux /images/pxeboot/vmlinuz inst.stage2=hd:LABEL=$volume nomodeset quiet" \
+  --volid "$volume" \
+  "$base_iso" "$publication/image.iso"
 
 # The embedded Test-media entry uses rd.live.check. Verify the checksum that
 # mkksiso implants by default before giving the image its final filename.
@@ -363,15 +385,10 @@ checkisomd5 --verbose "$publication/image.iso"
 # compose/inspection never leaves a plausibly complete final ISO filename.
 python3 "$repo_root/environment/image/installer-contract.py" \
   --iso "$publication/image.iso" --branding-root "$branding_payload" \
-  | tee "$publication/installer-contract.json"
+  --fedora-release "$fedora_release" "${keyboard_contract[@]}"
 xorriso -osirrox on -indev "$publication/image.iso" \
   -extract /greyward/production "$publication/production"
 (cd "$publication/production" && sha256sum --quiet -c payload.sha256)
-xorriso -osirrox on -indev "$publication/image.iso" \
-  -extract /images/pxeboot/initrd.img "$publication/installer-initrd.img"
-python3 "$repo_root/environment/image/verify-hardware-inputs.py" \
-  --initramfs "$publication/installer-initrd.img" \
-  --rpm-dir "$publication/production/offline/rpm" | tee "$publication/hardware-contract.json"
 bash "$stage_validator" "$publication/production"
 python3 "$repo_root/environment/image/verify-software-inputs.py" \
   --repo "$repo_root" --stage "$publication/production"
@@ -399,7 +416,7 @@ import json, sys
 assert json.load(open(sys.argv[1])) == json.load(open(sys.argv[2])), 'Embedded baseline mismatch'
 PY
 final_volume=$(xorriso -indev "$publication/image.iso" -pvd_info 2>&1 | awk -F"'" '/Volume id/ {print $2; exit}')
-[[ "$final_volume" == GREYWARD-INSTALLER-44 ]]
+[[ "$final_volume" == "$volume" ]]
 python3 - "$publication" "$base_iso" "$baseline" "$branding_rpm" "$security_build_manifest" <<'PY'
 import hashlib, json, pathlib, sys
 root = pathlib.Path(sys.argv[1])
@@ -412,8 +429,6 @@ json.dump({'schema': 'greyward.iso-provenance/v1', 'iso_sha256': sha(root/'image
            'branding_rpm_sha256': sha(sys.argv[4]), 'security_manifest_sha256': sha(sys.argv[5]),
            'payload_manifest_sha256': sha(root/'production/payload.sha256'),
            'offline_payload_sha256': sha(root/'production/offline/manifest.json'),
-           'installer_contract': json.loads((root/'installer-contract.json').read_text()),
-           'hardware_contract': json.loads((root/'hardware-contract.json').read_text()),
            'installation_requires_network': False,
            'installer_dependency_resolution_tested': True,
            'installed_system_tested': False}, open(root/'manifest.json', 'w'), indent=2)

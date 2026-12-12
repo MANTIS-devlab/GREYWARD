@@ -7,7 +7,7 @@ UTC = dt.timezone.utc
 SLUGS = ('writer', 'sheets', 'pdf', 'slides')
 TAG = re.compile(r'office-f44-x86_64-g([1-9][0-9]{0,8})\Z')
 SHA = re.compile(r'[0-9a-f]{64}\Z')
-MAX_ARTIFACT_BYTES = 350 * 1024 * 1024
+MAX_ARTIFACT_BYTES = 450 * 1024 * 1024
 LOG_RETENTION_DAYS = 14
 
 
@@ -74,6 +74,7 @@ def validate_state(state):
     if state.get('pending'):
         pending = state['pending']
         if (not TAG.fullmatch(pending.get('tag', '')) or type(pending.get('releaseId')) is not int
+                or pending['tag'] in seen or pending['releaseId'] in ids
                 or pending['releaseId'] < 1 or not re.fullmatch('[a-f0-9]{40}', pending.get('tagCommit', ''))):
             raise ValueError('Invalid pending draft')
         instant(pending['createdAt'])
@@ -155,53 +156,131 @@ def cleanup_plan(policy, state, releases, now):
     return result
 
 
-def exact_adaptations(patch, files):
-    """Apply only unique verbatim reviewed hunks; no fuzzy/regex substitutions.
+def unique_line_offset(source, text):
+    matches = re.finditer(rb'(?m)^(?=' + re.escape(text) + rb')', source)
+    first = next(matches, None)
+    if next(matches, None) is not None:
+        raise ValueError('Ambiguous exact adaptation')
+    return None if first is None else first.start()
 
-    Offset-only upstream changes outside a hunk are permitted. Any missing or
-    ambiguous hunk, path change, unsupported patch syntax or binary edit blocks.
-    Return expected output bytes; caller must compare with real git apply output.
-    """
+
+def adaptation_edit(source, lines):
+    before = b''.join(line[1:] for line in lines if line[:1] != b'+')
+    after = b''.join(line[1:] for line in lines if line[:1] != b'-')
+    start = next((i for i, line in enumerate(lines) if line[:1] != b' '), None)
+    if start is None or not before:
+        raise ValueError('Adaptation needs a change and original lines')
+    end = next(i for i, line in enumerate(reversed(lines)) if line[:1] != b' ')
+    prefix = sum(len(line) - 1 for line in lines[:start])
+    suffix = sum(len(line) - 1 for line in lines[len(lines) - end:])
+    removed = before[prefix:len(before) - suffix]
+    inserted = after[prefix:len(after) - suffix]
+    offset = unique_line_offset(source, before)
+    if offset is not None:
+        return offset + prefix, removed, inserted
+    # Surrounding lines belong to upstream. Require all lines within the
+    # reviewed replacement to match exactly at a single location in this file.
+    # Insertions without replaced lines still require their complete context.
+    if removed:
+        offset = unique_line_offset(source, removed)
+        if offset is not None:
+            return offset, removed, inserted
+    raise ValueError('Missing exact adaptation')
+
+
+def exact_adaptations(patch, files, skipped=None):
+    """Replay exact edits. Only explicitly marked presentation edits can be skipped."""
     lines = patch.decode('utf-8').splitlines(keepends=True)
-    output = dict(files)
+    edits = {}
+    seen_hunks = set()
     current = None
-    covered = set()
     i = 0
     while i < len(lines):
         line = lines[i]
         if line.startswith('diff --git '):
             match = re.fullmatch(r'diff --git a/([^\s]+) b/([^\s]+)\n', line)
-            if not match or match[1] != match[2] or match[1] not in files:
-                raise ValueError('Unapproved patch path')
+            if not match or match[1] != match[2] or match[1] not in files or match[1] in edits:
+                raise ValueError('Unapproved or repeated patch path')
             current = match[1]
             if current.startswith('/') or '..' in current.split('/') or '\\' in current:
                 raise ValueError('Unsafe patch path')
-            covered.add(current)
+            edits[current] = []
         elif line.startswith('@@ '):
             if current is None:
                 raise ValueError('Patch hunk without file')
-            match = re.fullmatch(r'@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@[^\n]*\n', line)
+            match = re.fullmatch(r'@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@([^\n]*)\n', line)
             if not match:
                 raise ValueError('Malformed hunk')
-            old, new = [], []
+            hunk = []
             i += 1
             while i < len(lines) and not lines[i].startswith(('@@ ', 'diff --git ')):
                 item = lines[i]
-                if item[:1] not in (' ', '+', '-'):
+                if item[:1] not in (' ', '+', '-') or not item.endswith('\n'):
                     raise ValueError('Unsupported patch content')
-                if item[0] in ' -': old.append(item[1:])
-                if item[0] in ' +': new.append(item[1:])
+                hunk.append(item.encode())
                 i += 1
-            if len(old) != int(match[2] if match[2] is not None else 1) or len(new) != int(match[4] if match[4] is not None else 1):
+            if (sum(row[:1] != b'+' for row in hunk) != int(match[2] or 1)
+                    or sum(row[:1] != b'-' for row in hunk) != int(match[4] or 1)
+                    or not any(row[:1] in (b'+', b'-') for row in hunk)
+                    or not any(row[:1] != b'+' for row in hunk)):
                 raise ValueError('Patch hunk length mismatch')
-            before, after = ''.join(old).encode(), ''.join(new).encode()
-            if not before or output[current].count(before) != 1:
-                raise ValueError('Missing or ambiguous exact adaptation: ' + current)
-            output[current] = output[current].replace(before, after, 1)
+            seen_hunks.add(current)
+            optional = match[5].strip() == '[greyward-presentation]'
+            try:
+                if files[current] is None:
+                    raise ValueError('Missing adaptation file')
+                offset, removed, inserted = adaptation_edit(files[current], hunk)
+            except ValueError as error:
+                if not optional:
+                    raise ValueError(f'{error}: {current} (reviewed line {match[1]})') from error
+                if skipped is not None:
+                    skipped.append({'path': current, 'line': int(match[1]), 'reason': str(error)})
+                continue
+            edits[current].append((offset, removed, inserted, optional, int(match[1])))
             continue
         elif not line.startswith(('index ', '--- a/', '+++ b/')):
             raise ValueError('Unsupported patch header')
         i += 1
-    if covered != set(files):
+    if edits.keys() != files.keys() or seen_hunks != files.keys():
         raise ValueError('Adaptation inventory does not match reviewed patch paths')
+    output = {}
+    for path, source in files.items():
+        if source is None:
+            continue
+        required = [edit for edit in edits[path] if not edit[3]]
+        for left, right in zip(required, required[1:]):
+            if right[0] < left[0] + max(1, len(left[1])):
+                raise ValueError('Overlapping or reordered adaptations: ' + path)
+        accepted = required
+        for edit in (item for item in edits[path] if item[3]):
+            start = edit[0]
+            end = start + max(1, len(edit[1]))
+            if any(start < offset + max(1, len(removed)) and offset < end
+                   for offset, removed, *_ in accepted):
+                if skipped is not None:
+                    skipped.append({'path': path, 'line': edit[4], 'reason': 'Conflicting presentation edit'})
+                continue
+            accepted.append(edit)
+        for offset, removed, inserted, *_ in sorted(accepted, key=lambda edit: edit[0], reverse=True):
+            source = source[:offset] + inserted + source[offset + len(removed):]
+        output[path] = source
     return output
+
+
+def check_dependencies(policy, records):
+    if policy.get('schema') != 'greyward.office-dependency-policy/v1' or not isinstance(records, list) or not records:
+        raise ValueError('Dependency license inventory unavailable')
+    allowed = set(policy['allowedExpressions'])
+    for record in records:
+        expression = record.get('license')
+        if isinstance(expression, str):
+            if expression in allowed:
+                continue
+            # A new OR of individually reviewed SPDX identifiers adds no terms.
+            # Require review for unknown identifiers, exceptions or new ANDs.
+            if (re.fullmatch(r'[A-Za-z0-9.+-]+(?: OR [A-Za-z0-9.+-]+)+', expression)
+                    and set(expression.split(' OR ')) <= allowed):
+                continue
+        if expression is None and record.get('source') is None and record.get('name') in policy['unlicensedWorkspace']:
+            continue
+        raise ValueError(f"New/unknown dependency license requires review: {record.get('name')} ({expression!r})")

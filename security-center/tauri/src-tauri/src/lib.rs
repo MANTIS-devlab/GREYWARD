@@ -133,6 +133,7 @@ pub struct PostureSummary {
     pub care_key: String,
     pub copy_values: BTreeMap<String, String>,
     pub evaluated_at: String,
+    pub fresh_until: Option<String>,
 }
 #[derive(Clone, Serialize)]
 pub struct FindingSummary {
@@ -355,7 +356,7 @@ fn get_overview() -> Result<OverviewPayload, String> {
         unavailable,
         required_uncertain,
     );
-    let priority_findings = snapshot
+    let mut pending: Vec<_> = snapshot
         .checks
         .iter()
         .filter(|c| {
@@ -365,6 +366,12 @@ fn get_overview() -> Result<OverviewPayload, String> {
                     PostureState::ReviewNeeded | PostureState::ActionRequired
                 )
         })
+        .collect();
+    // Preserve policy order within each severity, even when the most
+    // important check was collected after the three visible findings.
+    pending.sort_by_key(|check| check.state != PostureState::ActionRequired);
+    let priority_findings = pending
+        .into_iter()
         .take(3)
         .map(|check| {
             let presentation = evidence_presentation(check, &snapshot.accepted_deviations);
@@ -390,13 +397,15 @@ fn get_overview() -> Result<OverviewPayload, String> {
             let (context_key, copy_values) = snapshot
                 .checks
                 .iter()
-                .find(|c| {
-                    c.domain == domain.domain
+                .filter(|c| {
+                    c.reason_code != "accepted-deviation"
+                        && c.domain == domain.domain
                         && matches!(
                             c.state,
                             PostureState::ReviewNeeded | PostureState::ActionRequired
                         )
                 })
+                .min_by_key(|c| c.state != PostureState::ActionRequired)
                 .map(|check| {
                     let presentation = evidence_presentation(check, &snapshot.accepted_deviations);
                     (presentation.summary_key.into(), presentation.values)
@@ -445,6 +454,12 @@ fn get_overview() -> Result<OverviewPayload, String> {
             care_key: care_key.into(),
             copy_values,
             evaluated_at: snapshot.generated_at.to_rfc3339(),
+            fresh_until: snapshot
+                .checks
+                .iter()
+                .map(|check| check.fresh_until)
+                .min()
+                .map(|deadline| deadline.to_rfc3339()),
         },
         priority_findings,
         metrics: MetricsSummary {
@@ -1352,10 +1367,17 @@ where
         .ok_or_else(|| "Security Context method is invalid.".to_string())?;
     let connection = Connection::new_session()
         .map_err(|_| "Security Context user service is unavailable.".to_string())?;
+    // The isolated sanitizer has its own 30-second budget. Allow for
+    // snapshotting and publication without extending ordinary status reads.
+    let timeout = if member == "SanitizeCopy" {
+        Duration::from_secs(40)
+    } else {
+        SECURITY_CONTEXT_CALL_TIMEOUT
+    };
     let proxy = connection.with_proxy(
         SECURITY_CONTEXT_BUS_NAME,
         SECURITY_CONTEXT_OBJECT_PATH,
-        SECURITY_CONTEXT_CALL_TIMEOUT,
+        timeout,
     );
     let (payload,): (String,) = proxy
         .method_call(SECURITY_CONTEXT_BUS_NAME, member, arguments)
@@ -1759,6 +1781,13 @@ fn get_updates() -> Result<serde_json::Value, String> {
 }
 
 fn update_center_dbus_method(method: &str) -> Result<serde_json::Value, String> {
+    update_center_dbus_call(method, ())
+}
+
+fn update_center_dbus_call<A: dbus::arg::AppendAll>(
+    method: &str,
+    args: A,
+) -> Result<serde_json::Value, String> {
     let connection = Connection::new_session()
         .map_err(|_| "GREYWARD Update Center user service is unavailable.".to_string())?;
     let proxy = connection.with_proxy(
@@ -1767,7 +1796,7 @@ fn update_center_dbus_method(method: &str) -> Result<serde_json::Value, String> 
         SECURITY_CONTEXT_CALL_TIMEOUT,
     );
     let (payload,): (String,) = proxy
-        .method_call("org.greyward.Update1", method, ())
+        .method_call("org.greyward.Update1", method, args)
         .map_err(|_| "GREYWARD Update Center refused the request.".to_string())?;
     serde_json::from_str(&payload)
         .map_err(|_| "GREYWARD Update Center returned invalid JSON.".into())
@@ -1841,37 +1870,50 @@ fn consume_navigation_request(app: tauri::AppHandle) -> Result<Option<String>, S
     Ok(None)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_update_transaction() -> Result<serde_json::Value, String> {
     update_center_dbus_method("GetTransactionStatus")
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn resolve_system_update() -> Result<serde_json::Value, String> {
     update_center_dbus_method("ResolveSystemUpdate")
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn update_all() -> Result<serde_json::Value, String> {
     update_center_dbus_method("UpdateAll")
 }
 
-#[tauri::command]
+#[tauri::command(async)]
+fn review_firmware_updates() -> Result<serde_json::Value, String> {
+    update_center_dbus_method("ReviewFirmwareUpdates")
+}
+
+#[tauri::command(async)]
+fn apply_firmware_update(review_id: String) -> Result<serde_json::Value, String> {
+    if review_id.len() != 64 || !review_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Invalid firmware review identity.".to_string());
+    }
+    update_center_dbus_call("ApplyFirmwareUpdate", (review_id,))
+}
+
+#[tauri::command(async)]
 fn apply_system_update() -> Result<serde_json::Value, String> {
     update_center_dbus_method("ApplySystemUpdate")
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn prepare_system_update() -> Result<serde_json::Value, String> {
     update_center_dbus_method("PrepareSystemUpdate")
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn restart_apply_update() -> Result<serde_json::Value, String> {
     update_center_dbus_method("RestartAndApply")
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn cancel_update() -> Result<serde_json::Value, String> {
     update_center_dbus_method("CancelUpdate")
 }
@@ -1951,7 +1993,7 @@ fn get_provenance(path: String) -> Result<serde_json::Value, String> {
         &path,
     )
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn sanitize_copy(path: String) -> Result<serde_json::Value, String> {
     security_context_string_method(
         "systems.mantis.greyward.SecurityContext1.SanitizeCopy",
@@ -2261,7 +2303,10 @@ fn get_privacy() -> Result<PrivacyPayload, String> {
 }
 #[tauri::command(async)]
 fn export_posture(app: tauri::AppHandle) -> Result<ActionResult, String> {
-    let path = write_safe_export(&collect_core_snapshot()).map_err(|e| e.to_string())?;
+    let journal_evidence =
+        security_context_method("systems.mantis.greyward.SecurityContext1.GetHistoryEvidence").ok();
+    let path =
+        write_safe_export(&collect_core_snapshot(), journal_evidence).map_err(|e| e.to_string())?;
     let message = format!("Safe posture export written to {}.", path.display());
     let _ = record_action("Safe posture exported", &message);
     emit_state_changed(&app);
@@ -2398,7 +2443,7 @@ fn display_state(state: PostureState) -> String {
         PostureState::Secure => "SECURE",
         PostureState::Protected => "PROTECTED",
         PostureState::ReviewNeeded => "REVIEW NEEDED",
-        PostureState::ActionRequired => "REVIEW NEEDED",
+        PostureState::ActionRequired => "ACTION REQUIRED",
         PostureState::Unavailable => "UNAVAILABLE",
         PostureState::Unknown => "UNKNOWN",
         PostureState::NotApplicable => "NOT APPLICABLE",
@@ -2410,7 +2455,7 @@ fn state_tone(state: PostureState) -> &'static str {
         PostureState::Secure => "secure",
         PostureState::Protected => "protected",
         PostureState::ReviewNeeded => "review",
-        PostureState::ActionRequired => "review",
+        PostureState::ActionRequired => "action",
         PostureState::Unavailable => "unavailable",
         _ => "unknown",
     }
@@ -2601,6 +2646,8 @@ pub fn run() {
             get_update_transaction,
             resolve_system_update,
             apply_system_update,
+            review_firmware_updates,
+            apply_firmware_update,
             prepare_system_update,
             restart_apply_update,
             cancel_update,

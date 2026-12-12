@@ -391,8 +391,8 @@ if (Test-Path -LiteralPath $portalConfigPath) {
     $portalConfig = Get-Content -Raw -LiteralPath $portalConfigPath
     $requiredPortalMappings = @(
         'default=gtk',
-        'org.freedesktop.impl.portal.ScreenCast=none',
-        'org.freedesktop.impl.portal.Screenshot=none',
+        'org.freedesktop.impl.portal.ScreenCast=wlr',
+        'org.freedesktop.impl.portal.Screenshot=wlr',
         'org.freedesktop.impl.portal.RemoteDesktop=none',
         'org.freedesktop.impl.portal.GlobalShortcuts=none'
     )
@@ -707,11 +707,11 @@ if (-not (Test-Path -LiteralPath $anacondaCssPath) -or -not (Test-Path -LiteralP
         $anacondaConf -match '(?im)^\s*variant_id\s*=\s*workstation\s*$' -or
         $anacondaConf -match '(?im)^\s*hidden_spokes\s*=.*UserSpoke' -or
         $anacondaConf -match '(?im)^\s*hidden_webui_pages\s*=.*anaconda-screen-accounts' -or
-        $anacondaConf -notmatch '(?m)^hidden_spokes[ \t]*=[ \t]*SoftwareSelectionSpoke[ \t]+KeyboardSpoke[ \t]*\r?$' -or
+        $anacondaConf -notmatch '(?m)^hidden_spokes[ \t]*=[ \t]*SoftwareSelectionSpoke[ \t]*\r?$' -or
         $anacondaConf -notmatch '(?m)^hidden_webui_pages\s*=\s*anaconda-screen-software-selection\s*$' -or
         $anacondaConf -notmatch '(?m)^use_geolocation\s*=\s*False\s*$' -or
         $anacondaConf -notmatch '(?m)^custom_stylesheet\s*=\s*/usr/share/anaconda/pixmaps/greyward-anaconda\.css\s*$') {
-        $errors.Add('The Anaconda GREYWARD profile must inherit Fedora, keep accounts visible, use the supported stylesheet hook, and hide the later keyboard spoke.')
+        $errors.Add('The Anaconda GREYWARD profile must inherit Fedora, keep account creation visible, and use the supported stylesheet hook.')
     }
 }
 $imageBuilderText = if (Test-Path -LiteralPath $imageEntryPoint) { Get-Content -Raw -LiteralPath $imageEntryPoint } else { '' }
@@ -728,11 +728,10 @@ if (Test-Path -LiteralPath $imageIsoEntryPoint) {
     if ($imageBuilder -notmatch 'mkksiso' -or $imageBuilder -notmatch 'xorriso' -or $imageBuilder -notmatch 'Fedora-E-' -or $imageBuilder -notmatch '--ks' -or $imageBuilder -notmatch '--add' -or $imageBuilder -notmatch '--updates' -or $imageBuilder -notmatch 'rpm2cpio' -or $imageBuilder -notmatch 'etc/anaconda/profile\.d/greyward\.conf' -or $imageBuilder -notmatch 'greyward-anaconda-logo\.png' -or $imageBuilder -notmatch 'inst\.profile=greyward') {
         $errors.Add('The ISO builder must keep Fedora Anaconda behavior intact while adding the Kickstart, staged production payload, and minimal GTK branding.')
     }
-    $installerMenu = Get-Content -Raw -LiteralPath (Join-Path $repo 'environment/image/installer-menu.py')
-    if ($imageBuilder -notmatch 'installer-menu\.py' -or $installerMenu -notmatch 'Install GREYWARD' -or $imageBuilder -notmatch 'GREYWARD-INSTALLER-44') {
+    if ($imageBuilder -notmatch 'Install GREYWARD OS' -or -not $imageBuilder.Contains('volume="GREYWARD-INSTALLER-$fedora_release"') -or -not $imageBuilder.Contains('[[ "$fedora_release" =~ ^(44|45)$ ]]')) {
         $errors.Add('The installer ISO must expose the GREYWARD boot-menu label and volume.')
     }
-    if ($installerMenu -notmatch 'set default="0"') {
+    if ($imageBuilder -notmatch 'set default="0"' -or $imageBuilder -notmatch '--replace .set default="1". .set default="0".') {
         $errors.Add('The installer ISO must boot the normal installation entry instead of the media-check entry.')
     }
     if ($imageBuilder -match 'livemedia-creator|greyward-live\.ks|liveinst|greyward-live-installer') {
@@ -756,8 +755,6 @@ $mutableInputRoots = @(
     (Join-Path $repo 'environment\image'),
     (Join-Path $repo 'security-center\packaging')
 )
-$mailcraftReleaseSelector = 'API = f"https://api.github.com/repos/{PROJECT}/releases/latest"'
-$mailcraftUpdaterPath = Join-Path $repo 'environment/production/mailcraft/refresh.py'
 foreach ($mutableRoot in $mutableInputRoots) {
     if (-not (Test-Path -LiteralPath $mutableRoot)) { continue }
     Get-ChildItem -LiteralPath $mutableRoot -Recurse -File | Where-Object { $_.Extension -notin @('.md', '.png', '.svg', '.ttf', '.otf', '.woff', '.woff2', '.jpg', '.jpeg', '.webp', '.ico', '.gif', '.bin') } | ForEach-Object {
@@ -767,8 +764,6 @@ foreach ($mutableRoot in $mutableInputRoots) {
             if ($line.TrimStart().StartsWith('#')) { continue }
             # A unified patch header is metadata, not a mutable source selector.
             if ($_.Extension -eq '.patch' -and $line -match '^diff --git a/\S+ b/\S+$') { continue }
-            # Runtime release discovery is signature-verified and separate from the pinned ISO RPM.
-            if ($_.FullName -eq $mailcraftUpdaterPath -and $line -ceq $mailcraftReleaseSelector) { continue }
             $activeLine = ($line -split '#', 2)[0]
             if ($activeLine -match '(?i)\blatest\b|\bmaster\b|(?:^|[^A-Za-z0-9])[^\s/]+-git(?:[^A-Za-z0-9]|$)') {
                 $errors.Add("Mutable build input selector in $($_.FullName):$lineNumber")
@@ -1077,7 +1072,7 @@ if (Test-Path -LiteralPath $labwcThemePath) {
     $labwcTheme = Get-Content -Raw -LiteralPath $labwcThemePath
     if ($labwcTheme -notmatch '(?m)^window\.active\.title\.bg:\s*Solid\s*$' -or
         $labwcTheme -notmatch '(?m)^window\.active\.title\.bg\.color:\s*#20242a\s*$') {
-        $errors.Add('The Labwc titlebar must match the verified .150 production theme.')
+        $errors.Add('The Labwc titlebar must match the verified production theme.')
     }
 }
 
@@ -1245,7 +1240,7 @@ if ((Test-Path -LiteralPath $plymouthScriptPath) -and (Test-Path -LiteralPath $p
     $plymouthSpec = Get-Content -Raw -LiteralPath $plymouthSpecPath
     $plymouthUpdateStatus = Get-Content -Raw -LiteralPath $plymouthUpdateStatusPath
     $brandingManifest = Get-Content -Raw -LiteralPath $brandingManifestPath
-    foreach ($required in @('Plymouth.SetDisplayPasswordFunction', 'Plymouth.SetDisplayNormalFunction', 'Plymouth.SetRootMountedFunction', 'Plymouth.SetSystemUpdateFunction', 'Installing system updates', 'Keep this computer powered on', '% complete', 'Preparing update...', 'Verifying passphrase', 'Disk unlocked', 'Incorrect passphrase', 'greyward-symbol-256.png')) {
+    foreach ($required in @('Plymouth.SetDisplayPasswordFunction', 'Plymouth.SetDisplayNormalFunction', 'Plymouth.SetRootMountedFunction', 'Plymouth.SetSystemUpdateFunction', 'Installing system updates', 'Keep this computer powered on', '% complete', 'Preparing update...', 'Verifying passphrase', 'Disk unlocked', 'Incorrect passphrase. Try again.', 'if (state.name == "verifying") show_success();', 'if (state.name == "verifying" && bullet_count == 0) show_idle(1);', 'greyward-symbol-256.png')) {
         if ($plymouthScript -notmatch [regex]::Escape($required)) { $errors.Add("Plymouth unlock theme is missing required behavior: $required") }
     }
     if ($plymouthScript -match 'Plymouth\.SetKeyboardInputFunction') { $errors.Add('Plymouth unlock theme must not receive raw keyboard input.') }

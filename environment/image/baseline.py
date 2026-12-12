@@ -102,8 +102,9 @@ def packages():
 
 def capture(policy_path, output):
     p = read(policy_path)
-    if run("rpm", "-E", "%fedora") != "44":
-        raise ValueError("Baseline must be captured on Fedora 44")
+    release = run("rpm", "-E", "%fedora")
+    if release not in {"44", "45"}:
+        raise ValueError("Baseline must be captured on a supported Fedora release")
     dms = read(Path.home() / ".config/DankMaterialShell/settings.json")
     term = {}
     for key in p["terminal"]:
@@ -115,7 +116,7 @@ def capture(policy_path, output):
     for app in p["flatpaks"]:
         refs[app] = {"ref": run("flatpak", "info", "--system", "--show-ref", app),
                      "commit": run("flatpak", "info", "--system", "--show-commit", app)}
-    baseline = {"schema": SCHEMA, "fedora": "44", "policy_sha256": digest(p),
+    baseline = {"schema": SCHEMA, "fedora": release, "policy_sha256": digest(p),
                 "captured_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                 "rpms": packages(), "flatpaks": refs,
                 "dms": portable(dms, p["dms"]), "terminal": term,
@@ -128,7 +129,7 @@ def capture(policy_path, output):
 
 
 def validate(b):
-    if b.get("schema") != SCHEMA or b.get("fedora") != "44":
+    if b.get("schema") != SCHEMA or b.get("fedora") not in {"44", "45"}:
         raise ValueError("Unsupported baseline schema or Fedora release")
     if not b.get("rpms") or not b.get("flatpaks"):
         raise ValueError("Empty baseline")

@@ -139,6 +139,26 @@ fn reference(namespace: &str) -> Result<SecurityReference, WorkflowError> {
         .map_err(|_| WorkflowError::Unavailable)
 }
 
+fn journal_outcome(owner: u32, reference: &SecurityReference, kind: &str) {
+    use std::os::unix::net::UnixDatagram;
+
+    let id = reference.as_str();
+    if id.len() > 96
+        || !id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._:-".contains(&byte))
+    {
+        return;
+    }
+    if let Ok(socket) = UnixDatagram::unbound() {
+        let _ = socket.set_nonblocking(true);
+        let message = format!(
+            "MESSAGE=GREYWARD Application Security outcome\nGREYWARD_EVIDENCE=1\nGREYWARD_OWNER_UID={owner}\nGREYWARD_EVIDENCE_ID={id}\nGREYWARD_EVIDENCE_TYPE={kind}\n"
+        );
+        let _ = socket.send_to(message.as_bytes(), "/run/systemd/journal/socket");
+    }
+}
+
 impl DevelopmentWorkflow {
     fn actor_check(&self, actor: &ExecutionHandle) -> Result<(), WorkflowError> {
         if self.binding.isolation_only {
@@ -544,45 +564,46 @@ impl DevelopmentWorkflow {
             let revision = commit.revision;
             self.table()?
                 .committed(operation, revision, Instant::now())?;
+            let provider = self.provider.as_ref().ok_or(WorkflowError::Unavailable)?;
             match pending.change {
                 Change::Registration => {
                     let registration = commit
                         .take_registration()
                         .ok_or(WorkflowError::Unavailable)?;
-                    self.provider
-                        .as_ref()
-                        .ok_or(WorkflowError::Unavailable)?
-                        .register(registration, &mut self.store, actor, pending.deadline)?;
+                    provider.register(registration, &mut self.store, actor, pending.deadline)?;
                 }
                 Change::Grant { reference, code } => {
-                    self.provider
-                        .as_ref()
-                        .ok_or(WorkflowError::Unavailable)?
-                        .activate_read_grant(
-                            &self.store,
-                            actor,
-                            &reference,
-                            &code,
-                            pending.deadline,
-                        )?;
+                    provider.activate_read_grant(
+                        &self.store,
+                        actor,
+                        &reference,
+                        &code,
+                        pending.deadline,
+                    )?;
                 }
                 Change::Revocation { grant } => {
-                    self.provider
-                        .as_ref()
-                        .ok_or(WorkflowError::Unavailable)?
-                        .revoke_recorded_read_grant(
-                            commit,
-                            &self.store,
-                            actor,
-                            &grant,
-                            pending.deadline,
-                        )?;
+                    provider.revoke_recorded_read_grant(
+                        commit,
+                        &self.store,
+                        actor,
+                        &grant,
+                        pending.deadline,
+                    )?;
                 }
             }
             self.table()?
                 .verified(operation, revision, true, Instant::now())?;
             Ok(())
         })();
+        journal_outcome(
+            actor.identity().owner_uid,
+            operation,
+            if outcome.is_ok() {
+                "APP_REVIEW_COMPLETED"
+            } else {
+                "APP_REVIEW_FAILED"
+            },
+        );
         if let Err(error) = outcome {
             let failure = match error {
                 WorkflowError::Intent(PolicyIntentError::Authorization(_)) => {
@@ -790,14 +811,26 @@ impl DevelopmentWorkflow {
             .launches
             .remove(reference)
             .ok_or(WorkflowError::Unavailable)?;
-        Ok(match pending.prepared {
-            PreparedWorkload::Reviewed(prepared) => {
-                RunningWorkload::Reviewed(Box::new(prepared.spawn(&self.store, actor)?))
-            }
-            PreparedWorkload::Isolated(prepared) => {
-                RunningWorkload::Isolated(Box::new(prepared.spawn(actor)?))
-            }
-        })
+        let result = (|| {
+            Ok(match pending.prepared {
+                PreparedWorkload::Reviewed(prepared) => {
+                    RunningWorkload::Reviewed(Box::new(prepared.spawn(&self.store, actor)?))
+                }
+                PreparedWorkload::Isolated(prepared) => {
+                    RunningWorkload::Isolated(Box::new(prepared.spawn(actor)?))
+                }
+            })
+        })();
+        journal_outcome(
+            actor.identity().owner_uid,
+            reference,
+            if result.is_ok() {
+                "APP_LAUNCH_STARTED"
+            } else {
+                "APP_LAUNCH_FAILED"
+            },
+        );
+        result
     }
 
     /// Drops expired/cancelled selections and prepared FDs. Running work is not

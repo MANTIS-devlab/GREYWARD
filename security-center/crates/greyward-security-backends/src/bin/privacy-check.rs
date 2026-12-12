@@ -18,7 +18,7 @@ fn main() {
     })
     .expect("record");
     assert_eq!(load_activity().expect("load").len(), 1);
-    let path = write_safe_export(&snapshot).expect("export");
+    let path = write_safe_export(&snapshot, None).expect("export");
     let text = fs::read_to_string(&path).expect("read export");
     assert!(text.contains("greyward.security.export/v1"));
     assert!(!text.contains("172.29.241.10"));

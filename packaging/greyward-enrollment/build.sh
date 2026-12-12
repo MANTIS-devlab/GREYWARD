@@ -24,8 +24,15 @@ PYDEP
 )
 test ! -e "$output"
 mkdir -p "$output"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}
-printf '67fe996c4e5afd855fdbfbc3af0b05245667ec97666f463472a1961b46047f48  %s\n' "$input" | sha256sum --check --strict
-cp "$input" "$output/SOURCES/labwc-0.9.6-canonical.tar"
+if [[ "$(rpm -E '%fedora')" == 45 ]]; then
+  source_name=labwc-0.20.3-greyward.tar
+  source_sha=f0ff6e318961c3547e2d13c9d299a477118a194ada0be7dd6e03f5a15fa5bba1
+else
+  source_name=labwc-0.9.6-canonical.tar
+  source_sha=67fe996c4e5afd855fdbfbc3af0b05245667ec97666f463472a1961b46047f48
+fi
+printf '%s  %s\n' "$source_sha" "$input" | sha256sum --check --strict
+cp "$input" "$output/SOURCES/$source_name"
 source_tree="$output/BUILD/source-tree"
 mkdir -p "$source_tree/packaging" "$source_tree/environment/production" \
  "$source_tree/security-center/packaging/application-security/desktop" \

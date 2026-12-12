@@ -31,7 +31,8 @@ class NetworkProtectionTests(unittest.TestCase):
         self.assertIn('<policy group="wheel"><allow send_destination="systems.mantis.greyward.OpenSnitchPolicy1" send_interface="systems.mantis.greyward.OpenSnitchPolicy1"/></policy>', text)
         default_policy = text.split('<policy context="default">', 1)[1].split('</policy>', 1)[0]
         self.assertIn('send_member="Introspect"', default_policy)
-        self.assertIn('send_member="ListRules"', default_policy)
+        self.assertIn('send_member="GetPolicySummary"', default_policy)
+        self.assertNotIn('send_member="ListRules"', default_policy)
         self.assertIn('send_member="SetRule"', default_policy)
         self.assertIn('send_member="SetThreatException"', default_policy)
         self.assertIn('send_member="SetThreatIntelEnabled"', default_policy)

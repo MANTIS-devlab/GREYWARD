@@ -278,3 +278,33 @@ test("typing and service focus preserve the connected dialog and active input",a
   assert.equal(controller.state.serviceOpen,false);assert.ok(stopped);
   handlers['service:keydown']({key:'Escape',preventDefault(){assert.fail('A closed popup must allow native dialog cancellation');},stopPropagation(){assert.fail('Do not trap Escape after the popup closes');}});
 });
+
+test("a failed refresh clears rule details and cancels outstanding approval", async () => {
+  let offline=false;
+  const calls=[];
+  const {controller}=fixture(async command=>{
+    calls.push(command);
+    if(command==="network_rules_cancel") return {ok:true};
+    if(offline) throw new Error("offline");
+    return page();
+  });
+  await controller.load();
+  controller.state.exportText="previous export";
+  controller.state.preview={transaction:"old"};
+  controller.state.selected.add(rule.id);
+  offline=true;
+  await controller.load();
+  assert.equal(controller.state.data,null);
+  assert.equal(controller.state.preview,null);
+  assert.equal(controller.state.exportText,"");
+  assert.equal(controller.state.selected.size,0);
+  assert.equal(calls.filter(command=>command==="network_rules_cancel").length,1);
+});
+
+test("a different actor cannot reuse an export at the same policy revision", async () => {
+  let uid=1000;
+  const {controller}=fixture(async ()=>page([rule],{actor_uid:uid}));
+  await controller.load();
+  uid=1001;
+  await assert.rejects(controller.exportDocument("application"));
+});

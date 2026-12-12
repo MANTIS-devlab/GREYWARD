@@ -1,5 +1,21 @@
 # GREYWARD file integration candidate
 
+Files 1.3.1 packages Strata's Rune interface. The RPM compiles GREYWARD
+file and folder artwork into Rune's icon catalog and installs the matching
+native desktop theme. File Properties reads the scan receipt from Security
+Context. Preview parsing uses per-operation bubblewrap sandboxes. GREYWARD
+owns updates and desktop integration through its RPMs. The retained upstream
+binary supplies verified desktop metadata and notices; the manifest records
+its asset digest and build commit separately from the source tag.
+
+Release 3 uses the GREYWARD Labwc palette for Strata's Rune window controls.
+Minimize is blue, maximize and restore are green, and close is red. The
+window buttons retain their keyboard actions and accessibility labels.
+Release 4 gives each action a dedicated glyph: a dash, square, overlapping
+squares for restore, and a cross. Strata's toolbar icon catalog can still
+be changed separately.
+Release 5 matches the GREYWARD Labwc theme's three-pixel gap between window buttons.
+
 Revision 24 prevents icon-only startup/hotplug from mounting volumes and trapping
 the desktop behind a hidden libfm modal error. `pcmanfm-no-automount.patch` is
 hash-locked and applied without fuzz; factory volume keys now use the actual

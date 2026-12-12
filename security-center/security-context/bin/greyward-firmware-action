@@ -1,0 +1,12 @@
+#!/usr/bin/python3 -I
+"""Fixed Polkit entry point for one individually reviewed firmware release."""
+import os
+import re
+import runpy
+import sys
+import time
+
+if os.geteuid() != 0 or len(sys.argv) != 2 or not re.fullmatch(r"[a-f0-9]{64}", sys.argv[1]):
+    sys.exit(1)
+helper = runpy.run_path("/usr/libexec/greyward-update-action")
+sys.exit(helper["send_worker"](["firmware", "--operation-id", f"dnf5-{time.time_ns()}", "--review", sys.argv[1]]))

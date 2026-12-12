@@ -1,15 +1,16 @@
 Name: greyward-files
-Version: 1.0.0
-Release: 25%{?dist}
+Version: 1.3.1
+Release: 5%{?dist}
 Summary: GREYWARD Strata file manager and transparent desktop integration
 License: MIT AND GPL-3.0-only AND GPL-2.0-or-later AND Apache-2.0 AND OFL-1.1 AND ISC AND LGPL-2.0-or-later AND LicenseRef-UnRAR AND LicenseRef-GREYWARD-Branding
 URL: https://github.com/lgse/strata
 ExclusiveArch: x86_64
-Source0: strata-1.0.0-x86_64-unknown-linux-gnu.tar.gz
+Source0: strata-%{version}-x86_64-unknown-linux-gnu.tar.gz
 Source1: strata-source.tar.gz
 Source2: greyward-files-inputs.tar.gz
 Source3: pcmanfm-qt-2.4.1.tar.xz
-Source4: strata-vendor-1.0.0.tar.gz
+Source4: strata-vendor-%{version}.tar.gz
+Source5: strata-%{version}-vendor.toml
 BuildRequires: cmake
 BuildRequires: gcc-c++
 BuildRequires: qt6-qtbase-devel
@@ -21,13 +22,15 @@ BuildRequires: cmake(LayerShellQt)
 BuildRequires: cmake(Qt6LinguistTools)
 BuildRequires: qt6-qtbase-private-devel
 BuildRequires: libexif-devel
-BuildRequires: rust >= 1.98
+BuildRequires: rust >= 1.99.1
 BuildRequires: cargo
 BuildRequires: pkgconf-pkg-config
-BuildRequires: pkgconfig(gtk4) >= 4.12
-BuildRequires: pkgconfig(gtksourceview-5)
+BuildRequires: pkgconfig(cairo)
+BuildRequires: pkgconfig(gdk-pixbuf-2.0)
+BuildRequires: pkgconfig(gio-2.0)
+BuildRequires: pkgconfig(pango)
+BuildRequires: pkgconfig(xkbcommon)
 BuildRequires: pkgconfig(poppler-glib)
-BuildRequires: pkgconfig(gstreamer-app-1.0) >= 1.20
 BuildRequires: pkgconfig(fontconfig)
 # Native ELF dependencies are generated from the private desktop component.
 # Do not pull in the public PCManFM browser, terminal or sudo front ends.
@@ -51,6 +54,8 @@ Requires: breeze-icon-theme
 Requires: greyward-session >= 0.1.0-17
 Requires: greyward-security-center >= 0.1.0-123
 Requires: greyward-security-context >= 0.1.0-114
+%global strata_source_commit 2d2a14610c5d68eb9f77384e4f1414c0489cd232
+%global strata_source_root lgse-strata-2d2a146
 %{!?greyward_cargo_target:%global greyward_cargo_target strata-target}
 %global debug_package %{nil}
 # Keep the checked built ELF intact during packaging.
@@ -67,16 +72,16 @@ Candidate package: installed workflow and clean-image validation remain pending.
 %prep
 %setup -q -c -T
 tar -xzf %{SOURCE2}
-python3 - %{SOURCE0} %{SOURCE1} %{SOURCE3} %{SOURCE4} <<'PY'
-import hashlib,json,pathlib,sys,tarfile
+python3 - %{SOURCE0} %{SOURCE1} %{SOURCE3} %{SOURCE4} %{SOURCE5} <<'PY'
+import hashlib,json,pathlib,shutil,sys,tarfile
 m=json.loads(pathlib.Path('packaging/greyward-files/source.json').read_text())
-for key,path in zip(('binary','source','desktop','vendor'),sys.argv[1:]):
+for key,path in zip(('binary','source','desktop','vendor','cargo_config'),sys.argv[1:]):
     if hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()!=m['inputs'][key]['sha256']:
         raise SystemExit('Input digest mismatch')
-    if key!='vendor':
+    if key not in ('vendor','cargo_config'):
         with tarfile.open(path) as archive:
             archive.extractall(key,filter='data')
-if pathlib.Path('binary/strata-1.0.0-x86_64-unknown-linux-gnu/SOURCE_COMMIT').read_text().strip()!=m['commit']:
+if pathlib.Path('binary/strata-%{version}-x86_64-unknown-linux-gnu/SOURCE_COMMIT').read_text().strip()!=m['inputs']['binary']['commit']:
     raise SystemExit('Binary generation mismatch')
 for name,digest in m['inputs']['desktop']['patchPreimage'].items():
     if hashlib.sha256((pathlib.Path('desktop')/m['inputs']['desktop']['root']/name).read_bytes()).hexdigest()!=digest:
@@ -95,8 +100,20 @@ for name,digest in m['inputs']['desktop']['integrationInputs'].items():
         raise SystemExit('Desktop integration input changed')
 with tarfile.open(sys.argv[4]) as archive:
     archive.extractall(source,filter='data')
+# Keep the workspace-relative inputs used by rune-fx and rune-text
+# after Cargo has placed Rune in a versioned vendor directory.
+rune_assets = (
+    'src/shaders/clip.wgsl',
+    'assets/Inter-Regular.ttf',
+    'assets/Inter-Medium.ttf',
+    'assets/Inter-SemiBold.ttf',
+)
+for path in rune_assets:
+    destination = source/'vendor/rune'/path
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source/'vendor/rune-0.0.1'/path, destination)
 (source/'.cargo').mkdir(exist_ok=True)
-(source/'.cargo/config.toml').write_text('[source.crates-io]\nreplace-with = "vendored-sources"\n[source.vendored-sources]\ndirectory = "vendor"\n')
+(source/'.cargo/config.toml').write_bytes(pathlib.Path(sys.argv[5]).read_bytes())
 PY
 patch --directory=desktop/pcmanfm-qt-2.4.1 -p1 --fuzz=0 < packaging/greyward-files/pcmanfm-desktop-only.patch
 patch --directory=desktop/pcmanfm-qt-2.4.1 -p1 --fuzz=0 < packaging/greyward-files/pcmanfm-multi-output.patch
@@ -105,23 +122,33 @@ patch --directory=desktop/pcmanfm-qt-2.4.1 -p1 --fuzz=0 < packaging/greyward-fil
 patch --directory=desktop/pcmanfm-qt-2.4.1 -p1 --fuzz=0 < packaging/greyward-files/pcmanfm-lifecycle.patch
 patch --directory=desktop/pcmanfm-qt-2.4.1 -p1 --fuzz=0 < packaging/greyward-files/pcmanfm-no-automount.patch
 cp environment/session/desktop/output-layout.h desktop/pcmanfm-qt-2.4.1/pcmanfm/greyward-output-layout.h
-patch --directory=source/lgse-strata-6662d8d -p1 --fuzz=0 < packaging/greyward-files/strata-preview-mode.patch
-patch --directory=source/lgse-strata-6662d8d -p1 --fuzz=0 < packaging/greyward-files/strata-native-icons.patch
-patch --directory=source/lgse-strata-6662d8d -p1 --fuzz=0 < packaging/greyward-files/strata-scan-properties.patch
+patch --directory=source/%{strata_source_root} -p1 --fuzz=0 < packaging/greyward-files/strata-preview-mode.patch
+patch --directory=source/%{strata_source_root} -p1 --fuzz=0 < packaging/greyward-files/strata-native-icons.patch
+patch --directory=source/%{strata_source_root} -p1 --fuzz=0 < packaging/greyward-files/strata-scan-properties.patch
+patch --directory=source/%{strata_source_root} -p1 --fuzz=0 < packaging/greyward-files/strata-window-controls.patch
 
 %build
 export CARGO_HOME="$PWD/cargo-home"
 mkdir -p "%{greyward_cargo_target}"
 export CARGO_TARGET_DIR="$(realpath "%{greyward_cargo_target}")"
 export PKG_CONFIG=/usr/bin/pkgconf
-# No debug package is produced. Full Fedora debuginfo for generated GTK
-# bindings exhausts small builders; retain the other Fedora compiler flags.
+# No debug package is produced. Keep the other Fedora compiler flags.
 export RUSTFLAGS="${RUSTFLAGS:-} -C debuginfo=0"
 export CARGO_PROFILE_RELEASE_LTO=thin
-export STRATA_RELEASE_TAG=v1.0.0
-export STRATA_BUILD_COMMIT=6662d8d4bd4cb3cdec3f10f918f3b4c92b18cdcc+greyward-files24
-(cd source/lgse-strata-6662d8d && cargo build --release --frozen --offline --jobs 2)
-python3 tools/generate-file-icons.py --catalog branding/source/greyward-icon-family.json --upstream source/lgse-strata-6662d8d --destination icons-build
+export STRATA_RELEASE_TAG=v%{version}
+export STRATA_BUILD_COMMIT=%{strata_source_commit}+greyward-files5
+export STRATA_UPDATER=disabled
+export STRATA_INTEGRATIONS=package
+python3 tools/generate-file-icons.py --catalog branding/source/greyward-icon-family.json --upstream source/%{strata_source_root} --destination icons-build
+# Rune compiles these packaged icons into the same named catalog as upstream.
+# Keep toolbar/action glyphs on upstream's theme-aware paths.
+icons=source/%{strata_source_root}/crates/strata-kit/icons/greyward
+install -d "$icons"
+install -C -m 0644 icons-build/strata/icons/catppuccin/*.svg "$icons/"
+for glyph in folder folder-open folder-archive folder-input folder-output folder-plus file-text file-code file-terminal file-spreadsheet file-archive file-type image audio-lines video presentation; do
+    install -C -m 0644 "icons-build/strata/icons/scalable/actions/strata-$glyph.svg" "$icons/"
+done
+(cd source/%{strata_source_root} && cargo build --release --frozen --offline --jobs 2)
 cmake -S environment/session/desktop/style -B style-build -DCMAKE_BUILD_TYPE=Release
 cmake --build style-build --parallel 2
 # Match Fedora's PIE executable contract even in a minimal builder. Preserve
@@ -133,7 +160,7 @@ cmake -S desktop/pcmanfm-qt-2.4.1 -B desktop-build \
 cmake --build desktop-build --parallel 2
 
 %install
-binary=binary/strata-1.0.0-x86_64-unknown-linux-gnu
+binary=binary/strata-%{version}-x86_64-unknown-linux-gnu
 install -Dm0755 "%{greyward_cargo_target}/release/strata" %{buildroot}/usr/libexec/greyward/files/strata
 install -Dm0755 desktop-build/pcmanfm/pcmanfm-qt %{buildroot}/usr/libexec/greyward/files/pcmanfm-qt
 install -d %{buildroot}/usr/share/greyward/files/desktop/translations
@@ -165,7 +192,7 @@ sed -i 's|^Icon=io.github.lgse.Strata$|Icon=/usr/share/icons/hicolor/scalable/ap
 install -Dm0644 packaging/greyward-files/source.json %{buildroot}/usr/share/greyward/files/source.json
 mkdir -p %{buildroot}%{_licensedir}/%{name}
 cp "$binary/LICENSE" "$binary/THIRD_PARTY_LICENSES.md" "$binary/UnRAR.txt" %{buildroot}%{_licensedir}/%{name}/
-cp -a source/lgse-strata-6662d8d/data/licenses %{buildroot}%{_licensedir}/%{name}/upstream
+cp -a source/%{strata_source_root}/data/licenses %{buildroot}%{_licensedir}/%{name}/upstream
 install -m0644 branding/LICENSE %{buildroot}%{_licensedir}/%{name}/GREYWARD-Branding-NOTICE
 install -m0644 desktop/pcmanfm-qt-2.4.1/LICENSE %{buildroot}%{_licensedir}/%{name}/PCManFM-LICENSE
 cp -a icons-build/LICENSES %{buildroot}%{_licensedir}/%{name}/icon-family
@@ -178,13 +205,14 @@ export CARGO_HOME="$PWD/cargo-home"
 mkdir -p "%{greyward_cargo_target}"
 export CARGO_TARGET_DIR="$(realpath "%{greyward_cargo_target}")"
 export PKG_CONFIG=/usr/bin/pkgconf
-# A dedicated target imports the actual metadata module, avoiding compilation
-# of Strata's entire unrelated internal test suite.
+# Validate the compiled Rune catalog without starting a desktop session.
 export RUSTFLAGS="${RUSTFLAGS:-} -C debuginfo=0"
 export CARGO_PROFILE_RELEASE_LTO=thin
-export STRATA_RELEASE_TAG=v1.0.0
-export STRATA_BUILD_COMMIT=6662d8d4bd4cb3cdec3f10f918f3b4c92b18cdcc+greyward-files24
-(cd source/lgse-strata-6662d8d && cargo test --release --frozen --offline --jobs 1 --test greyward_native_icons -- --test-threads=1)
+export STRATA_RELEASE_TAG=v%{version}
+export STRATA_BUILD_COMMIT=%{strata_source_commit}+greyward-files5
+export STRATA_UPDATER=disabled
+export STRATA_INTEGRATIONS=package
+(cd source/%{strata_source_root} && cargo test --release --frozen --offline --jobs 2 -p strata-kit --lib -- icons::lucide)
 python3 - <<'PY'
 import pathlib,hashlib,os
 source=pathlib.Path(os.environ['CARGO_TARGET_DIR'])/'release/strata'
@@ -216,6 +244,13 @@ PY
 %license %{_licensedir}/%{name}
 
 %changelog
+* Thu Dec 10 2026 GREYWARD <build@greyward.local> - 1.3.1-1
+- Port GREYWARD file icons, scan receipts and isolated previews to Strata's Rune interface.
+
+* Thu Dec 10 2026 GREYWARD <build@greyward.local> - 1.2.2-1
+- Update Strata to the last GTK release and backport the calamine 0.39 security update.
+- Retain native file icons, scan receipts, and one-shot isolated previews.
+
 * Fri Nov 06 2026 MANTIS SYSTEMS - 1.0.0-24
 - Leave automatic volume management to Strata; prevent hidden mount-error dialogs from blocking desktop icons.
 - Use PCManFM's actual volume setting names for new profiles.

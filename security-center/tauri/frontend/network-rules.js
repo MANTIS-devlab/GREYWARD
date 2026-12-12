@@ -108,12 +108,31 @@
       do {
         const page = await call("list",{provider,offset});
         first ||= page;
-        if (!Array.isArray(page.rules) || page.revision !== first.revision || rows.length+page.rules.length > 1024 || page.rules.some(r=>r.provider !== provider)) throw new Error(c("previewError"));
+        if (!Array.isArray(page.rules) || page.revision !== first.revision || page.actor_uid !== first.actor_uid || rows.length+page.rules.length > 1024 || page.rules.some(r=>r.provider !== provider)) throw new Error(c("previewError"));
         rows.push(...page.rules);
         if (page.next_offset != null && (!Number.isInteger(page.next_offset) || page.next_offset <= offset || page.next_offset > 1024)) throw new Error(c("previewError"));
         offset = page.next_offset;
       } while (offset != null);
       return {...first,rules:rows,next_offset:null,total:rows.length};
+    }
+    function invalidateReview() {
+      previewSequence++;
+      state.selected.clear();
+      state.exportText = "";
+      if (state.preview) {
+        const {transaction} = state.preview;
+        state.preview = null;
+        void call("cancel", {transaction}).catch(() => {});
+        state.feedback = c("previewError");
+      }
+    }
+    function failedRead(message) {
+      invalidateReview();
+      state.data = null;
+      state.draft = null;
+      state.undo = null;
+      state.error = message;
+      return null;
     }
     async function load() {
       const sequence = ++loadSequence;
@@ -122,9 +141,18 @@
         if (sequence !== loadSequence) return state.data;
         const providers = Object.fromEntries(values.map((v,i)=>[["application","incoming"][i],v.status === "fulfilled" ? v.value : {rules:[],capabilities:{edit:false},detail:v.reason?.message || c("unavailable")} ]));
         const available = Object.values(providers).filter(p=>Number.isInteger(p.revision));
-        if (new Set(available.map(p=>p.revision)).size > 1) { if (!attempt) continue; state.error=c("previewError");state.data=null;return null; }
+        if (new Set(available.map(p=>p.revision)).size > 1 || new Set(available.map(p=>p.actor_uid)).size > 1) { if (!attempt) continue; return failedRead(c("previewError")); }
         const rows = Object.values(providers).flatMap(p=>p.rules);
-        if (rows.length > 1024 || !available.length || new Set(rows.map(r=>r.id)).size !== rows.length) {state.error=c("unavailable");state.data=null;return null;}
+        if (rows.length > 1024 || !available.length || new Set(rows.map(r=>r.id)).size !== rows.length) {return failedRead(c("unavailable"));}
+        const actorChanged = state.data && state.data.actor_uid !== available[0].actor_uid;
+        if (state.data && (actorChanged || state.data.revision !== available[0].revision || available.length < 2 ||
+            (canEdit(state.provider) && !providers[state.provider]?.capabilities?.edit))) {
+          invalidateReview();
+          if (actorChanged || !providers[state.provider]?.capabilities?.edit) {
+            state.draft = null;
+            state.undo = null;
+          }
+        }
         state.data = {ok:true,revision:available[0].revision,actor_uid:available[0].actor_uid,rules:rows,total:rows.length,providers,
           catalog:providers.incoming.catalog || {},external:providers.incoming.external,
           applications:providers.application.applications || [],installedApplications:providers.application.installed_applications || {items:[],unavailable:true},capabilities:{edit:Object.values(providers).some(p=>p.capabilities?.edit)}};
@@ -216,11 +244,11 @@
       const data=state.data, filtered=filteredRules(), rows=filtered.slice(state.offset,state.offset+100);
       const unavailable=!data || (state.view==="applications" ? !Number.isInteger(data.providers.application.revision):state.filterProvider!=="all" ? !Number.isInteger(data.providers[state.filterProvider].revision):!viewRules().length && Object.values(data.providers).some(p=>!Number.isInteger(p.revision)));
       return `<section class="network-rules-product" data-network-rules><header class="network-rules-header"><div><div class="eyebrow">${esc(t("nav.network"))}</div><h1>${esc(c(state.view==="ip" ? "ipFiltering":"applicationRules"))}</h1><p>${esc(c(state.view==="ip" ? "ipIntro":"applicationIntro"))}</p></div><button class="primary" data-rule-new${!(state.view==="applications" ? canEdit("application"):state.filterProvider==="all" ? data?.capabilities?.edit:canEdit(state.filterProvider)) ? " disabled":""}>${icon("plus")} ${esc(c("new"))}</button></header>
-        <nav class="network-rule-views" aria-label="${esc(c("title"))}">${[["applications","applicationRules"],["ip","ipFiltering"]].map(([view,key])=>`<button data-rule-view="${view}" aria-pressed="${state.view===view}">${icon(view==="ip" ? "network":"applications")} ${esc(c(key))}<span>${data ? data.rules.filter(r=>view==="ip" ? isIP(r):!isIP(r)).length:"—"}</span></button>`).join("")}</nav><div class="network-rules-toolbar">${state.view==="ip" ? `<div class="network-rules-filters" role="group" aria-label="${esc(c("direction"))}">${[["all",c("allDirections")],["incoming",c("incomingDirection")],["application",c("outgoingDirection")]].map(([p,label])=>`<button data-rule-filter-provider="${p}" aria-pressed="${p===state.filterProvider}">${esc(label)}</button>`).join("")}</div>`:""}<input data-rule-search placeholder="${esc(c("searchAll"))}" aria-label="${esc(c("searchAll"))}" value="${esc(state.search)}"><select data-rule-filter aria-label="${esc(c("state"))}">${options([["",c("all")],["ACTIVE",c("active")],["DISABLED",c("disabledState")],["EXPIRED",c("expiredState")]],state.filter)}</select><button class="secondary" data-rule-refresh>${icon("refresh")}</button><label class="secondary network-import">${esc(c("import"))}<input type="file" accept="application/json,.json" data-rule-import hidden></label><details class="network-rule-menu"><summary class="secondary">${esc(c("export"))}</summary><div>${["application","incoming"].map(p=>`<button data-rule-export="${p}"${!Number.isInteger(data?.providers?.[p]?.revision) ? " disabled":""}>${esc(c(p==="application" ? "exportApplications":"exportIncoming"))}</button>`).join("")}</div></details></div>
+        <nav class="network-rule-views" aria-label="${esc(c("title"))}">${[["applications","applicationRules"],["ip","ipFiltering"]].map(([view,key])=>`<button data-rule-view="${view}" aria-pressed="${state.view===view}">${icon(view==="ip" ? "network":"applications")} ${esc(c(key))}<span>${(view==="ip" ? data && Object.values(data.providers).every(p=>Number.isInteger(p.revision)) : Number.isInteger(data?.providers?.application?.revision)) ? data.rules.filter(r=>view==="ip" ? isIP(r):!isIP(r)).length:"—"}</span></button>`).join("")}</nav><div class="network-rules-toolbar">${state.view==="ip" ? `<div class="network-rules-filters" role="group" aria-label="${esc(c("direction"))}">${[["all",c("allDirections")],["incoming",c("incomingDirection")],["application",c("outgoingDirection")]].map(([p,label])=>`<button data-rule-filter-provider="${p}" aria-pressed="${p===state.filterProvider}">${esc(label)}</button>`).join("")}</div>`:""}<input data-rule-search placeholder="${esc(c("searchAll"))}" aria-label="${esc(c("searchAll"))}" value="${esc(state.search)}"><select data-rule-filter aria-label="${esc(c("state"))}">${options([["",c("all")],["ACTIVE",c("active")],["DISABLED",c("disabledState")],["EXPIRED",c("expiredState")]],state.filter)}</select><button class="secondary" data-rule-refresh aria-label="${esc(t("ui.refresh"))}" title="${esc(t("ui.refresh"))}">${icon("refresh")}</button><label class="secondary network-import">${esc(c("import"))}<input type="file" accept="application/json,.json" data-rule-import aria-label="${esc(c("import"))}"${!data?.capabilities?.edit ? " disabled":""}></label><details class="network-rule-menu"><summary class="secondary">${esc(c("export"))}</summary><div>${["application","incoming"].map(p=>`<button data-rule-export="${p}"${!Number.isInteger(data?.providers?.[p]?.revision) ? " disabled":""}>${esc(c(p==="application" ? "exportApplications":"exportIncoming"))}</button>`).join("")}</div></details></div>
         <div class="network-rule-feedback" role="status">${esc(state.error || state.feedback || "")}</div>${state.undo ? `<button class="text-button" data-rule-undo>${esc(c("undo"))}</button>`:""}${state.preview ? review():editor()}
         ${["application","incoming"].map(p=>{const count=viewRules().filter(r=>r.provider===p && state.selected.has(r.id)).length;return count ? `<div class="network-rule-bulk"><strong>${esc(providerName(p))} · ${count} ${esc(c("selected"))}</strong>${["enable","disable","remove"].map(a=>`<button class="secondary" data-rule-bulk="${a}" data-provider="${p}">${esc(c(a))}</button>`).join("")}</div>`:"";}).join("")}
-        <div class="network-rule-table-wrap"><table class="network-rule-table"><thead><tr><th></th>${["order","configuration","decision","rule","from","to","services"].map(key=>`<th scope="col">${esc(c(key))}</th>`).join("")}<th></th></tr></thead><tbody>${rows.map(row).join("")}</tbody></table>${unavailable ? `<div class="empty-state"><h2>${esc(c("unavailable"))}</h2><p>${esc(c("unavailableCopy"))}</p></div>`:!rows.length ? `<div class="empty-state"><h2>${esc(c(viewRules().length ? "noResults":"empty"))}</h2><p>${esc(c(viewRules().length ? "noResultsCopy":"emptyCopy"))}</p></div>`:""}</div>
-        <footer class="network-rule-pagination"><span>${filtered.length} ${esc(c("total"))}</span><button class="text-button" data-rule-page="previous"${!state.offset ? " disabled":""}>${esc(c("previous"))}</button><button class="text-button" data-rule-page="next"${state.offset+100>=filtered.length ? " disabled":""}>${esc(c("next"))}</button></footer><p class="network-rule-note">${esc(c("outgoingOrder"))} ${esc(c("revokeNotice"))}</p>
+        <div class="network-rule-table-wrap"><table class="network-rule-table"${rows.length ? "" : " hidden"}><thead><tr><th></th>${["order","configuration","decision","rule","from","to","services"].map(key=>`<th scope="col">${esc(c(key))}</th>`).join("")}<th></th></tr></thead><tbody>${rows.map(row).join("")}</tbody></table>${unavailable ? `<div class="empty-state"><h2>${esc(c("unavailable"))}</h2><p>${esc(c("unavailableCopy"))}</p></div>`:!rows.length ? `<div class="empty-state"><h2>${esc(c(viewRules().length ? "noResults":"empty"))}</h2><p>${esc(c(viewRules().length ? "noResultsCopy":"emptyCopy"))}</p></div>`:""}</div>
+        <footer class="network-rule-pagination"><span>${unavailable ? "—" : filtered.length} ${esc(c("total"))}</span><button class="text-button" data-rule-page="previous"${!state.offset ? " disabled":""}>${esc(c("previous"))}</button><button class="text-button" data-rule-page="next"${state.offset+100>=filtered.length ? " disabled":""}>${esc(c("next"))}</button></footer><p class="network-rule-note">${esc(c("outgoingOrder"))} ${esc(c("revokeNotice"))}</p>
         ${state.view==="ip" && data?.external?.rules?.length ? `<details class="network-rule-external-disclosure"><summary>${esc(c("external"))} (${data.external.rules.length})</summary><p class="network-rule-note">${esc(c("readOnly"))}</p>${data.external.rules.map(r=>`<article class="network-rule-external"><strong>${esc(r.zone)} · ${esc(r.kind)}</strong><p>${esc(r.value)}</p><small>${esc([r.runtime ? c("runtime"):"",r.permanent ? c("permanentPlane"):""].filter(Boolean).join(" / "))}</small></article>`).join("")}${data.external.truncated ? `<p>${esc(c("limited"))}</p>`:""}</details>`:""}
         ${state.view==="ip" ? `<p class="network-rule-note">${esc(c("noForwarding"))}</p>`:""}${state.exportText ? `<section class="network-rule-export"><h2>${esc(c("exportTitle"))}</h2><p>${esc(c("exportCopy"))}</p><textarea readonly aria-label="${esc(c("exportTitle"))}">${esc(state.exportText)}</textarea><a class="secondary" data-rule-download download="greyward-network-rules.json">${esc(c("exportAll"))}</a><button class="text-button" data-rule-export-close>${esc(c("close"))}</button></section>`:""}</section>`;
     }
@@ -235,7 +263,7 @@
     async function exportDocument(provider=state.provider) {
       if(!["application","incoming"].includes(provider))throw new Error(c("previewError"));
       const page=await readProvider(provider);
-      if(page.revision!==state.data.revision)throw new Error(c("previewError"));
+      if(!state.data || page.revision!==state.data.revision || page.actor_uid!==state.data.actor_uid)throw new Error(c("previewError"));
       return {schema:"greyward.network.rules-export/v1",provider,rules:page.rules.filter(r=>provider!=="application" || (state.view==="ip" ? r.path==="*":r.path!=="*")).map(({state,owner,position,observed,...rule})=>rule)};
     }
     function readForm() {
@@ -270,12 +298,19 @@
       draw();
     }
     async function apply() {
-      if(!state.preview || state.busy)return;
+      if(!state.preview || state.busy || !canEdit(state.provider))return;
       state.busy=true;draw();
       try {
         const provider=state.provider, saved=await call("apply",{transaction:state.preview.transaction},125000);
         state.undo=saved.undo ? {token:saved.undo,provider}:null;state.preview=null;state.draft=null;state.feedback=c("saved");await load();state.selected.clear();
-      }catch(error){state.error=error.message || c("applyError");state.preview=null;}
+      } catch (error) {
+        // Read back the revision even if the recovery write failed after commit.
+        state.preview = null;
+        state.selected.clear();
+        state.undo = null;
+        await load();
+        state.error = [error.message || c("applyError"), state.error].filter(Boolean).join(" · ");
+      }
       finally{state.busy=false;draw();}
     }
     async function cancel() {
@@ -361,7 +396,7 @@
       root.querySelector("[data-rule-export-close]")?.addEventListener("click",()=>{state.exportText="";draw();});
       root.querySelector("[data-rule-download]")?.addEventListener("click",e=>{const url=URL.createObjectURL(new Blob([state.exportText],{type:"application/json"}));e.currentTarget.href=url;setTimeout(()=>URL.revokeObjectURL(url),1000);});
     }
-    return {load,markup,bind,exportDocument,reviewCommands:async commands=>{state.provider="application";await load();await preview(commands);},begin:values=>{state.provider=values?.provider || "application";state.view=values && isIP({...values,provider:state.provider}) ? "ip":"applications";fresh(values);},state};
+    return {load,markup,bind,exportDocument,reviewCommands:async commands=>{state.provider="application";if (!state.data && !await load()) {draw();return;}await preview(commands);},begin:values=>{state.provider=values?.provider || "application";state.view=values && isIP({...values,provider:state.provider}) ? "ip":"applications";fresh(values);},state};
   }
   globalThis.GREYWARD_NETWORK_RULES = Object.freeze({create,copy:catalogs,destinations,portsText,serviceScope});
 })();

@@ -285,7 +285,7 @@ class UpdateCenterBusTests(unittest.TestCase):
 
         self.assertEqual(value["phase"], "READY_TO_RESTART")
         privileged.assert_called_once_with(
-            "dnf5-test", system=True, system_flatpak=True, firmware=True,
+            "dnf5-test", system=True, system_flatpak=True,
             driver_packages=["kernel-modules-extra"],
         )
         optional.assert_called_once()
@@ -519,7 +519,7 @@ class UpdateCenterBusTests(unittest.TestCase):
         with patch.object(update_center_bus, "snapshot", return_value=data), patch.object(update_center_bus, "cache_snapshot"), patch.object(update_center_bus, "selected_system_provider", return_value=("DNF5", None)), patch.object(update_center_bus, "run_optional_provider_updates", return_value=provider_result) as run_optional, patch.object(update_center_bus, "run_privileged_update") as privileged:
             value = update_center_bus.apply_all_worker()
 
-        run_optional.assert_called_once_with(data, initial_results=[], privileged_plan={"system": False, "system_flatpak": False, "firmware": False})
+        run_optional.assert_called_once_with(data, initial_results=[], privileged_plan={"system": False, "system_flatpak": False})
         privileged.assert_not_called()
         self.assertEqual(value, provider_result)
 
@@ -638,6 +638,20 @@ class UpdateCenterBusTests(unittest.TestCase):
                 else:
                     self.assertEqual(result["error"], service.RESTART_NOT_READY)
                     worker.assert_not_called()
+
+    def test_unavailable_optional_snapshot_does_not_hide_verified_dnf_restart(self):
+        service = update_center_bus
+        current = {**service.default_transaction(), "phase": "PREPARING_RESTART", "id": "dnf5-1",
+                   "operation": "apply_all", "boot_id": "boot-a", "restart_required": "REQUIRED",
+                   "restart_marker": [1, 2, 3]}
+        with patch.object(service, "transaction_copy", return_value=current), \
+             patch.object(service, "current_boot_id", return_value="boot-a"), \
+             patch.object(service, "offline_marker_identity", return_value=[1, 2, 3]), \
+             patch.object(service, "snapshot", side_effect=RuntimeError("optional readback failed")), \
+             patch.object(service, "request_snapshot_refresh"), \
+             patch.object(service, "set_transaction", side_effect=lambda **kw: {**current, **kw}):
+            result = service.run_optional_provider_updates({}, [{"provider": "DNF5", "state": "SUCCESS"}])
+        self.assertEqual(result["phase"], "READY_TO_RESTART")
 
     def test_restart_worker_rechecks_marker_after_request(self):
         service = update_center_bus

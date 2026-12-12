@@ -1,20 +1,30 @@
-diff --git a/src/sandbox/browser.rs b/src/sandbox/browser.rs
---- a/src/sandbox/browser.rs
-+++ b/src/sandbox/browser.rs
-@@ -422,9 +422,16 @@ fn workers_supported() -> bool {
-     static SUPPORTED: OnceLock<bool> = OnceLock::new();
-     *SUPPORTED.get_or_init(|| {
-+        // Reuse the existing one-shot bubblewrap boundary when nested worker
-+        // namespaces are incompatible with a mandatory host policy. This never
-+        // enables an unsandboxed decoder or changes SELinux enforcement.
-+        if std::env::var("STRATA_PREVIEW_SANDBOX").as_deref() == Ok("oneshot") {
-+            tracing::info!("using one-shot bubblewrap preview sandboxes");
-+            return false;
-+        }
-         let supported = worker::supported();
-         if !supported {
-             tracing::warn!("Landlock ABI 3 unavailable; retaining one-shot sandboxes");
-         }
-         supported
-     })
+--- a/crates/strata-preview/src/sandbox/browser.rs
++++ b/crates/strata-preview/src/sandbox/browser.rs
+@@ -673,11 +673,16 @@
+ pub enum WorkerSupport {
+     Available,
+     LandlockUnavailable,
++    /// The distribution selected the isolated one-shot renderer.
++    OneShotConfigured,
+     /// Discovered when a supervisor starts; it holds for the rest of the process.
+     NamespacesRestricted,
  }
+ 
+ pub fn worker_support() -> WorkerSupport {
++    if std::env::var("STRATA_PREVIEW_SANDBOX").as_deref() == Ok("oneshot") {
++        return WorkerSupport::OneShotConfigured;
++    }
+     static LANDLOCK_SUPPORTED: OnceLock<bool> = OnceLock::new();
+     let landlock = *LANDLOCK_SUPPORTED.get_or_init(|| {
+         let supported = worker::supported();
+--- a/crates/strata-app/src/settings_dialog/diagnostics/checks.rs
++++ b/crates/strata-app/src/settings_dialog/diagnostics/checks.rs
+@@ -399,7 +399,7 @@
+ 
+ fn one_shot_reason(support: WorkerSupport) -> Option<Finding> {
+     match support {
+-        WorkerSupport::Available => None,
++        WorkerSupport::Available | WorkerSupport::OneShotConfigured => None,
+         WorkerSupport::LandlockUnavailable => Some(Finding::LandlockUnavailable),
+         WorkerSupport::NamespacesRestricted => Some(Finding::NamespacesRestricted),
+     }

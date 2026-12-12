@@ -1,5 +1,11 @@
 # Application Security experimental package
 
+Production protects the workflows broker independently from its seat readback.
+The broker asks PID 1 to run the fixed verifier with a read-only system view,
+a private network namespace, and bounded time and capabilities. The verifier
+returns an exit status for a fresh verified, locked, or unlocked seat. The
+Administration request requires an explicitly verified unlocked seat.
+
 Status: real normal-session DEVELOPMENT implementation, not release acceptance. Canonical
 [current implementation and receipts](../../../docs/security-center/APPLICATION_SECURITY_PLAN.md);
 [production enrollment design](../../../docs/security-center/APPLICATION_SECURITY_ENROLLMENT.md)

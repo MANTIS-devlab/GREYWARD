@@ -1,4 +1,4 @@
-"""Tests for the explicit .150 installed-RPM import path used by test ISOs."""
+"""Tests for the explicit the reference host installed-RPM import path used by test ISOs."""
 import hashlib
 import importlib.util
 from pathlib import Path
@@ -28,7 +28,7 @@ class InstalledRpmImportTests(unittest.TestCase):
             selected = []
             lines = [
                 "schema=greyward.security-center-installed-import/v1",
-                "origin=bare-metal-.150",
+                "origin=bare-metal-reference",
                 "source_validation=not-performed",
                 "captured_at=2026-10-19",
             ]
@@ -74,7 +74,7 @@ class InstalledRpmImportTests(unittest.TestCase):
             selected = []
             lines = [
                 "schema=greyward.security-center-installed-import/v1",
-                "origin=bare-metal-.150",
+                "origin=bare-metal-reference",
                 "source_validation=not-performed",
                 "captured_at=2026-10-19",
             ]
@@ -113,7 +113,7 @@ class InstalledRpmImportTests(unittest.TestCase):
             manifest = Path(temporary) / "capture.tsv"
             manifest.write_text(
                 "schema=greyward.security-center-installed-import/v1\n"
-                "origin=bare-metal-.150\nsource_validation=passed\n"
+                "origin=bare-metal-reference\nsource_validation=passed\n"
                 "captured_at=2026-10-19\n",
                 encoding="utf-8",
             )

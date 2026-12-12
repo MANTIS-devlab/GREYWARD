@@ -1,0 +1,183 @@
+--- a/crates/strata-components/src/header/bar.rs
++++ b/crates/strata-components/src/header/bar.rs
+@@ -4,7 +4,7 @@
+ 
+ use std::rc::Rc;
+ 
+-use rune::{El, Tx, el, icon, row};
++use rune::{Color, El, Icon, Tx, color::hex, el, icon, row};
+ use rune_kit::{ControlSize, IconButton, IconButtonMetrics, IconButtonVariant};
+ use strata_kit::icons::IconName;
+ use strata_kit::look::Look;
+@@ -13,6 +13,9 @@
+ 
+ /// GTK's `.sidebar-toggle` left margin.
+ const LEAD: f32 = 5.0;
++
++// Match window.button.spacing in GREYWARD's Labwc theme.
++const WINDOW_BUTTON_GAP: f32 = 3.0;
+ 
+ pub struct Header<'a> {
+     key: String,
+@@ -62,16 +65,15 @@
+         let on_action = Rc::new(on_action);
+         self.window.clear();
+         let look = self.look;
+-        let accent_kit = look.accent_icon_kit();
+         let mut button = |shown: bool, suffix: &str, icon: IconName, label: &str, act| {
+             if !shown {
+                 return;
+             }
+             let on_action = on_action.clone();
+             self.window.push(
+-                action(look, icon, label)
+-                    .on_press_tx(move |s: &mut S, tx: &mut Tx| on_action(s, act, tx))
+-                    .build(&accent_kit)
++                window_button(look, icon, label, act, chrome.active, move |s: &mut S, tx: &mut Tx| {
++                    on_action(s, act, tx);
++                })
+                     .key(format!("{}-{suffix}", self.key))
+                     .press_on_return(),
+             );
+@@ -108,6 +110,20 @@
+             Some(center) => row().grow(1.0).min_w(0.0).items_center().child(center),
+             None => row().grow(1.0).min_w(0.0),
+         };
++        let trailing = row()
++            .gap(look.frame.inset)
++            .items_center()
++            .children(self.actions);
++        let trailing = if self.window.is_empty() {
++            trailing
++        } else {
++            trailing.child(
++                row()
++                    .gap(WINDOW_BUTTON_GAP)
++                    .items_center()
++                    .children(self.window),
++            )
++        };
+         row()
+             .key(self.key)
+             .w_full()
+@@ -131,21 +147,80 @@
+                     .children(self.leading)
+                     .child(middle),
+             )
+-            .child(
+-                row()
+-                    .gap(look.frame.inset)
+-                    .items_center()
+-                    .children(self.actions)
+-                    .children(self.window),
+-            )
++            .child(trailing)
+     }
+ }
+ 
+ pub fn action(look: &Look, icon: IconName, label: &str) -> IconButton {
+-    IconButton::new(look.icon(icon))
++    icon_action(look, look.icon(icon), label)
++}
++
++fn icon_action(look: &Look, icon: &'static Icon, label: &str) -> IconButton {
++    IconButton::new(icon)
+         .variant(IconButtonVariant::Ghost)
+         .control_size(control_size(look))
+         .help(label.to_owned())
++}
++
++/// GREYWARD window controls use the active and inactive Labwc theme colours.
++pub fn window_button<S: 'static>(
++    look: &Look,
++    icon: IconName,
++    label: &str,
++    action_kind: WindowAction,
++    active: bool,
++    on_press: impl Fn(&mut S, &mut Tx) + 'static,
++) -> El {
++    let (fill, ink) = match (action_kind, active) {
++        (WindowAction::Minimize, true) => ("#4784b8e6", "#f4fbff"),
++        (WindowAction::Minimize, false) => ("#386a93cc", "#dceefa"),
++        (WindowAction::ToggleMaximize, true) => ("#3e9b84e6", "#f2fffb"),
++        (WindowAction::ToggleMaximize, false) => ("#327b6acc", "#d7f3eb"),
++        (WindowAction::Close, true) => ("#b85d68e6", "#fff5f6"),
++        (WindowAction::Close, false) => ("#914a56cc", "#f4dfe2"),
++    };
++    let fill = hex(fill).expect("valid GREYWARD window button fill");
++    let mut kit = look.accent_icon_kit();
++    kit.c.text_base = hex(ink).expect("valid GREYWARD window button ink");
++    icon_action(look, window_glyph(action_kind, icon), label)
++        .on_press_tx(on_press)
++        .build(&kit)
++        .radius(control_spec(look).1 / 2.0)
++        .fill(fill)
++        .hover_fill(fill.mix(Color::WHITE, 0.08))
++        .press_fill(fill.mix(Color::BLACK, 0.15))
++}
++
++// The GREYWARD Labwc shapes stay readable at window-control size and are
++// independent of Strata's catalog for file and toolbar icons.
++static WINDOW_MINIMIZE: Icon = Icon {
++    name: "greyward-window-minimize",
++    view: 16.0,
++    body: r#"<path d="M4 8h8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>"#,
++};
++static WINDOW_MAXIMIZE: Icon = Icon {
++    name: "greyward-window-maximize",
++    view: 16.0,
++    body: r#"<rect x="4" y="4" width="8" height="8" rx="1" fill="none" stroke="currentColor" stroke-width="1.5"/>"#,
++};
++static WINDOW_RESTORE: Icon = Icon {
++    name: "greyward-window-restore",
++    view: 16.0,
++    body: r#"<rect x="3" y="6" width="7" height="7" rx="1" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M6 4V3h7v7h-1" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>"#,
++};
++static WINDOW_CLOSE: Icon = Icon {
++    name: "greyward-window-close",
++    view: 16.0,
++    body: r#"<path d="m4.5 4.5 7 7m0-7-7 7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>"#,
++};
++
++fn window_glyph(action: WindowAction, face: IconName) -> &'static Icon {
++    match (action, face) {
++        (WindowAction::Minimize, _) => &WINDOW_MINIMIZE,
++        (WindowAction::ToggleMaximize, IconName::Restore) => &WINDOW_RESTORE,
++        (WindowAction::ToggleMaximize, _) => &WINDOW_MAXIMIZE,
++        (WindowAction::Close, _) => &WINDOW_CLOSE,
++    }
+ }
+ 
+ /// Non-interactive warning icon for a pane or column header (e.g. partial listing).
+--- a/crates/strata-components/src/header/mod.rs
++++ b/crates/strata-components/src/header/mod.rs
+@@ -7,6 +7,6 @@
+ #[cfg(test)]
+ mod tests;
+ 
+-pub use bar::{Header, action, trailing_inset, warning_icon};
++pub use bar::{Header, action, trailing_inset, warning_icon, window_button};
+ pub use chrome::{HeaderLabels, Shown, WindowAction, WindowButtons, WindowChrome};
+ pub use frame::{frame, resize_bands};
+--- a/crates/strata-app/src/shell/chrome.rs
++++ b/crates/strata-app/src/shell/chrome.rs
+@@ -299,11 +299,14 @@
+         return None;
+     }
+     let look = &app.look;
+-    let close = header::action(look, IconName::Close, &app.window.labels.window.close)
+-        .on_press_tx(|app: &mut App, tx: &mut Tx| {
+-            on_window_action(app, WindowAction::Close, tx);
+-        })
+-        .build(&look.accent_icon_kit());
++    let close = header::window_button(
++        look,
++        IconName::Close,
++        &app.window.labels.window.close,
++        WindowAction::Close,
++        chrome.active,
++        |app: &mut App, tx: &mut Tx| on_window_action(app, WindowAction::Close, tx),
++    );
+     Some(buttons::on_return("window-close".to_owned(), close))
+ }
+ 

@@ -2,8 +2,8 @@
 :root { --index-width: 244px; --content-gutter: clamp(24px, 3vw, 48px); --shell-nav-gap: 0px; }
 .app-shell { display: flex; min-height: 100vh; position: relative; isolation: isolate; background: #0b1014; }
 .security-index { position: fixed; inset: 0 auto 0 0; z-index: 3; display: flex; flex-direction: column; width: var(--index-width); padding: 20px 14px 16px; border-right: 1px solid var(--line); background: #11171c; }
-.index-brand { display: flex; flex-direction: column; align-items: center; gap: 10px; flex: 0 0 auto; padding: 0 8px 20px; text-align: center; }
-.index-brand img { width: 72px; height: 72px; object-fit: contain; }
+.index-brand { display: flex; align-items: center; flex: 0 0 auto; }
+.index-brand img { object-fit: contain; }
 .index-brand strong, .index-brand span { display: block; }
 .index-brand strong { color: var(--pearl); font-size: 15px; letter-spacing: .16em; font-weight: 720; }
 .index-brand span { margin-top: 4px; color: var(--subtle); font-size: 14px; }

@@ -1,0 +1,5 @@
+[D-BUS Service]
+Name=systems.mantis.greyward.HistoryEvidence1
+Exec=/usr/libexec/greyward-history-evidence
+User=root
+SystemdService=greyward-history-evidence.service

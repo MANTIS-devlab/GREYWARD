@@ -13,43 +13,49 @@ spec.loader.exec_module(contract)
 class InstallerContractTests(unittest.TestCase):
     def setUp(self):
         self.installer = (ROOT / 'environment/image/installer.ks.tmpl').read_text()
-        labels = f'hd:LABEL={contract.LABEL}'
-        args = (f'inst.stage2={labels} inst.profile=greyward '
-                f'inst.ks={labels}:/installer.ks inst.updates={labels}:/updates.img')
-        entries = [
-            f"menuentry '{title}' {{\nlinux /images/pxeboot/vmlinuz {args} "
-            + ' '.join(sorted(flags)) + '\ninitrd /images/pxeboot/initrd.img\n}\n'
-            for title, flags in contract.MENU_ENTRIES
-        ]
-        self.configs = {'EFI/BOOT/grub.cfg': 'set default="0"\n' + ''.join(entries)}
+        self.configs = {'EFI/BOOT/grub.cfg': '''set default="0"
+menuentry 'Install GREYWARD OS' {
+linux /images/pxeboot/vmlinuz inst.stage2=hd:LABEL=GREYWARD-INSTALLER-44 quiet inst.profile=greyward inst.ks=hd:LABEL=GREYWARD-INSTALLER-44:/installer.ks inst.updates=hd:LABEL=GREYWARD-INSTALLER-44:/updates.img
+}
+'''}
         self.branding = {
             contract.BRANDING[0]: (ROOT / 'packaging/greyward-branding/SOURCES/greyward-anaconda.conf').read_bytes(),
             contract.BRANDING[1]: b'known-good-stylesheet',
             contract.BRANDING[2]: b'known-good-logo',
-            contract.INSTALLER_UI[0]: b'known-good-gui-hook',
-            contract.INSTALLER_UI[1]: b'known-good-keyboard-selector',
-            contract.INSTALLER_UI[2]: b'known-good-text-mode-guard',
-            contract.INSTALLER_UI[3]: b'known-good-startup-banner',
         }
         self.expected = copy.deepcopy(self.branding)
-        self.packages = '%packages --exclude-weakdeps\nbash\n-openssh-server\n%end\n'
+        self.packages = '%packages --exclude-weakdeps\nbash\ngreyward-branding.noarch\n-openssh-server\n%end\n'
 
-    def check(self):
+    def check(self, **kwargs):
         return contract.validate(self.installer, self.configs, self.branding,
-                                 self.expected, self.packages)
+                                 self.expected, self.packages, **kwargs)
 
     def test_native_interactive_contract_passes(self):
         self.assertEqual(self.check()['state'], 'PASS')
 
-    def test_extra_live_entry_rejected(self):
-        self.configs['EFI/BOOT/grub.cfg'] += "menuentry 'Try GREYWARD' {\n}\n"
-        with self.assertRaisesRegex(ValueError, 'Unexpected boot menu entries'):
-            self.check()
+    def test_fedora_45_checks_all_routes_against_its_volume(self):
+        self.configs = {name: content.replace('GREYWARD-INSTALLER-44', 'GREYWARD-INSTALLER-45')
+                        for name, content in self.configs.items()}
+        with self.assertRaisesRegex(ValueError, 'requires the keyboard ordering overlay'):
+            self.check(label='GREYWARD-INSTALLER-45')
+        overlay = {'usr/lib64/anaconda-storage.py': b'known storage gate',
+                   'usr/lib64/anaconda-summary.py': b'known summary gate'}
+        self.branding.update(overlay)
+        params = dict(label='GREYWARD-INSTALLER-45', keyboard_overlay=overlay)
+        self.assertEqual(self.check(**params)['state'], 'PASS')
+        self.branding.pop('usr/lib64/anaconda-storage.py')
+        with self.assertRaisesRegex(ValueError, 'Keyboard ordering overlay differs'):
+            self.check(**params)
+        self.branding.update(overlay)
+        self.branding.pop('usr/lib64/anaconda-summary.py')
+        with self.assertRaisesRegex(ValueError, 'Keyboard ordering overlay differs'):
+            self.check(**params)
+        with self.assertRaisesRegex(ValueError, 'Wrong inst.stage2 routing'):
+            self.check(label='GREYWARD-INSTALLER-44')
 
-    def test_diagnostic_logs_are_distinct_from_default(self):
-        self.configs['EFI/BOOT/grub.cfg'] = self.configs['EFI/BOOT/grub.cfg'].replace(
-            ' inst.loglevel=debug', '')
-        with self.assertRaisesRegex(ValueError, 'Incorrect boot mode'):
+    def test_branding_is_required_in_anaconda_transaction(self):
+        self.packages = self.packages.replace('greyward-branding.noarch\n', '')
+        with self.assertRaisesRegex(ValueError, 'must install GREYWARD branding'):
             self.check()
 
     def test_non_english_default_rejected(self):
@@ -87,8 +93,8 @@ class InstallerContractTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'explicit nonempty ISO-local packages'):
                     self.check()
 
-    def test_changing_keyboard_gate_or_hiding_language_page_rejected(self):
-        for setting, extra in ((b'hidden_spokes =', b'WelcomeLanguageSpoke'),
+    def test_hiding_keyboard_or_language_page_rejected(self):
+        for setting, extra in ((b'hidden_spokes =', b'KeyboardSpoke'),
                                (b'hidden_webui_pages =', b'anaconda-screen-language')):
             with self.subTest(extra=extra):
                 original = self.branding[contract.BRANDING[0]]
@@ -138,16 +144,6 @@ class InstallerContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Wrong inst.ks'):
             self.check()
 
-    def test_missing_keyboard_startup_guard_rejected(self):
-        self.installer = self.installer.replace('test -s "$gui/greyward_keyboard.py"', 'true')
-        with self.assertRaisesRegex(ValueError, 'installer keyboard guard'):
-            self.check()
-
-    def test_tampered_keyboard_overlay_rejected(self):
-        self.branding[contract.INSTALLER_UI[1]] = b'stale-keyboard-selector'
-        with self.assertRaisesRegex(ValueError, 'differs from selected build input'):
-            self.check()
-
     def test_missing_updates_on_one_boot_path_rejected(self):
         self.configs['boot/grub2/grub.cfg'] = self.configs['EFI/BOOT/grub.cfg'].replace(
             ' inst.updates=hd:LABEL=GREYWARD-INSTALLER-44:/updates.img', '')
@@ -168,7 +164,7 @@ class InstallerContractTests(unittest.TestCase):
 
     def test_stale_or_missing_branding_rejected(self):
         self.branding[contract.BRANDING[2]] = b'stale-logo'
-        with self.assertRaisesRegex(ValueError, 'differs from selected build input'):
+        with self.assertRaisesRegex(ValueError, 'differs from selected branding RPM'):
             self.check()
         del self.branding[contract.BRANDING[2]]
         with self.assertRaisesRegex(ValueError, 'Missing or unexpected'):

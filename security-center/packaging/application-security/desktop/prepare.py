@@ -17,7 +17,9 @@ import re
 BASE = Path('/usr/lib/greyward/application-security/desktop')
 ACTIVE_BASE = Path('/usr/lib/greyward/application-security/desktop')
 STATE = Path('/run/greyward-application-security')
-LABWC = 'bd5f5ddec12c066e0893a0a4874cbc5d55e157d5b93d3ebe6cd2bdc7b863ba64'
+LEGACY_LABWC_COMMIT = '12987307a5de32db5acbb3f59d41277373ab969e'
+LABWC_COMMITS = (LEGACY_LABWC_COMMIT, '812de72967c11f7cded9644e43f3ef96d7dea4e1')
+LEGACY_LABWC_DIGEST = 'bd5f5ddec12c066e0893a0a4874cbc5d55e157d5b93d3ebe6cd2bdc7b863ba64'
 THEME = Path('/usr/share/greyward/defaults/labwc/Greyward')
 PROTECTED_LABWC_AUTOSTART = """#!/bin/sh
 # The protected compositor ignores the account's writable Labwc autostart.
@@ -49,16 +51,25 @@ def trusted_root_file(path):
             raise RuntimeError('Untrusted compositor receipt')
 
 
-def compositor_digest(enrollment_path=None, active_base=None):
+def parse_compositor_receipt(data):
+    """Return the reviewed source commit and binary digest in a package receipt."""
+    commit = data.get('labwcCommit')
+    digest = data.get('labwcSha256')
+    if (data.get('schema') != 'greyward.enrollment-inputs/v1'
+            or commit not in LABWC_COMMITS
+            or not isinstance(digest, str)
+            or not re.fullmatch(r'[0-9a-f]{64}', digest)):
+        raise RuntimeError('Invalid compositor build receipt')
+    return commit, digest
+
+
+def compositor_receipt(enrollment_path=None, active_base=None):
     """Read a packaged receipt or migrate the compositor from a verified install."""
     enrollment_path = enrollment_path or Path('/usr/share/greyward-application-security/enrollment/inputs.json')
     active_base = active_base or ACTIVE_BASE
     if enrollment_path.exists() or enrollment_path.is_symlink():
         trusted_root_file(enrollment_path)
-        data = json.loads(enrollment_path.read_text())
-        if data.get('schema') != 'greyward.enrollment-inputs/v1' or data.get('labwcCommit') != '12987307a5de32db5acbb3f59d41277373ab969e' or not re.fullmatch(r'[0-9a-f]{64}', data.get('labwcSha256', '')):
-            raise RuntimeError('Invalid compositor build receipt')
-        return data['labwcSha256']
+        return parse_compositor_receipt(json.loads(enrollment_path.read_text()))
 
     # Older enrolled systems predate the package receipt. Reuse the compositor
     # only when the current protected desktop's root-owned manifest records its
@@ -69,17 +80,17 @@ def compositor_digest(enrollment_path=None, active_base=None):
     if not manifest_path.exists():
         if active_base.exists():
             raise RuntimeError('Existing protected compositor receipt missing')
-        return LABWC
+        return LEGACY_LABWC_COMMIT, LEGACY_LABWC_DIGEST
     trusted_root_file(manifest_path)
     trusted_root_file(labwc_path)
     data = json.loads(manifest_path.read_text())
-    digest = data.get('files', {}).get('bin/labwc', '')
+    commit = data.get('source', {}).get('labwc')
+    digest = data.get('files', {}).get('bin/labwc')
     if (data.get('schema') != 'greyward.protected-desktop/v1'
-            or data.get('source', {}).get('labwc') != '12987307a5de32db5acbb3f59d41277373ab969e'
-            or not re.fullmatch(r'[0-9a-f]{64}', digest)
+            or commit not in LABWC_COMMITS
             or hashlib.sha256(labwc_path.read_bytes()).hexdigest() != digest):
         raise RuntimeError('Existing protected compositor receipt mismatch')
-    return digest
+    return commit, digest
 
 
 def run(*command):
@@ -121,7 +132,7 @@ def prepare(source, labwc, account_name, materialize_runtime=True):
     uid, gid = int(uid), int(gid)
     if not 1000 <= uid < 60000 or home != '/home/' + name or shell not in ['/usr/bin/zsh', '/bin/bash', '/usr/bin/bash']:
         raise RuntimeError('Unsupported local account')
-    expected_labwc = compositor_digest()
+    labwc_commit, expected_labwc = compositor_receipt()
     if hashlib.sha256(labwc.read_bytes()).hexdigest() != expected_labwc:
         raise RuntimeError('Matched compositor required')
     dms = selected_dms()
@@ -147,9 +158,11 @@ def prepare(source, labwc, account_name, materialize_runtime=True):
     (BASE / 'keyboard_config.py').chmod(0o444)
     (BASE / 'keyboard.json').write_bytes(keyboard_config.canonical_json(keyboard_settings))
     (BASE / 'keyboard.json').chmod(0o444)
+    auth_python = Path('/usr/bin/python3').resolve(strict=True)
+    trusted_root_file(auth_python)
     for original, target, label in [
         (labwc, 'labwc', 'greyward_as_display_exec_t'),
-        (Path('/usr/bin/python3.14'), 'auth-python', 'greyward_as_auth_exec_t'),
+        (auth_python, 'auth-python', 'greyward_as_auth_exec_t'),
         (Path('/usr/bin/dbus-daemon'), 'auth-dbus', 'greyward_as_auth_exec_t'),
         (Path('/usr/bin/qs'), 'qs', 'greyward_as_auth_exec_t'),
         (dms / 'bin/dms', 'dms', 'greyward_as_auth_exec_t'),
@@ -199,7 +212,7 @@ def prepare(source, labwc, account_name, materialize_runtime=True):
     previous = {'seuser': seuser.value.decode(), 'range': serange.value.decode()}
     CDLL(None).free(seuser); CDLL(None).free(serange)
     manifest = {'schema': 'greyward.protected-desktop/v1',
-                'source': {'labwc': '12987307a5de32db5acbb3f59d41277373ab969e', 'dms': dms.name},
+                'source': {'labwc': labwc_commit, 'dms': dms.name},
                 'accounts': {str(uid): {'name': name, 'gid': gid, 'home': home, 'previousMapping': previous}},
                 'files': {}}
     for path in sorted(BASE.rglob('*')):

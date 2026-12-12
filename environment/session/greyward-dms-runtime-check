@@ -66,9 +66,12 @@ def check(desktop_only=False, expected_api=None):
     path, data = selected[0]
     if data.get('apiVersion') != expected_api or 'dgop' not in data.get('capabilities', []):
         raise ValueError('Incompatible DMS API/capabilities')
-    snapshot = request(path, 'dgop.meta', {'modules': ['network']})
-    if not isinstance(snapshot, dict) or 'network' not in snapshot:
-        raise ValueError('Missing internal network sampler data')
+    # The desktop must start on a machine without network adapters. The
+    # full health check still validates the network sampler separately.
+    sampler = 'memory' if desktop_only else 'network'
+    snapshot = request(path, 'dgop.meta', {'modules': [sampler]})
+    if not isinstance(snapshot, dict) or sampler not in snapshot:
+        raise ValueError(f'Missing internal {sampler} sampler data')
     pong = request(path, 'ping')
     if not isinstance(pong, dict) or pong.get('pong') is not True:
         raise ValueError('Backend ping failed')

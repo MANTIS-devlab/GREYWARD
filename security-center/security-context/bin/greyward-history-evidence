@@ -1,0 +1,8 @@
+#!/usr/bin/python3 -I
+from sys import path
+
+path.insert(0, "/usr/lib/greyward-security-context")
+
+from greyward_security_context.history_evidence import serve
+
+serve()

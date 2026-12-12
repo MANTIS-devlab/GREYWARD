@@ -361,7 +361,7 @@ test("uses a narrow delta API for live activity without a full-page poll rerende
   assert.match(source, /get_network_activity/);
   assert.match(source, /setInterval\(refreshNetworkActivity, 2000\)/);
   assert.match(source, /data-network-activity-list/);
-  assert.match(source, /const listMarkup = networkActivityRowsMarkup\(\)/);
+  assert.match(source, /const listMarkup = renderRows \? networkActivityRowsMarkup\(\)/);
   assert.match(source, /listMarkup !== networkActivityState\.renderedListMarkup/);
   assert.match(source, /const active = document\.activeElement/);
 });
@@ -425,10 +425,10 @@ test("uses only backend country metadata and never treats a domain suffix as loc
   assert.equal(context.countrySignal({host: "service.example.com"}).code, "");
   assert.match(context.countryFlag({host: "service.example.de", country_code: "DE"}), /data-country="DE"/);
   assert.match(context.countryFlag({host: "9.9.9.9", country_code: "CH"}), /data-country="CH"/);
-  assert.match(context.countryFlag({host: "9.9.9.9", country_code: "CH", country_confidence: "LOW", country_converged: false}), /Conflict: Switzerland/);
+  assert.match(context.countryFlag({host: "9.9.9.9", country_code: "CH", country_confidence: "LOW", country_converged: false}), /Conflict: (?:Switzerland|CH)/);
   const suffixHint = context.countryFlag({host: "updates.example.fr", country_code: "FR", country_source: "DOMAIN_SUFFIX", country_confidence: "VERY_LOW"});
   assert.match(suffixHint, /data-country="FR"/);
-  assert.match(suffixHint, /Domain hint: France/);
+  assert.match(suffixHint, /Domain hint: (?:France|FR)/);
   assert.doesNotMatch(suffixHint, /data-country-confidence/);
   assert.doesNotMatch(context.countryFlag({host: "9.9.9.9"}), /data-country="CH"/);
   assert.match(context.countryFlag({host: "192.168.1.8"}), /network-country-flag-unknown/);
@@ -510,8 +510,8 @@ test("Updates renders package and provider separators without mojibake", () => {
   const start = source.indexOf("function updatesMarkup(");
   const end = source.indexOf("function contextNavigation(", start);
   const context = {
-    UPDATE_PAGE_SIZE: 50, updateListState: {limit: 50}, updatePhase: "",
-    updatePresentation: data => ({available: data.items, driverIssues: [], state: "AVAILABLE", action: "apply"}),
+    UPDATE_PAGE_SIZE: 50, updateListState: {limit: 50}, updatePhase: "", reviewedFirmware: null,
+    updatePresentation: data => ({available: data.items, ordinaryCount: data.items.length, held: [], driverIssues: [], state: "AVAILABLE", action: "apply"}),
     copy: key => key, esc: value => String(value),
     status: () => "", actionButton: () => "", pageHeader: () => "", emptyState: () => "",
     technicalDisclosure: (_title, _count, markup) => markup, updateHistoryMarkup: () => "",
@@ -542,9 +542,9 @@ test("does not claim network protection when freshness, DNS, or firewall zone is
   assert.match(source, /healthFreshness = String\(opensnitch\.health\?\.freshness/);
   assert.match(source, /healthFreshness === "STALE"/);
   assert.match(source, /opensnitchDegraded = linkState === "DEGRADED"/);
-  assert.match(source, /COMPATIBILITYFALLBACK/);
+  assert.match(source, /!\["SECUREPROVIDER", "VPNOWNED"\]\.includes\(dnsState\)/);
   assert.match(source, /firewallZone = String\(firewalld\.zone/);
-  assert.match(source, /NO ZONE REPORTED/);
+  assert.match(source, /firewallState !== "AVAILABLE"[\s\S]*\.includes\(firewallZone\)/);
   assert.match(source, /network\.protection\.detail\.dnsDegraded/);
   assert.match(source, /network\.protection\.capability\.installed/);
   assert.match(source, /capabilities\?\.activity && linkState === "OPERATING"/);
@@ -621,19 +621,20 @@ test("matches the Tauri argument names for network rules and history", () => {
   assert.match(source, /operation: "delete", id: button\.dataset\.ruleId/);
 });
 
-test("refreshes GREYWARD-owned rules from the typed policy service", () => {
+test("refreshes firewall aggregates without retrieving other users’ rules", () => {
   const userBus = readFileSync(new URL("../../security-context/greyward_security_context/user_bus.py", import.meta.url), "utf8");
   const policy = readFileSync(new URL("../../security-context/greyward_security_context/network_policy_service.py", import.meta.url), "utf8");
-  assert.match(userBus, /call_blocking\([^\n]+"ListRules","",\(\),timeout=DBUS_CALL_TIMEOUT\)/);
-  assert.match(userBus, /def _merge_policy_rules\(value\):/);
-  assert.match(userBus, /return _normalize_network_capabilities\(_merge_policy_rules\(value\)\)[\s\S]*def network_activity/);
+  assert.match(userBus, /"GetPolicySummary", "", \(\), timeout=DBUS_CALL_TIMEOUT/);
+  assert.doesNotMatch(userBus, /"ListRules"/);
+  assert.match(userBus, /return _normalize_network_capabilities\(_with_policy_summary\(value\)\)/);
   assert.match(userBus, /def _network_policy_async\(self,member,payload,reply\)/);
   assert.match(userBus, /self\._network_policy_async\("SetRule",payload,reply\)/);
   assert.match(userBus, /if result\.get\("ok"\) is True: self\._invalidate_caches\(\)/);
   assert.match(policy, /self\.manager\.store\.read\(\)\['rules'\]/);
-  assert.match(policy, /def ListRules\(self\):/);
+  assert.match(policy, /def ListRules\(self, sender=None\):\s+try:\s+self.peer\(sender, admin=True\)/);
   const busPolicy = readFileSync(new URL("../../security-context/dbus/systems.mantis.greyward.OpenSnitchPolicy1.conf", import.meta.url), "utf8");
-  assert.match(busPolicy, /send_member="ListRules"/);
+  assert.match(busPolicy, /send_member="GetPolicySummary"/);
+  assert.doesNotMatch(busPolicy, /send_member="ListRules"/);
 });
 
 test("network investigation keeps the same time range when retrying another page", async () => {
@@ -762,9 +763,9 @@ test("bypasses presentation caches after mutable security actions", () => {
   assert.match(source, /await loadPage\("network", \{force: true\}\)/);
   assert.match(source, /await loadPage\("privacy", \{force: true\}\)/);
   assert.match(source, /await loadPage\("files", \{force: true\}\)/);
-  assert.match(source, /pageCache\.delete\("updates"\); await loadPage\("updates"\)/);
+  assert.match(source, /pageCache\.delete\("updates"\);\s+await loadPage\("updates", \{force:true\}\)/);
   assert.match(source, /pageCache\.delete\("devices"\)/);
-  assert.match(source, /getPageData\(page\)[\s\S]*`get_\$\{page\}`/);
+  assert.match(source, /getPageData\(page, force = false\)[\s\S]*`get_\$\{page\}`/);
   assert.doesNotMatch(source, /const APPLICATION_PERMISSION_CACHE/);
 });
 
@@ -784,12 +785,12 @@ test("reuses fresh page data for navigation while refreshes still query the curr
   assert.match(source, /const pageDataRequests = new Map\(\)/);
   assert.match(source, /const existing = pageDataRequests\.get\(key\)/);
   assert.match(source, /request\.finally\(\(\) =>/);
-  assert.match(source, /const initialCachedData = currentPage === "overview" && !applicationSecurity.live/);
+  assert.match(source, /const initialCachedData = PAGE_CACHE_REUSE_ROUTES\.has\(currentPage\)[\s\S]*assessmentCurrent\(currentPage, cachedData\)[\s\S]*applicationSecurity\.live/);
   assert.doesNotMatch(source, /relatedCachedData/);
   assert.match(source, /const canReuseCachedPage = !options\.focusTarget && options\.force !== true && PAGE_CACHE_REUSE_ROUTES\.has\(currentPage\)/);
   assert.match(source, /if \(canReuseCachedPage\) \{[\s\S]*?return;/);
   assert.match(source, /pageCache\.set\(currentPage, \{data, loadedAt: Date\.now\(\)\}\)/);
-  assert.match(source, /if \(canReuseCachedPage && preserveScroll\)/);
+  assert.match(source, /if \(canReuseCachedPage && preserveScroll && app\.querySelector/);
 });
 
 test("keeps update polling mounted and avoids full-shell reloads", () => {
@@ -814,7 +815,7 @@ test("keeps technical evidence and provider detail behind disclosure", () => {
 });
 
 test("counts only actionable evidence findings and treats unknown as attention", () => {
-  assert.match(source, /\["REVIEW NEEDED", "ACTION REQUIRED", "UNAVAILABLE", "UNKNOWN"\]/);
+  assert.match(source, /const findings = applicable\.filter[\s\S]*!\["SECURE", "PROTECTED"\]\.includes\(row\.state\)/);
   assert.match(source, /row\.accepted_deviation !== true/);
   assert.match(source, /const protectedCount = rows\.filter/);
 });
@@ -1009,7 +1010,7 @@ test("keeps a durable, state-specific last scan result with its measured scope",
 });
 
 test("keeps File Security action feedback visible as well as announced", () => {
-  assert.match(source, /const fileSecurityState = \{operationId: null, polling: null, pollDelayMs: 900, requestBusy: false, feedback: ""\}/);
+  assert.match(source, /const fileSecurityState = \{starting: false, operationId: null, polling: null, pollDelayMs: 900, requestBusy: false, feedback: ""\}/);
   assert.match(source, /id="file-security-action-status" class="action-status" role="status" aria-live="polite"/);
   assert.match(source, /function setFileSecurityFeedback\(message\)/);
   assert.match(source, /file\.feedback\.restored/);
@@ -1329,7 +1330,7 @@ test("primary navigation retains its selected parent for contextual destinations
 });
 
 test("recovery queue shows real pending work without inventing an idle checklist", () => {
-  const context = {copy: String, esc: String, status: String, backupProblemCopy: String, recoveryOperationLabels: {backup_now: ["Backup", "Copy"], verify_backup: ["Verify", "Check"]}};
+  const context = {copy: String, esc: String, status: String, stateLabel: String, backupProblemCopy: String, recoveryOperationLabels: {backup_now: ["Backup", "Copy"], verify_backup: ["Verify", "Check"]}};
   vm.runInNewContext(source.slice(source.indexOf("function recoveryQueueItem("), source.indexOf("function recoveryMarkup(")), context);
   assert.equal(context.recoveryQueueMarkup({}), "");
   assert.equal(context.recoveryQueueMarkup({backup: {operation: {kind: "BACKUP", state: "COMPLETED"}}}), "");
@@ -1342,7 +1343,7 @@ test("recovery queue shows real pending work without inventing an idle checklist
 });
 
 test("file review keeps actionable detections separate from contained and missing-source history", () => {
-  const context = {copy: String, esc: String, icon: () => "", status: String, localizedTime: String, pageHeader: () => "", actionButton: (a,b,c,attrs) => `<button ${attrs}>${a}</button>`, emptyState: (a) => a, technicalDisclosure: (title,count,body) => `<details><summary>${title}</summary>${body}</details>`, fileSecurityState: {feedback: ""}, fileSecurityOperationMarkup: () => "ACTIVE_SCAN", activityMarkup: () => ""};
+  const context = {copy: String, esc: String, icon: () => "", status: String, stateLabel: String, localizedTime: String, pageHeader: () => "", actionButton: (a,b,c,attrs) => `<button ${attrs}>${a}</button>`, emptyState: (a) => a, technicalDisclosure: (title,count,body) => `<details><summary>${title}</summary>${body}</details>`, fileSecurityState: {feedback: ""}, fileSecurityOperationMarkup: () => "ACTIVE_SCAN", activityMarkup: () => ""};
   vm.runInNewContext(source.slice(source.indexOf("function filesMarkup("), source.indexOf("function privacyMarkup(")), context);
   const data = {state: "AVAILABLE", clamav: {status: "CURRENT", engine_version: "1"}, detections: [{state: "DELETED", detection_name: "Old deleted", detection_id: "old"}, {state: "DETECTED", detection_name: "Unresolved", detection_id: "pending"}, {state: "QUARANTINED", detection_name: "Contained", detection_id: "contained"}]};
   const html = context.filesMarkup(data);
@@ -1493,4 +1494,124 @@ test("changing the network risk order keeps the current history page and filters
   assert.equal(button["aria-pressed"], "true");
   assert.equal(button.textContent, "Risk /6 ↓");
   assert.equal(renders, 1);
+});
+
+test("posture expires at its deadline and needs evidence and a plausible timestamp", () => {
+  const now = Date.parse("2026-12-01T10:00:00Z");
+  const stamp = offset => new Date(now + offset).toISOString();
+  const context = {Date: {parse: Date.parse, now: () => now}};
+  vm.runInNewContext(source.slice(source.indexOf("function assessmentDeadline("), source.indexOf("function domainEmblem(")),context);
+  const overview = {posture:{evaluated_at:stamp(-100),fresh_until:stamp(1)}, domains:[{}]};
+  assert.equal(context.assessmentCurrent("overview",overview),true);
+  assert.equal(context.assessmentCurrent("overview",{...overview,domains:[]}),false);
+  for (const change of [{fresh_until:stamp(0)}, {fresh_until:null}, {evaluated_at:stamp(1)}]) {
+    assert.equal(context.assessmentCurrent("overview",{...overview,posture:{...overview.posture,...change}}),false);
+  }
+  const check = rows => context.assessmentCurrent("evidence", {generated_at:stamp(-1), sections:[{rows}]});
+  const valid = {technical:{fresh_until:stamp(500)}};
+  assert.equal(check([valid]),true);
+  assert.equal(check([]),false);
+  assert.equal(check([valid,{}]),false);
+  assert.equal(check([valid,{technical:{fresh_until:stamp(-1)}}]),false);
+});
+
+test("only complete coverage with explicit counters is a clean scan", () => {
+  const context = {copy:String,esc:String,icon:()=>"",stateLabel:String,status:(_,tone)=>tone,recoveryTime:String};
+  vm.runInNewContext(source.slice(source.indexOf("function fileSecurityOperationMarkup("), source.indexOf("function filesMarkup(")),context);
+  const result = {state:"COMPLETED",files_inspected:3,detection_count:0,error_count:0,skipped_count:0};
+  const render = changes => context.fileSecurityOperationMarkup({...result,...changes});
+  assert.match(render({}), /file.operation.cleanCopy/);
+  assert.match(render({detection_count:1}), /file.operation.detectedCopy/);
+  for (const delta of [{files_inspected:0},{detection_count:null},{files_inspected:1.5},{error_count:1},{skipped_count:1},{skipped_count:undefined},{state:"CANCELLED"}]) {
+    assert.doesNotMatch(render(delta), /file.operation.cleanCopy|positive/);
+  }
+});
+
+test("updates distinguish incomplete checks, held packages and separate firmware approval", () => {
+  const context = {UPDATE_PAGE_SIZE:100};
+  vm.runInNewContext(source.slice(source.indexOf("const UPDATE_ACTIVE_PHASES"), source.indexOf("function updateHistoryResultKey")),context);
+  const baseline = {providers:{DNF5:{state:"AVAILABLE"}},records:[]};
+  const present = extra => context.updatePresentation({...baseline,...extra});
+  assert.equal(present({}).state,"CURRENT");
+  for (const change of [{records:null},{snapshot_error:"timeout"},{providers:{DNF5:{state:"UNKNOWN"}}}]) {
+    assert.equal(present(change).state,"DEGRADED");
+  }
+  const firmware = {category:"firmware",update_available:true};
+  const held = {update_available:true,metadata:{compatibility_hold:true}};
+  assert.equal(present({records:[held]}).state,"REVIEW");
+  assert.equal(present({records:[firmware,held]}).ordinaryCount,0);
+  assert.equal(present({records:[firmware,held]}).action,"check");
+  assert.equal(present({records:[firmware,{update_available:true}]}).ordinaryCount,1);
+});
+
+test("network chart keeps partial endpoints and does not infer a verdict", () => {
+  const context = {};
+  vm.runInNewContext(readFileSync(new URL("./activity-chart.js", import.meta.url), "utf8"), context);
+  const chart = context.GREYWARD_ACTIVITY_CHART;
+  const buckets = Array.from({length:31}, () => ({total:0,allowed:0,blocked:0,unknown:0}));
+  buckets[0] = {total:5,allowed:2,blocked:1,unknown:2};
+  buckets[1] = {total:3,allowed:2,blocked:0,unknown:0};
+  buckets[2] = {total:-2};
+  buckets[30] = {total:10};
+  const points = chart.series({buckets});
+  assert.equal(points.length,31);
+  assert.equal(points[0].split,true);
+  assert.equal(points[1].split,false);
+  assert.equal(points[2],null);
+  assert.equal(points[30].split,false);
+  const html = chart.preview({buckets},String,String);
+  assert.match(html,/class="denied" style="height:10%"/);
+  assert.match(html,/class="unsplit" style="height:100%"/);
+  assert.doesNotMatch(html,/NaN|undefined/);
+  assert.equal(chart.preview({buckets:[null]},String,String),"");
+});
+
+test("paused observations cannot present a live health claim or hide the loss of service", () => {
+  const state = {mode:"live",paused:true,state:"UNAVAILABLE",frozen:{
+    state:"OPERATING",summary:{total:9,blocked:2,allowed:6,unknown:1}
+  }};
+  const c = {networkActivityState:state, copy:i18nFor("en-US").t,esc:String,status:(_,color)=>color};
+  for (const [a,b] of [["networkActivitySummaryMarkup","networkSeveritySortLabel"],["networkActivityStatusText","networkActivityProtocolOptionsMarkup"]]) {
+    vm.runInNewContext(source.slice(source.indexOf("function "+a),source.indexOf("function "+b)),c);
+  }
+  assert.match(c.networkActivityStatusText(),/Unavailable/i);
+  assert.match(c.networkActivitySummaryMarkup(),/data-state="PAUSED"/);
+  assert.doesNotMatch(c.networkActivitySummaryMarkup(),/positive|>Active</);
+  state.frozen=null;
+  state.paused=false;
+  state.state="OPERATING";
+  state.summary={total:10,blocked:8,allowed:6,unknown:0};
+  assert.match(c.networkActivitySummaryMarkup(),/data-state="UNAVAILABLE"/);
+});
+
+test("firmware reviews require device, release and explicit safety requirements", () => {
+  const c={};
+  vm.runInNewContext(source.slice(source.indexOf("function validFirmwareOffers"),source.indexOf("function beginUpdateCommand")),c);
+  const good={id:"a".repeat(64),name:"UEFI",current_version:"1",target_version:"2",shutdown:false,restart:true,ac_power:true};
+  assert.equal(c.validFirmwareOffers([good]),true);
+  assert.equal(c.validFirmwareOffers([good,good]),false);
+  for(const delta of [{id:"invalid"},{name:" "},{target_version:null},{current_version:""},{ac_power:null},{restart:1},{shutdown:undefined}]) {
+    assert.equal(c.validFirmwareOffers([{...good,...delta}]),false);
+  }
+});
+
+test("firmware review is single use and expires on either clock before authorization", async () => {
+  const id="a".repeat(64), calls=[];
+  const button={dataset:{firmwareInstall:id},isConnected:true,disabled:false};
+  const c={currentPage:"updates", requestSequence:1, updateCommandBusy:false,
+    app:{querySelectorAll:()=>[button],querySelector:()=>null},window:{clearTimeout(){}},firmwareTimer:null,
+    copy:String, Date:{now:()=>200},performance:{now:()=>300},beginButton(){},endButton(){},
+    invokeBounded:async (command,args)=>{calls.push([command,args.reviewId]);return {phase:"AUTHENTICATING"};},
+    startUpdatePolling(){},refreshUpdates:async()=>{}};
+  vm.runInNewContext(source.slice(source.indexOf("const FIRMWARE_REVIEW_MS"),source.indexOf("async function runUpdateAction")),c);
+  for (const [deadline,until] of [[200,400],[300,300]]) {
+    c.reviewedFirmware={offers:[{id}],deadline,until};
+    await c.installFirmware(button);
+    assert.equal(c.reviewedFirmware,null);
+  }
+  assert.equal(calls.length,0);
+  c.reviewedFirmware={offers:[{id}],deadline:201,until:301};
+  await Promise.all([c.installFirmware(button),c.installFirmware(button)]);
+  assert.deepEqual(calls,[["apply_firmware_update",id]]);
+  assert.equal(c.updateCommandBusy,false);
 });

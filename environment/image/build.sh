@@ -32,6 +32,8 @@ security_rpms=()
 production_rpms=()
 enrollment_rpms=()
 office_rpms=()
+mailcraft_repo=''
+mailcraft_key_sha256=''
 branding_rpm=''
 dms_rpm=''
 session_rpm=''
@@ -43,6 +45,7 @@ security_source_root=''
 baseline=''
 require_complete=false
 dms_candidate=false
+fedora_release=44
 # Package-file inspection does not need the host RPM database. When the image
 # builder is launched through sudo, keep these read-only queries under the
 # invoking user's namespace; a full or damaged host root must not turn a valid
@@ -59,7 +62,12 @@ rpm_query() {
 
 while (($#)); do
   case "$1" in
+    --mailcraft-repo) (($# >= 2)) || exit 2; mailcraft_repo=$(realpath -e "$2"); shift 2 ;;
+    --mailcraft-key-sha256) (($# >= 2)) || exit 2; mailcraft_key_sha256=$2; shift 2 ;;
     --dms-candidate) dms_candidate=true; shift ;;
+    --fedora-release)
+      (($# >= 2)) && [[ "$2" =~ ^(44|45)$ ]] || { usage >&2; exit 2; }
+      fedora_release=$2; shift 2 ;;
     --office-rpm)
       (($# >= 2)) || exit 2
       office_rpms+=("$(realpath -e "$2")")
@@ -160,6 +168,15 @@ while (($#)); do
   esac
 done
 
+mailcraft_rpm=''
+if [[ -n "$mailcraft_repo" ]]; then
+  mailcraft_rpm=$(python3 "$repo_root/packaging/greyward-mailcraft/repository.py" verify \
+    --key-sha256 "$mailcraft_key_sha256" "$mailcraft_repo")
+elif [[ -n "$mailcraft_key_sha256" ]] || { $require_complete && [[ "$fedora_release" == 45 ]]; }; then
+  echo 'Fedora 45 media requires a signed MailCraft repository and its pinned public key SHA256.' >&2
+  exit 2
+fi
+
 python3 "$repo_root/packaging/greyward-office/verify-inputs.py" --repo "$repo_root" --sources-only
 if $require_complete || ((${#office_rpms[@]})); then
   office_args=()
@@ -192,7 +209,15 @@ test ! -e "$output" || { echo "Output already exists; choose a new directory: $o
 production="$repo_root/environment/production"
 release_manifest="$production/dms-release.json"
 plugin_source="$repo_root/environment/session/dankmaterialshell/plugins"
-if $dms_candidate; then
+plugin_overrides=''
+external_policy="$production/external-rpms.txt"
+if [[ "$fedora_release" == 45 ]]; then
+  dms_candidate=true
+  release_manifest="$production/dms-fedora45-release.json"
+  plugin_source="$repo_root/environment/session/dms-2.0-plugins"
+  plugin_overrides="$repo_root/environment/session/dms-fedora45-plugins"
+  external_policy="$production/external-rpms-fedora45.txt"
+elif $dms_candidate; then
   release_manifest="$production/dms-2.0-candidate.json"
   plugin_source="$repo_root/environment/session/dms-2.0-plugins"
 fi
@@ -218,8 +243,7 @@ done
 for required in \
   "$repo_root/packaging/greyward-enrollment/installer-accounts.py" \
   "$production/packages.txt" "$production/repositories.txt" \
-  "$production/external-rpms.txt" \
-  "$production/mailcraft/install.sh" "$branding/source/greyward-mailcraft.svg" \
+  "$external_policy" \
   "$production/install-dms.sh" "$production/provision.sh" \
   "$production/configure-zsh.sh" "$production/zsh/sources.env" \
   "$production/zsh/zshrc" "$production/zsh/p10k.zsh" \
@@ -280,6 +304,7 @@ if [[ -n "$session_rpm" ]]; then
   session_unit_path='./usr/lib/systemd/user/greyward-dms.service'
   session_migration_path='./usr/local/libexec/greyward-dms-state-migrate'
   session_pin_migration_path='./usr/local/libexec/greyward-dms-session-migrate'
+  session_check_path='./usr/local/libexec/greyward-dms-runtime-check'
   session_monitors_path='./usr/share/greyward/defaults/dankmaterialshell/monitors.json'
   session_autostart_path='./usr/share/greyward/defaults/labwc/autostart'
   session_labwc_path='./usr/share/greyward/defaults/labwc/rc.xml'
@@ -305,6 +330,10 @@ if [[ -n "$session_rpm" ]]; then
   fi
   if ! rpm2cpio "$session_rpm" | cpio -i --quiet --to-stdout "$session_pin_migration_path" | cmp -s - "$session/greyward-dms-session-migrate"; then
     echo 'The greyward-session RPM contains stale taskbar defaults; rebuild it from this checkout before ISO staging.' >&2
+    exit 1
+  fi
+  if [[ "$fedora_release" == 45 ]] && ! rpm2cpio "$session_rpm" | cpio -i --quiet --to-stdout "$session_check_path" | cmp -s - "$session/greyward-dms-runtime-check"; then
+    echo 'The greyward-session RPM omits the Fedora 45 offline desktop readiness check.' >&2
     exit 1
   fi
   # Retain native edge/corner snapping in the actual packaged defaults, not
@@ -479,15 +508,15 @@ test -d "$security_source_root" || { echo 'Security Center source snapshot is mi
 if [[ -n "$security_build_manifest" ]]; then
   test -r "$security_build_manifest"
 fi
-mapfile -t expected_production_rpms < <(awk -F'|' '!/^[[:space:]]*(#|$)/ {print $1}' "$production/external-rpms.txt")
+mapfile -t expected_production_rpms < <(awk -F'|' '!/^[[:space:]]*(#|$)/ {print $1}' "$external_policy")
 for rpm in "${production_rpms[@]}"; do
   rpm_name=$(basename "$rpm")
   if ! printf '%s\n' "${expected_production_rpms[@]}" | grep -Fxq "$rpm_name"; then
     echo "Unexpected production dependency RPM name: $rpm_name" >&2
     exit 2
   fi
-  expected_hash=$(awk -F'|' -v name="$rpm_name" '$1 == name {print $3}' "$production/external-rpms.txt")
-  printf '%s  %s\n' "$expected_hash" "$rpm" | sha256sum -c -
+  expected_hash=$(awk -F'|' -v name="$rpm_name" '$1 == name {print $3}' "$external_policy")
+  printf '%s  %s\n' "$expected_hash" "$rpm" | sha256sum --quiet -c -
 done
 if $require_complete; then
   if ((${#production_rpms[@]} != ${#expected_production_rpms[@]})); then
@@ -505,7 +534,6 @@ fi
 
 mkdir -p "$output/patches" "$output/rpms"
 cp -a "$production/packages.txt" "$production/repositories.txt" "$production/install-dms.sh" \
-  "$production/external-rpms.txt" \
   "$production/configure-zsh.sh" "$production/install-offline-flatpaks.sh" \
   "$production/provision.sh" "$production/provision-firstboot.sh" \
   "$production/production-acceptance.sh" \
@@ -514,9 +542,14 @@ cp -a "$production/packages.txt" "$production/repositories.txt" "$production/ins
   "$production/greyward-start-dms-greeter" \
   "$production/manifest.json" \
   "$production/artifact-policy.json" "$production/security-center-contract.tsv" "$output/"
+cp -a "$external_policy" "$output/external-rpms.txt"
+if [[ "$fedora_release" == 45 ]]; then
+  sed -i '/^gvfs-archive[[:space:]]*$/d' "$output/packages.txt"
+  # Fedora VLC 3 Qt needs an individual rootless display on the protected desktop.
+  printf '%s\n' vlc vlc-plugin-ffmpeg vlc-plugin-pulseaudio vlc-plugin-pipewire vlc-plugins-extra xwayland-satellite >> "$output/packages.txt"
+  install -m 0755 "$production/greyward-vlc" "$output/greyward-vlc"
+fi
 cp -a "$release_manifest" "$output/dms-release.json"
-mkdir -p "$output/mailcraft"
-cp -a "$production/mailcraft/"{install.sh,launch.py,refresh.py,io.github.billsecond.mailcraft.desktop,greyward-mailcraft.repo,greyward-mailcraft-refresh.service,greyward-mailcraft-refresh.timer} "$output/mailcraft/"
 cp -a "$production/dms-greeter-ui" "$output/dms-greeter-ui"
 mkdir -p "$output/desktop-entry-overrides"
 cp -a "$production/desktop-entry-overrides/rygel-preferences.desktop" \
@@ -579,6 +612,18 @@ if [[ -n "$intelligence_rpm" ]]; then cp -a "$intelligence_rpm" "$output/rpms/";
 if [[ -n "$swappy_rpm" ]]; then cp -a "$swappy_rpm" "$output/rpms/"; fi
 for rpm in "${enrollment_rpms[@]}"; do cp -a "$rpm" "$output/rpms/"; done
 for rpm in "${office_rpms[@]}"; do cp -a "$rpm" "$output/rpms/"; done
+if [[ -n "$mailcraft_rpm" ]]; then
+  cp -a "$mailcraft_repo" "$output/mailcraft-repository"
+  cp -a "$mailcraft_rpm" "$output/rpms/"
+  install -d "$output/artifacts"
+  printf '%s\n' "$mailcraft_key_sha256" > "$output/artifacts/mailcraft-key.sha256"
+  install -m 0644 "$repo_root/packaging/greyward-mailcraft/repository.py" "$output/verify-mailcraft-repository.py"
+  install -m 0644 "$repo_root/packaging/greyward-mailcraft/mailcraft.repo" "$output/mailcraft.repo"
+  install -d "$output/mailcraft-desktop"
+  install -m 0644 "$repo_root/packaging/greyward-mailcraft/launch.py" \
+    "$repo_root/packaging/greyward-mailcraft/io.github.billsecond.mailcraft.desktop" \
+    "$repo_root/branding/source/greyward-mailcraft.svg" "$output/mailcraft-desktop/"
+fi
 mkdir -p "$output/office-source/packaging/greyward-office" "$output/office-source/branding"
 # Copy declared source types only: no interpreter caches or builder artifacts.
 cp -a "$repo_root/packaging/greyward-office/"*.py \
@@ -589,6 +634,25 @@ cp -a "$repo_root/packaging/greyward-office/"*.py \
   "$repo_root/packaging/greyward-office/keys" \
   "$output/office-source/packaging/greyward-office/"
 cp -a "$branding/source" "$output/office-source/branding/"
+python3 - "$repo_root" "$output/office-source" <<'PY'
+import json
+from pathlib import Path
+import shutil
+import sys
+
+repo, stage = map(Path, sys.argv[1:])
+lock = json.loads((repo / 'packaging/greyward-office/source.json').read_text())
+for name in lock['integrationSources']:
+    path = Path(name)
+    if path.is_absolute() or '..' in path.parts or path.parts[:2] != ('packaging', 'greyward-office'):
+        raise ValueError(f'Invalid Office integration source: {name}')
+    source = (repo / path).resolve(strict=True)
+    if not source.is_relative_to(repo / 'packaging/greyward-office') or not source.is_file():
+        raise ValueError(f'Invalid Office integration source: {name}')
+    destination = stage / path
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, destination)
+PY
 cp -a "$repo_root/packaging/greyward-enrollment/installer-accounts.py" "$output/"
 
 mkdir -p "$output/artifacts"
@@ -668,7 +732,7 @@ PY
   if [[ "$security_manifest_schema" == 'greyward.security-center-build/v1' ]]; then
     python3 "$repo_root/environment/image/verify-usbguard-inputs.py" --repo "$repo_root" --kind dms --rpm "$dms_rpm" --dms-manifest "$release_manifest"
     python3 "$repo_root/environment/image/verify-usbguard-inputs.py" --repo "$repo_root" --kind context --rpm "$usb_context_rpm"
-    python3 "$repo_root/environment/image/verify-usbguard-inputs.py" --repo "$repo_root" --kind application-security --rpm "$appsec_rpm"
+    python3 "$repo_root/environment/image/verify-usbguard-inputs.py" --repo "$repo_root" --kind application-security --rpm "$appsec_rpm" --dms-manifest "$release_manifest"
     python3 "$repo_root/environment/image/verify-usbguard-inputs.py" --repo "$repo_root" --kind enrollment --rpm "$enrollment_rpm"
   fi
   plugin_count=0
@@ -677,6 +741,9 @@ PY
       plugin_count=$((plugin_count + 1))
       plugin_relative=${plugin_file#"$plugin_source"/}
       rpm_plugin_path="./etc/xdg/quickshell/dms-plugins/$plugin_relative"
+      if [[ -n "$plugin_overrides" && -r "$plugin_overrides/$plugin_relative" ]]; then
+        plugin_file="$plugin_overrides/$plugin_relative"
+      fi
       if ! rpm2cpio "$dms_rpm" | cpio -i --quiet --to-stdout "$rpm_plugin_path" | normalize_plugin_text | \
         cmp -s - <(normalize_plugin_text < "$plugin_file"); then
         echo "The greyward-dms RPM contains a stale first-party plugin: $plugin_relative; rebuild it from this checkout before ISO staging." >&2
@@ -838,6 +905,7 @@ cat > "$output/build-manifest.json" <<EOF
   "production_dependency_rpm_count": ${#production_rpms[@]},
   "enrollment_rpm_count": ${#enrollment_rpms[@]},
   "office_rpm_count": ${#office_rpms[@]},
+  "mailcraft_rpm": "$(basename "${mailcraft_rpm:-MISSING}")",
   "production_inputs_complete": $([[ -n "$intelligence_rpm" && -n "$swappy_rpm" && -n "$session_rpm" && -n "$files_rpm" && -n "$dms_rpm" && -n "$branding_rpm" && $center_count -eq 1 && $context_count -eq 1 && ${#enrollment_rpms[@]} -eq 2 && ${#office_rpms[@]} -eq 4 && ${#production_rpms[@]} -eq ${#expected_production_rpms[@]} ]] && printf true || printf false),
   "security_rpms": [$security_rpm_json],
   "artifacts": {

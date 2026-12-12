@@ -38,6 +38,9 @@
 #define SELF "/usr/lib/greyward/application-security/administration/terminal"
 #define CELL_WIDTH 11
 #define CELL_HEIGHT 26
+#define CELL_FONT 17
+#define HISTORY_LINES 1000
+#define HISTORY_CELLS (256 * 1024)
 #define TERMINAL_TOP 128
 #define TERMINAL_MARGIN 28
 /* Match libvterm's default cells to the surrounding graphite surface. Explicit
@@ -50,6 +53,8 @@ struct output {
     struct wl_output *output;
     struct wl_surface *surface;
     struct ext_session_lock_surface_v1 *lock_surface;
+    struct wl_callback *frame_callback;
+    bool needs_paint;
     int width, height;
     double approve_x, approve_y;
     int review_page_drawn;
@@ -57,6 +62,7 @@ struct output {
     double cancel_x, cancel_y;
 };
 struct frame { struct wl_buffer *buffer; void *pixels; size_t size; };
+struct history_line { VTermScreenCell *cells; int columns; };
 static struct wl_display *display;
 static struct wl_compositor *compositor;
 static struct wl_shm *shm;
@@ -85,6 +91,11 @@ static char input_queue[INPUT_QUEUE_SIZE];
 static size_t input_length;
 static bool locked, reviewed, finished, exiting, dirty = true;
 static bool paused;
+static bool end_pending, alternate_screen, cursor_visible = true;
+static int font_size = CELL_FONT;
+static struct history_line history[HISTORY_LINES];
+static int history_head, history_count, history_cells, history_offset;
+static double wheel_delta;
 static int review_page, review_columns, review_rows, review_lines;
 static GPtrArray *review_text;
 #define REVIEW_TIMEOUT_MS 120000
@@ -287,19 +298,155 @@ static void defaults(VTerm *vt) {
         vterm_state_set_palette_color(vterm_obtain_state(vt),i,&color);
     }
 }
-static void draw_cell(cairo_t *cr, VTermScreen *cells, int row, int col) {
+static int cell_width(void) { return (CELL_WIDTH * font_size + CELL_FONT / 2) / CELL_FONT; }
+static int cell_height(void) { return (CELL_HEIGHT * font_size + CELL_FONT / 2) / CELL_FONT; }
+
+static void free_history_line(struct history_line *line) {
+    explicit_bzero(line->cells, (size_t)line->columns * sizeof(*line->cells));
+    free(line->cells);
+    history_cells -= line->columns;
+    *line = (struct history_line){0};
+}
+
+static void drop_oldest_line(void) {
+    free_history_line(&history[history_head]);
+    history_head = (history_head + 1) % HISTORY_LINES;
+    history_count--;
+}
+
+static int clear_history(void *data) {
+    (void)data;
+    while (history_count) drop_oldest_line();
+    history_offset = 0;
+    wheel_delta = 0;
+    dirty = true;
+    return 1;
+}
+
+static int push_history(int cols, const VTermScreenCell *cells, void *data) {
+    (void)data;
+    if (paused || cols < 1 || cols > HISTORY_CELLS) return 1;
+    VTermScreenCell *copy = malloc((size_t)cols * sizeof(*cells));
+    if (!copy) return 1;
+    memcpy(copy, cells, (size_t)cols * sizeof(*cells));
+    while (history_count == HISTORY_LINES || history_cells + cols > HISTORY_CELLS)
+        drop_oldest_line();
+    history[(history_head + history_count) % HISTORY_LINES] = (struct history_line){copy, cols};
+    history_count++;
+    history_cells += cols;
+    if (history_offset && history_offset < history_count) history_offset++;
+    return 1;
+}
+
+static int pop_history(int cols, VTermScreenCell *cells, void *data) {
+    (void)data;
+    if (paused || cols < 1 || !history_count) return 0;
+    struct history_line *line = &history[(history_head + history_count - 1) % HISTORY_LINES];
+    VTermScreenCell blank = {.width = 1};
+    vterm_state_get_default_colors(vterm_obtain_state(terminal), &blank.fg, &blank.bg);
+    int copied = cols < line->columns ? cols : line->columns;
+    memcpy(cells, line->cells, (size_t)copied * sizeof(*cells));
+    /* If the new right edge splits a wide glyph, pad the incomplete glyph. */
+    if (copied && cells[copied - 1].width > 1) cells[copied - 1] = blank;
+    for (int col = copied; col < cols; col++) cells[col] = blank;
+    free_history_line(line);
+    if (history_offset > --history_count) history_offset = history_count;
+    return 1;
+}
+
+static int terminal_property(VTermProp prop, VTermValue *value, void *data) {
+    (void)data;
+    if (prop == VTERM_PROP_ALTSCREEN) {
+        alternate_screen = value->boolean;
+        history_offset = 0;
+        wheel_delta = 0;
+    } else if (prop == VTERM_PROP_CURSORVISIBLE) {
+        cursor_visible = value->boolean;
+    }
+    return 1;
+}
+
+static const VTermScreenCallbacks terminal_callbacks = {
+    .settermprop = terminal_property,
+    .sb_pushline = push_history,
+    .sb_popline = pop_history,
+    .sb_clear = clear_history,
+};
+
+static void scroll_history(int lines) {
+    if (alternate_screen) return;
+    int offset = history_offset + lines;
+    if (offset < 0) offset = 0;
+    if (offset > history_count) offset = history_count;
+    if (offset != history_offset) {
+        history_offset = offset;
+        dirty = true;
+    }
+}
+
+static void resize_terminal(void) {
+    const struct output *out = keyboard_output;
+    if (!out || !out->width || !out->height) return;
+    int width = out->width, height = out->height;
+    int next_columns = (width - 2 * TERMINAL_MARGIN) / cell_width();
+    int next_rows = (height - TERMINAL_TOP - 70) / cell_height();
+    if (next_columns < 20) next_columns = 20;
+    if (next_rows < 5) next_rows = 5;
+    if (next_columns == columns && next_rows == rows) return;
+    columns = next_columns;
+    rows = next_rows;
+    if (terminal) vterm_set_size(terminal, rows, columns);
+    if (pty_fd >= 0) {
+        struct winsize size = {.ws_row = rows, .ws_col = columns};
+        if (ioctl(pty_fd, TIOCSWINSZ, &size) < 0 && errno != EIO) interrupted = 1;
+    }
+    dirty = true;
+}
+
+static int visible_cell(VTermScreen *cells, int row, int col, VTermScreenCell *cell) {
+    row -= history_offset;
+    if (row >= 0) return vterm_screen_get_cell(cells, (VTermPos){row,col}, cell);
+    const struct history_line *line = &history[(history_head + history_count + row) % HISTORY_LINES];
+    if (col >= line->columns) return 0;
+    *cell = line->cells[col];
+    return 1;
+}
+
+struct cell_painter {
+    PangoLayout *layout;
+    PangoFontDescription *fonts[4];
+};
+
+static void init_cell_painter(struct cell_painter *painter, cairo_t *cr) {
+    painter->layout = pango_cairo_create_layout(cr);
+    for (int i = 0; i < 4; i++) {
+        PangoFontDescription *font = pango_font_description_new();
+        pango_font_description_set_family(font, "monospace");
+        pango_font_description_set_absolute_size(font, font_size * PANGO_SCALE);
+        if (i & 1) pango_font_description_set_weight(font, PANGO_WEIGHT_SEMIBOLD);
+        if (i & 2) pango_font_description_set_style(font, PANGO_STYLE_ITALIC);
+        painter->fonts[i] = font;
+    }
+}
+
+static void destroy_cell_painter(struct cell_painter *painter) {
+    g_object_unref(painter->layout);
+    for (int i = 0; i < 4; i++) pango_font_description_free(painter->fonts[i]);
+}
+
+static void draw_cell(cairo_t *cr, struct cell_painter *painter, VTermScreen *cells, int row, int col) {
     VTermScreenCell cell;
-    if (!vterm_screen_get_cell(cells,(VTermPos){row,col},&cell) || cell.width < 1 || cell.chars[0] == UINT32_MAX) return;
+    if (!visible_cell(cells,row,col,&cell) || cell.width < 1 || cell.chars[0] == UINT32_MAX) return;
     VTermColor fg=cell.fg,bg=cell.bg;
     vterm_screen_convert_color_to_rgb(cells,&fg); vterm_screen_convert_color_to_rgb(cells,&bg);
     if (cell.attrs.reverse) { VTermColor swap=fg;fg=bg;bg=swap; }
-    double x=TERMINAL_MARGIN+col*CELL_WIDTH, y=TERMINAL_TOP+row*CELL_HEIGHT;
+    double x=TERMINAL_MARGIN+col*cell_width(), y=TERMINAL_TOP+row*cell_height();
     /* Blank cells can carry an ANSI background (erase/full-screen tools). */
     /* Default cells reveal the continuous material, avoiding rectangular
      * patches around text. Explicit backgrounds still paint, including black. */
     if(bg.rgb.red!=SURFACE_RED||bg.rgb.green!=SURFACE_GREEN||bg.rgb.blue!=SURFACE_BLUE){
         cairo_set_source_rgb(cr,bg.rgb.red/255.0,bg.rgb.green/255.0,bg.rgb.blue/255.0);
-        cairo_rectangle(cr,x,y,CELL_WIDTH*cell.width,CELL_HEIGHT);cairo_fill(cr);
+        cairo_rectangle(cr,x,y,cell_width()*cell.width,cell_height());cairo_fill(cr);
     }
     if (!cell.chars[0]) return;
     char glyph[32]={0}; int offset=0;
@@ -308,10 +455,38 @@ static void draw_cell(cairo_t *cr, VTermScreen *cells, int row, int col) {
         offset+=g_unichar_to_utf8(cell.chars[i],glyph+offset);
     }
     cairo_set_source_rgb(cr,fg.rgb.red/255.0,fg.rgb.green/255.0,fg.rgb.blue/255.0);
-    styled_text(cr,x,y+2,glyph,17,cell.attrs.bold,true);
+    int style = (cell.attrs.bold ? 1 : 0) | (cell.attrs.italic ? 2 : 0);
+    pango_layout_set_font_description(painter->layout, painter->fonts[style]);
+    pango_layout_set_text(painter->layout, glyph, offset);
+    cairo_move_to(cr, x, y + 2);
+    pango_cairo_show_layout(cr, painter->layout);
+    if (cell.attrs.underline) {
+        cairo_rectangle(cr, x, y + cell_height() - 3, cell_width() * cell.width, 1);
+        cairo_fill(cr);
+    }
+    if (cell.attrs.strike) {
+        cairo_rectangle(cr, x, y + cell_height() / 2, cell_width() * cell.width, 1);
+        cairo_fill(cr);
+    }
 }
+static void frame_done(void *data, struct wl_callback *callback, uint32_t time) {
+    (void)time;
+    struct output *out = data;
+    wl_callback_destroy(callback);
+    out->frame_callback = NULL;
+}
+
+static const struct wl_callback_listener frame_listener = {.done = frame_done};
+
+static void cancel_frame(struct output *out) {
+    if (!out->frame_callback) return;
+    wl_callback_destroy(out->frame_callback);
+    out->frame_callback = NULL;
+}
+
 static void paint(struct output *out) {
-    if (!out->width || !out->height || live_frames >= MAX_OUTPUTS * 2) return;
+    if (!out->needs_paint || !out->width || !out->height || out->frame_callback ||
+        live_frames >= MAX_OUTPUTS * 2) return;
     int width = out->width, height = out->height, stride = width * 4;
     if (width > 8192 || height > 8192 || width < 64 || height < 64) fail("unsupported output geometry");
     struct frame *frame = calloc(1, sizeof(*frame));
@@ -390,24 +565,50 @@ static void paint(struct output *out) {
         }
     } else if (screen) {
         cairo_save(cr);
-        cairo_rectangle(cr,0,TERMINAL_TOP,width,height-TERMINAL_TOP-60);
+        cairo_rectangle(cr, TERMINAL_MARGIN, TERMINAL_TOP,
+                        width - 2 * TERMINAL_MARGIN, height - TERMINAL_TOP - 60);
         cairo_clip(cr);
-        for (int row=0;row<rows;row++)for(int col=0;col<columns;col++)draw_cell(cr,screen,row,col);
-        VTermPos cursor; vterm_state_get_cursorpos(vterm_obtain_state(terminal),&cursor);
-        cairo_set_source_rgba(cr,.80,.85,.86,.4);cairo_rectangle(cr,TERMINAL_MARGIN+cursor.col*CELL_WIDTH,TERMINAL_TOP+cursor.row*CELL_HEIGHT,CELL_WIDTH,CELL_HEIGHT);cairo_fill(cr);
+        struct cell_painter painter;
+        init_cell_painter(&painter, cr);
+        for (int row = 0; row < rows; row++)
+            for (int col = 0; col < columns; col++) draw_cell(cr, &painter, screen, row, col);
+        destroy_cell_painter(&painter);
+        if (!history_offset && cursor_visible && !finished) {
+            VTermPos cursor;
+            vterm_state_get_cursorpos(vterm_obtain_state(terminal), &cursor);
+            cairo_set_source_rgba(cr,.80,.85,.86,.4);
+            cairo_rectangle(cr, TERMINAL_MARGIN + cursor.col * cell_width(),
+                            TERMINAL_TOP + cursor.row * cell_height(), cell_width(), cell_height());
+            cairo_fill(cr);
+        }
         cairo_restore(cr);
     }
     cairo_set_source_rgb(cr,.045,.055,.066);cairo_rectangle(cr,0,height-60,width,60);cairo_fill(cr);
     cairo_set_source_rgba(cr,.70,.78,.82,.16);cairo_rectangle(cr,0,height-60,width,1);cairo_fill(cr);
-    cairo_set_source_rgb(cr,.67,.75,.79);paragraph(cr,28,height-45,width-220,notice,13);
+    char history_notice[144];
+    const char *footer = notice;
+    if (end_pending) {
+        footer = "End Administration and interrupt its commands? Repeat the action to confirm or press Esc.";
+    } else if (history_offset) {
+        snprintf(history_notice, sizeof(history_notice),
+                 "History · %d lines above live · Shift+PgUp/PgDn: browse · Shift+End: return",
+                 history_offset);
+        footer = history_notice;
+    }
+    cairo_set_source_rgb(cr,.67,.75,.79);paragraph(cr,28,height-45,width-220,footer,13);
     cairo_set_source_rgb(cr,end_hover?.24:.085,end_hover?.12:.103,end_hover?.13:.12);
     rounded(cr,width-164,height-44,144,32,7);cairo_fill_preserve(cr);
     cairo_set_source_rgba(cr,.75,.82,.85,.20);cairo_stroke(cr);
     cairo_set_source_rgb(cr,.85,.88,.89);text(cr,width-144,height-37,"End session",14,true);
     cairo_destroy(cr);cairo_surface_flush(surface);cairo_surface_destroy(surface);
     wl_surface_attach(out->surface,frame->buffer,0,0);
-    wl_surface_damage(out->surface,0,0,width,height);wl_surface_commit(out->surface);
+    wl_surface_damage(out->surface,0,0,width,height);
+    out->frame_callback = wl_surface_frame(out->surface);
+    wl_callback_add_listener(out->frame_callback, &frame_listener, out);
+    wl_surface_commit(out->surface);
+    out->needs_paint = false;
 }
+
 static void flush_terminal_input(void) {
     if(pty_fd<0||!input_length)return;
     ssize_t sent=write(pty_fd,input_queue,input_length);
@@ -431,6 +632,35 @@ static void output_write(const char *bytes,size_t size,void *data) {
     memcpy(input_queue+input_length,bytes,size);
     input_length+=size;
     flush_terminal_input();
+}
+
+static void read_pty(void) {
+    unsigned char bytes[8192];
+    bool received = false;
+    /* Batch terminal updates without starving Wayland input or the heartbeat. */
+    for (int chunk = 0; chunk < 8; chunk++) {
+        ssize_t size = read(pty_fd, bytes, sizeof(bytes));
+        if (size > 0) {
+            vterm_input_write(terminal, (const char *)bytes, (size_t)size);
+            received = true;
+        } else if (size == 0 || (size < 0 && errno == EIO)) {
+            finished = true;
+            close(pty_fd);
+            pty_fd = -1;
+            explicit_bzero(input_queue, input_length);
+            input_length = 0;
+            notice = "Administration finished. Press Enter or Escape to return to your desktop.";
+            dirty = true;
+            break;
+        } else {
+            break;
+        }
+    }
+    explicit_bzero(bytes, sizeof(bytes));
+    if (received) {
+        vterm_screen_flush_damage(screen);
+        dirty = true;
+    }
 }
 static void refresh_review_layout(void) {
     int min_columns=105, min_rows=32;
@@ -479,9 +709,9 @@ static void start_console(void) {
     defaults(terminal);
     vterm_set_utf8(terminal,1);vterm_output_set_callback(terminal,output_write,NULL);
     screen=vterm_obtain_screen(terminal);vterm_screen_enable_altscreen(screen,1);
+    vterm_screen_set_callbacks(screen, &terminal_callbacks, NULL);
     vterm_screen_reset(screen,1);reviewed=true;
-    notice="Ctrl+Shift+Q: end Administration  ·  exit: close shell  ·  Clipboard sharing is disabled";
-    notice="Ctrl+Shift+Q: end Administration  ·  exit: close shell  ·  Clipboard sharing is disabled";
+    notice="Scroll or Shift+PgUp/PgDn: history  ·  Ctrl++/−/0: text size  ·  Clipboard off";
 }
 static void advance_review(struct output *out) {
     if(reviewed||!out||!out->can_review||out->review_page_drawn!=review_page||
@@ -502,31 +732,95 @@ static void map_keys(void *data, struct wl_keyboard *kb, uint32_t format, int32_
     keymap=xkb_keymap_new_from_string(xkb,map,XKB_KEYMAP_FORMAT_TEXT_V1,0);
     keys=keymap?xkb_state_new(keymap):NULL;munmap(map,size);close(fd);
 }
-static void resize_terminal(struct output *out) {
-    if(!out||out->width<100||out->height<TERMINAL_TOP+180)return;
-    int next_columns=(out->width-2*TERMINAL_MARGIN)/CELL_WIDTH;
-    int next_rows=(out->height-TERMINAL_TOP-80)/CELL_HEIGHT;
-    if(next_columns==columns&&next_rows==rows)return;
-    columns=next_columns;rows=next_rows;
-    if(terminal)vterm_set_size(terminal,rows,columns);
-    if(pty_fd>=0){
-        struct winsize size={.ws_row=rows,.ws_col=columns};
-        if(ioctl(pty_fd,TIOCSWINSZ,&size)<0&&errno!=EIO)interrupted=1;
-    }
-    dirty=true;
+static struct output *find_output(struct wl_surface *surface) {
+    for (int i = 0; i < MAX_OUTPUTS; i++)
+        if (outputs[i].surface == surface) return &outputs[i];
+    return NULL;
 }
-
 static void enter(void *d,struct wl_keyboard *k,uint32_t serial,struct wl_surface *s,struct wl_array *a){
-    (void)d;(void)k;(void)serial;(void)a;keyboard_output=NULL;
-    for(int i=0;i<MAX_OUTPUTS;i++)if(outputs[i].surface==s)keyboard_output=&outputs[i];
-    resize_terminal(keyboard_output);
+    (void)d;(void)k;(void)serial;(void)a;
+    keyboard_output = find_output(s);
+    resize_terminal();
 }
 static int64_t milliseconds(void){struct timespec now;clock_gettime(CLOCK_MONOTONIC,&now);return (int64_t)now.tv_sec*1000+now.tv_nsec/1000000;}
-static void leave(void *d,struct wl_keyboard *k,uint32_t serial,struct wl_surface *s){(void)d;(void)k;(void)serial;(void)s;repeating=false;keyboard_output=NULL;}
+static void leave(void *d,struct wl_keyboard *k,uint32_t serial,struct wl_surface *s){
+    (void)d;(void)k;(void)serial;(void)s;
+    keyboard_output = NULL;
+    repeating = false;
+}
+static void request_end(void) {
+    if (!reviewed || finished || end_pending) exiting = true;
+    else end_pending = true;
+    dirty = true;
+}
+static VTermKey terminal_key(xkb_keysym_t sym) {
+    if (sym >= XKB_KEY_F1 && sym <= XKB_KEY_F12)
+        return VTERM_KEY_FUNCTION(sym - XKB_KEY_F1 + 1);
+    switch (sym) {
+    case XKB_KEY_Return: case XKB_KEY_KP_Enter: return VTERM_KEY_ENTER;
+    case XKB_KEY_BackSpace: return VTERM_KEY_BACKSPACE;
+    case XKB_KEY_Tab: case XKB_KEY_ISO_Left_Tab: return VTERM_KEY_TAB;
+    case XKB_KEY_Escape: return VTERM_KEY_ESCAPE;
+    case XKB_KEY_Up: case XKB_KEY_KP_Up: return VTERM_KEY_UP;
+    case XKB_KEY_Down: case XKB_KEY_KP_Down: return VTERM_KEY_DOWN;
+    case XKB_KEY_Left: case XKB_KEY_KP_Left: return VTERM_KEY_LEFT;
+    case XKB_KEY_Right: case XKB_KEY_KP_Right: return VTERM_KEY_RIGHT;
+    case XKB_KEY_Home: case XKB_KEY_KP_Home: return VTERM_KEY_HOME;
+    case XKB_KEY_End: case XKB_KEY_KP_End: return VTERM_KEY_END;
+    case XKB_KEY_Insert: case XKB_KEY_KP_Insert: return VTERM_KEY_INS;
+    case XKB_KEY_Delete: case XKB_KEY_KP_Delete: return VTERM_KEY_DEL;
+    case XKB_KEY_Page_Up: case XKB_KEY_KP_Page_Up: return VTERM_KEY_PAGEUP;
+    case XKB_KEY_Page_Down: case XKB_KEY_KP_Page_Down: return VTERM_KEY_PAGEDOWN;
+    default: return VTERM_KEY_NONE;
+    }
+}
+static bool terminal_shortcut(xkb_keysym_t sym, bool ctrl, bool shift, bool alt) {
+    if (ctrl && alt && sym == XKB_KEY_F12) return true; /* Compositor verification chord. */
+    if (ctrl && shift && !alt && (sym == XKB_KEY_Q || sym == XKB_KEY_q)) {
+        request_end();
+        return true;
+    }
+    if (end_pending) {
+        if (sym == XKB_KEY_Escape) end_pending = false;
+        return true;
+    }
+    VTermKey vk = terminal_key(sym);
+    if (!alternate_screen && !ctrl && shift && !alt) {
+        if (vk == VTERM_KEY_PAGEUP || vk == VTERM_KEY_PAGEDOWN) {
+            scroll_history(vk == VTERM_KEY_PAGEUP ? rows - 1 : 1 - rows);
+            return true;
+        }
+        if (vk == VTERM_KEY_END) {
+            scroll_history(-history_offset);
+            return true;
+        }
+    }
+    if (ctrl && !alt) {
+        int next_size = font_size;
+        if (sym == XKB_KEY_plus || sym == XKB_KEY_equal || sym == XKB_KEY_KP_Add) next_size += 2;
+        else if (sym == XKB_KEY_minus || sym == XKB_KEY_KP_Subtract) next_size -= 2;
+        else if (sym == XKB_KEY_0 || sym == XKB_KEY_KP_0) next_size = CELL_FONT;
+        else next_size = 0;
+        if (next_size) {
+            if (next_size < 11) next_size = 11;
+            if (next_size > 29) next_size = 29;
+            font_size = next_size;
+            resize_terminal();
+            return true;
+        }
+    }
+    /* Returning to the live view is a separate action from entering text. */
+    if (history_offset && (vk != VTERM_KEY_NONE || xkb_keysym_to_utf32(sym))) {
+        scroll_history(-history_offset);
+        repeating = false;
+        return true;
+    }
+    return false;
+}
 static void key(void *d,struct wl_keyboard *k,uint32_t serial,uint32_t time,uint32_t code,uint32_t state) {
     (void)d;(void)k;(void)serial;(void)time;
     if(state==WL_KEYBOARD_KEY_STATE_RELEASED&&repeat_code==code)repeating=false;
-    if(state!=WL_KEYBOARD_KEY_STATE_PRESSED||!keys||!locked)return;
+    if(state!=WL_KEYBOARD_KEY_STATE_PRESSED||!keys||!locked||!keyboard_output)return;
     xkb_keysym_t sym=xkb_state_key_get_one_sym(keys,code+8);
     bool ctrl=xkb_state_mod_name_is_active(keys,XKB_MOD_NAME_CTRL,XKB_STATE_MODS_EFFECTIVE);
     bool shift=xkb_state_mod_name_is_active(keys,XKB_MOD_NAME_SHIFT,XKB_STATE_MODS_EFFECTIVE);
@@ -539,22 +833,16 @@ static void key(void *d,struct wl_keyboard *k,uint32_t serial,uint32_t time,uint
         }else if(sym==XKB_KEY_Page_Up&&review_page>0){
             review_page--;dirty=true;
         }
-    }else if(finished){if(sym==XKB_KEY_Return||sym==XKB_KEY_Escape)exiting=true;}
-    else if(ctrl&&shift&&(sym==XKB_KEY_Q||sym==XKB_KEY_q)){
-        if(!strcmp(notice,"Press Ctrl+Shift+Q again to end Administration and interrupt its commands."))exiting=true;
-        else notice="Press Ctrl+Shift+Q again to end Administration and interrupt its commands.";
+    }else if(terminal_shortcut(sym,ctrl,shift,alt)){
+        /* Local controls are consumed before sending any bytes to the PTY. */
+    }else if(finished){
+        if(terminal_key(sym)==VTERM_KEY_ENTER||sym==XKB_KEY_Escape)exiting=true;
     }else{
         if(!synthesizing_repeat&&repeat_rate>0&&xkb_keymap_key_repeats(keymap,code+8)){
             repeat_code=code;repeat_due=milliseconds()+repeat_delay;repeating=true;
         }
         VTermModifier mod=(ctrl?VTERM_MOD_CTRL:0)|(alt?VTERM_MOD_ALT:0)|(shift?VTERM_MOD_SHIFT:0);
-        VTermKey vk=VTERM_KEY_NONE;
-        switch(sym){case XKB_KEY_Return:vk=VTERM_KEY_ENTER;break;case XKB_KEY_BackSpace:vk=VTERM_KEY_BACKSPACE;break;
-        case XKB_KEY_Tab:vk=VTERM_KEY_TAB;break;case XKB_KEY_Escape:vk=VTERM_KEY_ESCAPE;break;
-        case XKB_KEY_Up:vk=VTERM_KEY_UP;break;case XKB_KEY_Down:vk=VTERM_KEY_DOWN;break;
-        case XKB_KEY_Left:vk=VTERM_KEY_LEFT;break;case XKB_KEY_Right:vk=VTERM_KEY_RIGHT;break;
-        case XKB_KEY_Home:vk=VTERM_KEY_HOME;break;case XKB_KEY_End:vk=VTERM_KEY_END;break;
-        case XKB_KEY_Delete:vk=VTERM_KEY_DEL;break;case XKB_KEY_Page_Up:vk=VTERM_KEY_PAGEUP;break;case XKB_KEY_Page_Down:vk=VTERM_KEY_PAGEDOWN;break;}
+        VTermKey vk=terminal_key(sym);
         if(vk!=VTERM_KEY_NONE)vterm_keyboard_key(terminal,vk,mod);
         else {uint32_t point=xkb_keysym_to_utf32(sym);if(point)vterm_keyboard_unichar(terminal,point,mod);}
     }
@@ -573,7 +861,7 @@ static void pointer_motion(void *d,struct wl_pointer *p,uint32_t time,wl_fixed_t
     if(hover!=cancel_hover){cancel_hover=hover;dirty=true;}
 }
 static void pointer_enter(void *d,struct wl_pointer *p,uint32_t serial,struct wl_surface *s,wl_fixed_t x,wl_fixed_t y){
-    (void)serial;pointer_output=NULL;for(int i=0;i<MAX_OUTPUTS;i++)if(outputs[i].surface==s)pointer_output=&outputs[i];pointer_motion(d,p,0,x,y);
+    (void)serial;pointer_output=find_output(s);wheel_delta=0;pointer_motion(d,p,0,x,y);
 }
 static void pointer_leave(void *d,struct wl_pointer *p,uint32_t serial,struct wl_surface *s){(void)d;(void)p;(void)serial;(void)s;pointer_output=NULL;end_hover=false;approve_hover=false;cancel_hover=false;dirty=true;}
 static void pointer_button(void *d,struct wl_pointer *p,uint32_t serial,uint32_t time,uint32_t button,uint32_t state){
@@ -586,16 +874,21 @@ static void pointer_button(void *d,struct wl_pointer *p,uint32_t serial,uint32_t
             &&pointer_y>=pointer_output->approve_y&&pointer_y<=pointer_output->approve_y+48){
         advance_review(pointer_output);
     }
-    if(button==0x110&&state==WL_POINTER_BUTTON_STATE_RELEASED&&end_hover){
-        if(!reviewed||finished||!strcmp(notice,"Press Ctrl+Shift+Q again to end Administration and interrupt its commands."))exiting=true;
-        else notice="Press Ctrl+Shift+Q again to end Administration and interrupt its commands.";
-        dirty=true;
-    }
+    if(button==0x110&&state==WL_POINTER_BUTTON_STATE_RELEASED&&locked&&end_hover)request_end();
 }
-static void pointer_axis(void *d,struct wl_pointer *p,uint32_t time,uint32_t axis,wl_fixed_t value){(void)d;(void)p;(void)time;(void)axis;(void)value;}
+static void pointer_axis(void *d,struct wl_pointer *p,uint32_t time,uint32_t axis,wl_fixed_t value){
+    (void)d;(void)p;(void)time;
+    if (axis != WL_POINTER_AXIS_VERTICAL_SCROLL || !locked || !reviewed || !pointer_output ||
+        alternate_screen || end_pending || pointer_y < TERMINAL_TOP ||
+        pointer_y >= pointer_output->height - 60) return;
+    wheel_delta -= wl_fixed_to_double(value);
+    int lines = (int)(wheel_delta / 10);
+    wheel_delta -= lines * 10;
+    scroll_history(lines);
+}
 static void pointer_frame(void *d,struct wl_pointer *p){(void)d;(void)p;}
 static void pointer_source(void *d,struct wl_pointer *p,uint32_t source){(void)d;(void)p;(void)source;}
-static void pointer_stop(void *d,struct wl_pointer *p,uint32_t time,uint32_t axis){(void)d;(void)p;(void)time;(void)axis;}
+static void pointer_stop(void *d,struct wl_pointer *p,uint32_t time,uint32_t axis){(void)d;(void)p;(void)time;if(axis==WL_POINTER_AXIS_VERTICAL_SCROLL)wheel_delta=0;}
 static void pointer_discrete(void *d,struct wl_pointer *p,uint32_t axis,int32_t discrete){(void)d;(void)p;(void)axis;(void)discrete;}
 static const struct wl_pointer_listener pointer_listener={.enter=pointer_enter,.leave=pointer_leave,.motion=pointer_motion,.button=pointer_button,.axis=pointer_axis,.frame=pointer_frame,.axis_source=pointer_source,.axis_stop=pointer_stop,.axis_discrete=pointer_discrete};
 static void capabilities(void *d,struct wl_seat *s,uint32_t caps){
@@ -606,9 +899,14 @@ static void capabilities(void *d,struct wl_seat *s,uint32_t caps){
 static void seat_name(void *d,struct wl_seat *s,const char *name){(void)d;(void)s;(void)name;}
 static const struct wl_seat_listener seat_listener={capabilities,seat_name};
 static void configure(void *data,struct ext_session_lock_surface_v1 *s,uint32_t serial,uint32_t width,uint32_t height){
-    struct output *out=data;out->width=width;out->height=height;ext_session_lock_surface_v1_ack_configure(s,serial);
-    if(keyboard_output==out)resize_terminal(out);
-    if(!reviewed)refresh_review_layout();
+    struct output *out=data;
+    if (width < 64 || height < 64 || width > 8192 || height > 8192) fail("unsupported output geometry");
+    out->width=width;out->height=height;out->can_review=false;
+    cancel_frame(out);
+    ext_session_lock_surface_v1_ack_configure(s,serial);
+    resize_terminal();
+    if (!reviewed) refresh_review_layout();
+    out->needs_paint = true;
     paint(out);dirty=true;
 }
 static const struct ext_session_lock_surface_v1_listener surface_listener={configure};
@@ -621,10 +919,29 @@ static void global(void *d,struct wl_registry *reg,uint32_t name,const char *int
     else if(!strcmp(interface,ext_session_lock_manager_v1_interface.name))manager=wl_registry_bind(reg,name,&ext_session_lock_manager_v1_interface,1);
     else if(!strcmp(interface,wl_output_interface.name))for(int i=0;i<MAX_OUTPUTS;i++)if(!outputs[i].output){outputs[i].name=name;outputs[i].output=wl_registry_bind(reg,name,&wl_output_interface,1);if(lock)make_surface(&outputs[i]);break;}
 }
-static void remove_global(void *d,struct wl_registry *reg,uint32_t name){(void)d;(void)reg;for(int i=0;i<MAX_OUTPUTS;i++)if(outputs[i].name==name){if(outputs[i].lock_surface)ext_session_lock_surface_v1_destroy(outputs[i].lock_surface);if(outputs[i].surface)wl_surface_destroy(outputs[i].surface);wl_output_destroy(outputs[i].output);
-    if(pointer_output==&outputs[i])pointer_output=NULL;
-    if(keyboard_output==&outputs[i])keyboard_output=NULL;
-    memset(&outputs[i],0,sizeof(outputs[i]));if(!reviewed)refresh_review_layout();dirty=true;}}
+static void remove_global(void *d,struct wl_registry *reg,uint32_t name){
+    (void)d;(void)reg;
+    for(int i=0;i<MAX_OUTPUTS;i++)if(outputs[i].name==name){
+        struct output *out = &outputs[i];
+        if (pointer_output == out) {
+            pointer_output = NULL;
+            end_hover = approve_hover = cancel_hover = false;
+        }
+        if (keyboard_output == out) {
+            keyboard_output = NULL;
+            repeating = false;
+        }
+        cancel_frame(out);
+        if(out->lock_surface)ext_session_lock_surface_v1_destroy(out->lock_surface);
+        if(out->surface)wl_surface_destroy(out->surface);
+        wl_output_destroy(out->output);
+        memset(out,0,sizeof(*out));
+        resize_terminal();
+        if (!reviewed) refresh_review_layout();
+        dirty = true;
+        break;
+    }
+}
 static const struct wl_registry_listener registry_listener={global,remove_global};
 static void secure(void *d,struct ext_session_lock_v1 *l){
     (void)d;(void)l;locked=true;dirty=true;
@@ -635,8 +952,12 @@ static const struct ext_session_lock_v1_listener lock_listener={secure,rejected}
 static void release_surface(void) {
     if(locked)ext_session_lock_v1_unlock_and_destroy(lock);
     else if(lock)ext_session_lock_v1_destroy(lock);
-    lock=NULL;locked=false;keyboard_output=NULL;pointer_output=NULL;
+    lock=NULL;locked=false;
+    keyboard_output=pointer_output=NULL;
+    repeating=false;
+    end_hover=approve_hover=cancel_hover=false;
     for(int i=0;i<MAX_OUTPUTS;i++)if(outputs[i].surface){
+        cancel_frame(&outputs[i]);
         ext_session_lock_surface_v1_destroy(outputs[i].lock_surface);
         wl_surface_destroy(outputs[i].surface);outputs[i].lock_surface=NULL;outputs[i].surface=NULL;
     }
@@ -669,10 +990,18 @@ int main(int argc,char **argv){
         static time_t heartbeat;
         time_t now=time(NULL);
         if(heartbeat!=now){heartbeat=now;if(write(4,"LIVE\n",5)!=5)exiting=true;}
-        if(cache_requested){cache_requested=0;if(child>0)kill(child,SIGURG);invalidate_cache();}
+        if(cache_requested){
+            cache_requested=0;
+            if(input_length){interrupted=1;break;}
+            clear_history(NULL);
+            if(child>0)kill(child,SIGURG);
+            invalidate_cache();
+        }
         if(pause_requested && !paused){
             repeating=false;
             if(input_length){interrupted=1;break;}
+            clear_history(NULL);
+            end_pending=false;
             pause_requested=0;if(child>0)kill(child,SIGURG);invalidate_cache();release_surface();paused=true;
             if(write(4,"PAUSED\n",7)!=7)exiting=true;
         }
@@ -683,20 +1012,23 @@ int main(int argc,char **argv){
         }
         if(!reviewed && milliseconds()-request_started>=REVIEW_TIMEOUT_MS)
             for(int i=0;i<MAX_OUTPUTS;i++)if(outputs[i].can_review){dirty=true;break;}
-        if(dirty){for(int i=0;i<MAX_OUTPUTS;i++)if(outputs[i].surface)paint(&outputs[i]);dirty=false;}
+        if(dirty){
+            for(int i=0;i<MAX_OUTPUTS;i++)if(outputs[i].surface)outputs[i].needs_paint=true;
+            dirty=false;
+        }
+        for(int i=0;i<MAX_OUTPUTS;i++)if(outputs[i].surface)paint(&outputs[i]);
         while(wl_display_prepare_read(display)!=0)if(wl_display_dispatch_pending(display)<0)goto done;
         wl_display_flush(display);
-        struct pollfd fds[2]={{wl_display_get_fd(display),POLLIN,0},{pty_fd,POLLIN|(!paused&&input_length?POLLOUT:0),0}};
+        struct pollfd fds[2] = {
+            {wl_display_get_fd(display), POLLIN, 0},
+            {pty_fd, POLLIN | (!paused && input_length ? POLLOUT : 0), 0},
+        };
         int count=poll(fds,pty_fd>=0?2:1,repeating?16:100);
         if(count<0){wl_display_cancel_read(display);if(errno==EINTR)continue;break;}
         if(fds[0].revents&POLLIN){if(wl_display_read_events(display)<0)break;wl_display_dispatch_pending(display);}else wl_display_cancel_read(display);
         if(fds[0].revents&(POLLERR|POLLHUP))break;
-        if(pty_fd>=0&&fds[1].revents&(POLLIN|POLLHUP)){
-            char bytes[8192];ssize_t size=read(pty_fd,bytes,sizeof(bytes));
-            if(size>0){vterm_input_write(terminal,bytes,size);vterm_screen_flush_damage(screen);dirty=true;}
-            else if(size==0||(size<0&&errno==EIO)){finished=true;close(pty_fd);pty_fd=-1;notice="Administration finished. Press Enter or Escape to return to your desktop.";dirty=true;}
-        }
-        if(!paused&&!interrupted&&pty_fd>=0&&fds[1].revents&POLLOUT)flush_terminal_input();
+        if(pty_fd>=0 && (fds[1].revents&(POLLIN|POLLHUP))) read_pty();
+        if(!paused && !interrupted && pty_fd>=0 && (fds[1].revents&POLLOUT)) flush_terminal_input();
     }
 done:
     /* The root owner tears down the private workload and cache after return.
@@ -706,6 +1038,7 @@ done:
     wl_display_flush(display);wl_display_roundtrip(display);wl_display_disconnect(display);
     explicit_bzero(input_queue,sizeof(input_queue));
     if(pty_fd>=0)close(pty_fd);
+    clear_history(NULL);
     if(terminal)vterm_free(terminal);
     if(review_text)g_ptr_array_free(review_text,TRUE);
     if(keys)xkb_state_unref(keys);

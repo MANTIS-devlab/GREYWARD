@@ -72,16 +72,22 @@ class FileIconFamily(unittest.TestCase):
         self.assertIn('application-vnd.oasis.opendocument.text',model['mimeTypes'])
         self.assertIn('drive-removable-media-usb',model['objects'])
 
-    def test_resource_overlay_is_icon_only_and_source_patch_closure_is_pinned(self):
+    def test_compiled_icon_catalog_and_source_patch_closure_are_pinned(self):
         launcher=(ROOT/'environment/session/desktop/strata-launcher').read_text()
-        self.assertIn('export G_RESOURCE_OVERLAYS=/io/github/lgse/Strata/icons=/usr/share/greyward/files/strata-resources/icons',launcher)
-        self.assertNotIn('/io/github/lgse/Strata=',launcher)
+        self.assertIn('STRATA_PREVIEW_SANDBOX=oneshot', launcher)
+        self.assertNotIn('G_RESOURCE_OVERLAYS', launcher)
         spec=(ROOT/'packaging/greyward-files/greyward-files.spec').read_text()
         self.assertIn('Built executable changed during packaging',spec)
         self.assertIn('cargo build --release --frozen --offline',spec)
-        self.assertIn('--test greyward_native_icons',spec)
+        self.assertIn('crates/strata-kit/icons/greyward', spec)
+        self.assertIn('-p strata-kit --lib -- icons::lucide', spec)
         source=json.loads((ROOT/'packaging/greyward-files/source.json').read_text())
-        self.assertEqual(set(source['sourcePatches']),{'strata-preview-mode.patch','strata-native-icons.patch','strata-scan-properties.patch'})
+        self.assertEqual(set(source['sourcePatches']), {
+            'strata-native-icons.patch',
+            'strata-preview-mode.patch',
+            'strata-scan-properties.patch',
+            'strata-window-controls.patch',
+        })
         for name,digest in source['sourcePatches'].items():
             patch=(ROOT/'packaging/greyward-files'/name).read_bytes().replace(b'\r\n',b'\n')
             self.assertEqual(hashlib.sha256(patch).hexdigest(),digest,name)

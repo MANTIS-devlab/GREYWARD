@@ -1,53 +1,119 @@
---- a/src/ui/browser/properties.rs
-+++ b/src/ui/browser/properties.rs
-@@ -15,6 +15,7 @@
- };
- use gtk::prelude::*;
- use gtk::{gio, glib};
-+use glib::variant::ToVariant;
- use std::cell::Cell;
- use std::rc::Rc;
- use std::time::{Duration, Instant};
-@@ -162,6 +163,34 @@
+--- a/crates/strata-app/src/properties.rs
++++ b/crates/strata-app/src/properties.rs
+@@ -11,6 +11,7 @@
+ 
+ use std::path::Path;
+ 
++use gio::glib::variant::ToVariant;
+ use gio::prelude::*;
+ use rune::Tx;
+ use strata_components::{contract::EntryKind, dialog::EntryIcon};
+@@ -43,6 +44,7 @@
+ #[derive(Default)]
+ struct Tasks {
+     info: Option<glib::JoinHandle<()>>,
++    scan: Option<glib::JoinHandle<()>>,
+     measure: Option<glib::JoinHandle<()>>,
+     media: media::ActiveLoad,
+ }
+@@ -50,6 +52,9 @@
+ impl Tasks {
+     fn abort_all(&mut self) {
+         if let Some(handle) = self.info.take() {
++            handle.abort();
++        }
++        if let Some(handle) = self.scan.take() {
+             handle.abort();
+         }
+         if let Some(handle) = self.measure.take() {
+@@ -81,6 +86,7 @@
+     modified_unix_seconds: Option<i64>,
+     modified: String,
+     opens_with: String,
++    greyward_scan: Option<(String, String)>,
+     hidden: String,
+     copied: bool,
+     media: media::Section,
+@@ -446,6 +452,7 @@
+         generation,
+         state.later.clone(),
+     );
++    let scan_path = location.native_path().and_then(|path| path.to_str().map(str::to_owned));
+     state.dialog = Some(Dialog::Single(Box::new(Single {
+         generation,
+         location: location.clone(),
+@@ -461,6 +468,7 @@
+         modified_unix_seconds,
+         modified,
+         opens_with: "—".to_owned(),
++        greyward_scan: scan_path.as_ref().map(|_| ("Loading…".to_owned(), String::new())),
+         hidden: tr(if name.starts_with('.') { "Yes" } else { "No" }),
+         name,
+         copied: false,
+@@ -477,6 +485,7 @@
+         ));
      }
-     parent.append(&row);
-     value
-+}
-+
-+fn scan_receipt_row(parent: &gtk::Box, location: &Location) {
-+    let Some(path) = location.native_path() else { return; };
-+    let path = path.to_string_lossy().into_owned();
-+    let label = properties_row(parent, "GREYWARD SCAN", "Loading scan information…");
-+    label.set_wrap(true);
-+    label.set_max_width_chars(54);
-+    let label = label.downgrade();
-+    glib::MainContext::default().spawn_local(async move {
-+        let text = async {
-+            let connection = gio::bus_get_future(gio::BusType::Session).await.ok()?;
-+            let reply = connection.call_future(
-+                Some("systems.mantis.greyward.SecurityContext1"),
-+                "/systems/mantis/greyward/SecurityContext1",
-+                "systems.mantis.greyward.SecurityContext1", "GetFileScanInfo",
-+                Some(&(path,).to_variant()), None, gio::DBusCallFlags::NONE, 4000,
-+            ).await.ok()?;
-+            let (raw,) = reply.get::<(String,)>()?;
-+            let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
-+            let state = value["state"].as_str().unwrap_or("UNAVAILABLE");
-+            let validity = value["validity"].as_str().unwrap_or("UNKNOWN");
-+            let detail = value["detail"].as_str().unwrap_or("No current scan result.");
-+            let when = value["scanned_at"].as_str().unwrap_or("");
-+            Some(format!("{state} · {validity}\n{detail}\n{when}"))
-+        }.await.unwrap_or_else(|| "Scan information unavailable".to_owned());
-+        if let Some(label) = label.upgrade() { label.set_text(&text); }
-+    });
+     state.tasks.info = Some(spawn_info_query(state.later.clone(), generation, location));
++    state.tasks.scan = scan_path.map(|path| spawn_scan_query(state.later.clone(), generation, path));
  }
  
- fn properties_size_row(parent: &gtk::Box, value: &str, spinner: &gtk::Spinner) -> gtk::Label {
-@@ -504,6 +533,7 @@
-                     _ => None,
-                 }),
-         );
-+        scan_receipt_row(&details, &location);
-         let opens_with = properties_row(&details, "OPENS WITH", "—");
-         let hidden = properties_row(
-             &details,
+ fn initial_size_text(entry: Option<&FileEntry>, measuring: bool) -> String {
+@@ -573,6 +582,46 @@
+     })
+ }
+ 
++fn spawn_scan_query(later: Later<App>, generation: u64, path: String) -> glib::JoinHandle<()> {
++    glib::MainContext::default().spawn_local(async move {
++        let receipt = async {
++            let bus = gio::bus_get_future(gio::BusType::Session).await.ok()?;
++            let reply = bus.call_future(
++                Some("systems.mantis.greyward.SecurityContext1"),
++                "/systems/mantis/greyward/SecurityContext1",
++                "systems.mantis.greyward.SecurityContext1",
++                "GetFileScanInfo",
++                Some(&(path,).to_variant()),
++                None,
++                gio::DBusCallFlags::NONE,
++                4000,
++            ).await.ok()?;
++            let (raw,) = reply.get::<(String,)>()?;
++            let receipt: serde_json::Value = serde_json::from_str(&raw).ok()?;
++            let state = receipt["state"].as_str().unwrap_or("UNAVAILABLE");
++            let validity = receipt["validity"].as_str().unwrap_or("UNKNOWN");
++            let detail = receipt["detail"].as_str().unwrap_or("No current scan result.");
++            let checked = receipt["scanned_at"].as_str().unwrap_or("");
++            let description = if checked.is_empty() {
++                detail.to_owned()
++            } else {
++                format!("{detail} · {checked}")
++            };
++            Some((format!("{state} · {validity}"), description))
++        }.await.unwrap_or_else(|| ("Scan information unavailable".to_owned(), String::new()));
++        later.then(move |app: &mut App, _: &mut Tx| {
++            let Some(Dialog::Single(single)) = app.properties.dialog.as_mut() else {
++                return false;
++            };
++            if single.generation != generation {
++                return false;
++            }
++            single.greyward_scan = Some(receipt);
++            true
++        });
++    })
++}
++
+ fn apply_info(app: &mut App, generation: u64, info: &gio::FileInfo) -> bool {
+     let Some(Dialog::Single(single)) = app.properties.dialog.as_mut() else {
+         return false;
+--- a/crates/strata-app/src/properties/view.rs
++++ b/crates/strata-app/src/properties/view.rs
+@@ -275,6 +275,9 @@
+         DetailRow::new(&tr("HIDDEN"), &single.hidden).build(look),
+         DetailRow::new(&tr("properties.pinned"), &pinned).build(look),
+     ]);
++    if let Some((state, detail)) = &single.greyward_scan {
++        lines.push(DetailRow::new("GREYWARD SCAN", state).description(detail).build(look));
++    }
+     rows::details(look, format!("{key}-general"), lines)
+ }
+ 

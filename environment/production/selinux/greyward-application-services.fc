@@ -1,0 +1,8 @@
+/usr/libexec/greyward-application-security-workflows -- gen_context(system_u:object_r:greyward_workflows_exec_t,s0)
+/usr/libexec/greyward-clamav-scan -- gen_context(system_u:object_r:greyward_scan_exec_t,s0)
+/usr/libexec/greyward-scan-parser -- gen_context(system_u:object_r:greyward_scan_parser_exec_t,s0)
+/var/lib/greyward/application-security(/.*)? gen_context(system_u:object_r:greyward_workflows_state_t,s0)
+/run/greyward-application-security(/.*)? gen_context(system_u:object_r:greyward_workflows_run_t,s0)
+/var/lib/greyward/(telemetry|quarantine|file-security)(/.*)? gen_context(system_u:object_r:greyward_scan_state_t,s0)
+/run/greyward-file-security(/.*)? gen_context(system_u:object_r:greyward_scan_run_t,s0)
+/run/greyward-file-security/parser(/.*)? gen_context(system_u:object_r:greyward_scan_parser_tmp_t,s0)

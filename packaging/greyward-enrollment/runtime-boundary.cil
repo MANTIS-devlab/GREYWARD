@@ -1,4 +1,11 @@
 ; Matched root-service transport and managed-worker boundary; no login mapping.
+; Kernel credential readback needs proc metadata but cannot attach to peers.
+(deny greyward_workflows_t domain (process (ptrace)))
+(neverallow greyward_workflows_t domain (process (ptrace)))
+; RequestSessionLock validates the local greetd leader and its executable.
+; Only metadata is needed for these two checks in desktop/session.py.
+(allow greyward_workflows_t xdm_exec_t (file (getattr)))
+(allow greyward_workflows_t xdm_t (process (getattr)))
 ; Unenrolled host applications must not inspect or inject into managed workers.
 ; Keep compositor SCM_RIGHTS frame transport separate from /proc inspection.
 (deny unconfined_t greyward_guard_t (file (read write append)))

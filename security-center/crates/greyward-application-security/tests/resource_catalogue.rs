@@ -7,7 +7,10 @@ use std::fs;
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+
+static NEXT_HOME: AtomicU64 = AtomicU64::new(0);
 
 struct Home(PathBuf);
 impl Home {
@@ -16,8 +19,11 @@ impl Home {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = PathBuf::from("/var/tmp")
-            .join(format!("greyward-catalogue-{}-{nonce}", std::process::id()));
+        let sequence = NEXT_HOME.fetch_add(1, Ordering::Relaxed);
+        let path = PathBuf::from("/var/tmp").join(format!(
+            "greyward-catalogue-{}-{nonce}-{sequence}",
+            std::process::id()
+        ));
         fs::create_dir(&path).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
         Self(path)

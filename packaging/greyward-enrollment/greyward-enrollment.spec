@@ -1,10 +1,20 @@
 Name: greyward-application-enrollment
 Version: 0.1.0
-Release: 94%{?dist}
+Release: 104%{?dist}
 Summary: GREYWARD protected-session installation inputs
 License: GPL-2.0-only AND GPL-3.0-only AND MIT
 Source0: %{name}-%{version}.tar.gz
+%if 0%{?fedora} == 45
+Source1: labwc-0.20.3-greyward.tar
+%global greyward_labwc_sha256 f0ff6e318961c3547e2d13c9d299a477118a194ada0be7dd6e03f5a15fa5bba1
+%global greyward_labwc_commit 812de72967c11f7cded9644e43f3ef96d7dea4e1
+%global greyward_wlroots_abi 0.20
+%else
 Source1: labwc-0.9.6-canonical.tar
+%global greyward_labwc_sha256 67fe996c4e5afd855fdbfbc3af0b05245667ec97666f463472a1961b46047f48
+%global greyward_labwc_commit 12987307a5de32db5acbb3f59d41277373ab969e
+%global greyward_wlroots_abi 0.19
+%endif
 # The receipt identifies the exact private executable. Preserve these bytes
 # through RPM processing instead of hashing an ELF that brp later strips.
 %global debug_package %{nil}
@@ -12,9 +22,15 @@ Source1: labwc-0.9.6-canonical.tar
 BuildRequires: gcc
 BuildRequires: meson
 BuildRequires: ninja-build
-BuildRequires: selinux-policy-devel = 44.11-1.fc44
+%if 0%{?fedora} == 45
+%global greyward_selinux_version 45.28-1.fc45
+%{!?greyward_dms_dependency:%global greyward_dms_dependency 2.0.0-9}
+%else
+%global greyward_selinux_version 44.11-1.fc44
+%endif
+BuildRequires: selinux-policy-devel = %{greyward_selinux_version}
 BuildRequires: python3
-BuildRequires: pkgconfig(wlroots-0.19)
+BuildRequires: pkgconfig(wlroots-%{greyward_wlroots_abi})
 BuildRequires: pkgconfig(wayland-server)
 BuildRequires: pkgconfig(wayland-protocols)
 BuildRequires: pkgconfig(xkbcommon)
@@ -29,11 +45,11 @@ BuildRequires: pkgconfig(libsfdo-desktop)
 BuildRequires: pkgconfig(libsfdo-icon)
 BuildRequires: gettext
 BuildRequires: pkgconfig(cmocka)
-Requires: greyward-application-security-experimental = 0.1.0-89%{?dist}
+Requires: greyward-application-security-experimental = 0.1.0-96%{?dist}
 %{!?greyward_dms_dependency:%global greyward_dms_dependency 1.6.2-26}
 Requires: greyward-dms = %{greyward_dms_dependency}%{?dist}
 Requires: greyward-session >= 0.1.0-10
-Requires: selinux-policy-targeted = 44.11-1.fc44
+Requires: selinux-policy-targeted = %{greyward_selinux_version}
 Requires: flatpak-selinux
 Requires: greetd-selinux
 Requires: policycoreutils-python-utils
@@ -50,16 +66,22 @@ Generic Flatpak sensitive-resource grants are not supplied.
 
 %prep
 %autosetup
-printf '67fe996c4e5afd855fdbfbc3af0b05245667ec97666f463472a1961b46047f48  %{SOURCE1}\n' | sha256sum --check --strict
+printf '%{greyward_labwc_sha256}  %{SOURCE1}\n' | sha256sum --check --strict
 mkdir compositor
 tar -xf %{SOURCE1} -C compositor
+%if 0%{?fedora} != 45
 patch --batch --fuzz=0 -d compositor -p1 < security-center/packaging/application-security/desktop/labwc-protected-input.patch
 patch --batch --fuzz=0 -d compositor -p1 < security-center/packaging/application-security/desktop/labwc-administration-indicator.patch
 patch --batch --fuzz=0 -d compositor -p1 < security-center/packaging/application-security/desktop/labwc-screenshot.patch
 patch --batch --fuzz=0 -d compositor -p1 < security-center/packaging/application-security/desktop/labwc-session-lock-output-focus.patch
+%endif
 
 %build
+%if 0%{?fedora} == 45
+meson setup compositor/build compositor --buildtype=release --wrap-mode=nofallback -Dman-pages=disabled -Dtest=enabled -Dxwayland=disabled
+%else
 meson setup compositor/build compositor --buildtype=release --wrap-mode=nofallback -Dman-pages=disabled -Dtest=enabled
+%endif
 ninja -C compositor/build -j2
 mkdir policy
 for source in environment/production/selinux/greyward-application-*.te environment/production/selinux/greyward-administration.te environment/production/selinux/greyward-application-*.fc environment/production/selinux/greyward-administration.fc; do
@@ -73,8 +95,8 @@ python3 - <<'PY'
 import hashlib,json,pathlib
 binary=pathlib.Path('compositor/build/labwc')
 pathlib.Path('inputs.json').write_text(json.dumps({'schema':'greyward.enrollment-inputs/v1',
- 'labwcCommit':'12987307a5de32db5acbb3f59d41277373ab969e',
- 'labwcSourceSha256':'67fe996c4e5afd855fdbfbc3af0b05245667ec97666f463472a1961b46047f48',
+ 'labwcCommit':'%{greyward_labwc_commit}',
+ 'labwcSourceSha256':'%{greyward_labwc_sha256}',
  'labwcSha256':hashlib.sha256(binary.read_bytes()).hexdigest(),
  'screenshotPatchSha256':hashlib.sha256(pathlib.Path('security-center/packaging/application-security/desktop/labwc-screenshot.patch').read_bytes()).hexdigest(),
  'lockFocusPatchSha256':hashlib.sha256(pathlib.Path('security-center/packaging/application-security/desktop/labwc-session-lock-output-focus.patch').read_bytes()).hexdigest()},indent=2)+'\n')
@@ -87,7 +109,17 @@ python3 -m py_compile packaging/greyward-enrollment/migrate-dms-shell.py
 python3 -m py_compile packaging/greyward-enrollment/migrate-screenshot.py
 bash -n packaging/greyward-enrollment/build.sh
 
+%if 0%{?fedora} == 45
+python3 -m py_compile packaging/greyward-enrollment/sync-auth-dbus.py
+%endif
+
 %install
+%if 0%{?fedora} == 45
+install -Dm0555 packaging/greyward-enrollment/sync-auth-dbus.py %{buildroot}%{_libexecdir}/greyward-sync-auth-dbus
+install -Dm0644 packaging/greyward-enrollment/greyward-sync-auth-dbus.service %{buildroot}%{_unitdir}/greyward-sync-auth-dbus.service
+mkdir -p %{buildroot}%{_unitdir}/greetd.service.wants
+ln -s ../greyward-sync-auth-dbus.service %{buildroot}%{_unitdir}/greetd.service.wants/greyward-sync-auth-dbus.service
+%endif
 base=%{buildroot}%{_datadir}/greyward-application-security/enrollment
 install -d "$base/policy"
 # Retain the exact public compiler inputs for source-aware ISO staging.
@@ -96,6 +128,7 @@ install -Dm0444 security-center/packaging/application-security/desktop/labwc-scr
 install -Dm0444 security-center/packaging/application-security/desktop/labwc-session-lock-output-focus.patch "$base/patches/labwc-session-lock-output-focus.patch"
 install -Dm0755 packaging/greyward-enrollment/migrate-screenshot.py %{buildroot}/usr/libexec/greyward-migrate-screenshot
 install -m0444 policy/*.pp environment/production/selinux/greyward-application-auth.cil environment/production/selinux/greyward-application-metadata.cil environment/production/selinux/greyward-administration.cil packaging/greyward-enrollment/runtime-boundary.cil "$base/policy/"
+install -m0444 packaging/greyward-enrollment/dbus-service-contexts.conf "$base/policy/"
 install -m0444 inputs.json "$base/"
 install -m0444 packaging/greyward-enrollment/installer-accounts.py "$base/"
 install -Dm0555 packaging/greyward-enrollment/enroll.py %{buildroot}%{_libexecdir}/greyward-enrollment
@@ -106,6 +139,11 @@ install -Dm0644 security-center/packaging/application-security/greyward-maintena
 install -Dm0644 security-center/packaging/application-security/greyward-maintenance-console.service %{buildroot}%{_unitdir}/greyward-maintenance-console.service
 
 %files
+%if 0%{?fedora} == 45
+%{_libexecdir}/greyward-sync-auth-dbus
+%{_unitdir}/greyward-sync-auth-dbus.service
+%{_unitdir}/greetd.service.wants/greyward-sync-auth-dbus.service
+%endif
 /usr/libexec/greyward-migrate-screenshot
 %license compositor/LICENSE
 %{_datadir}/greyward-application-security/enrollment/
@@ -117,6 +155,17 @@ install -Dm0644 security-center/packaging/application-security/greyward-maintena
 %{_unitdir}/greyward-maintenance-console.service
 
 %changelog
+* Sat Dec 12 2026 GREYWARD Packaging <packaging@mantis.systems> - 0.1.0-104
+- Reconcile the protected D-Bus copy before greetd on Fedora 45.
+
+* Sat Dec 12 2026 MANTIS SYSTEMS - 0.1.0-103
+- Permit greetd identity checks for the protected lock shortcut.
+
+* Sat Dec 12 2026 MANTIS SYSTEMS - 0.1.0-102
+- Require the protected-login boot marker and scoped DMS search path.
+* Tue Dec 08 2026 MANTIS SYSTEMS - 0.1.0-96
+- Stage GREYWARD Fedora 45 ISO service confinement and journal evidence.
+
 * Sat Nov 07 2026 MANTIS SYSTEMS - 0.1.0-92
 - Keep protected keyboard focus on an enabled lock output after output power changes.
 

@@ -46,6 +46,8 @@ class OfficeChannelStaging(unittest.TestCase):
             self.assertEqual([repo[k] for k in ('enabled', 'gpgcheck', 'repo_gpgcheck')], ['1', '1', '1'])
             self.assertEqual(repo['includepkgs'], channel.PACKAGES)
             self.assertEqual(repo['mirrorlist'], channel.MIRRORLIST)
+            self.assertIn('/channel/f44-$basearch/', repo['mirrorlist'])
+            self.assertNotIn('$releasever', repo['mirrorlist'])
             self.assertNotIn('baseurl', repo)
             self.assertEqual((offline / 'keys' / channel.KEY).read_bytes(), (source / 'keys' / channel.KEY).read_bytes())
             # The builder's online resolver must not receive this feed.

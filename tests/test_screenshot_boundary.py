@@ -58,7 +58,7 @@ class ScreenshotNativeTests(unittest.TestCase):
             with tarfile.open(ARCHIVE) as archive:
                 archive.extractall(source, filter='data')
             for name in ('labwc-protected-input.patch', 'labwc-administration-indicator.patch',
-                         'labwc-screenshot.patch'):
+                         'labwc-screenshot.patch', 'labwc-session-lock-output-focus.patch'):
                 contents = (ROOT / 'security-center/packaging/application-security/desktop' / name).read_bytes().replace(b'\r\n', b'\n')
                 result = subprocess.run(['patch', '--batch', '--fuzz=0', '-p1'], cwd=source,
                                         input=contents, capture_output=True, timeout=10)

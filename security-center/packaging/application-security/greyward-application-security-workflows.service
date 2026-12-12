@@ -7,7 +7,8 @@ Conflicts=greyward-application-security.service
 [Service]
 Type=dbus
 BusName=systems.mantis.greyward.ApplicationSecurity1
-ExecStart=/usr/libexec/greyward-application-security --workflows
+ExecStart=/usr/libexec/greyward-application-security-workflows --workflows
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_READ_SEARCH CAP_SYS_PTRACE
 User=root
 Group=root
 UMask=0077
@@ -20,13 +21,15 @@ RuntimeDirectoryPreserve=yes
 # workload's mount namespace. Broker scratch contains only fixed inputs.
 NoNewPrivileges=yes
 ProtectKernelTunables=yes
+# Only the kernel access-vector query is writable inside the broker sandbox.
+ReadWritePaths=/sys/fs/selinux/access
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
 RestrictAddressFamilies=AF_UNIX
 RestrictRealtime=yes
 LockPersonality=yes
 SystemCallArchitectures=native
-SystemCallFilter=~@reboot @swap @raw-io @obsolete
+SystemCallFilter=~@reboot @swap @raw-io @obsolete ptrace process_vm_readv process_vm_writev pidfd_getfd
 TasksMax=64
 MemoryHigh=256M
 MemoryMax=512M

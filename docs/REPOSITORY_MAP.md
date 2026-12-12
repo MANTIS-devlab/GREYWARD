@@ -1,16 +1,24 @@
 # GREYWARD repository map
 
-[0.5.6 Sophon notes](patch-notes/0.5.6-sophon.md) own the current download,
-frozen sources, selected package versions, checksums and validation results.
-`environment/image/installer-keyboard.py` owns keyboard confirmation ahead
-of storage. `installer-menu.py` owns the boot entries and `installer-contract.py`
-checks the BIOS, UEFI and embedded EFI configurations.
-[Publication](PUBLICATION.md) records the verified upload. Public main can
-contain changes newer than the image's frozen input.
+The [Sophon release notes](patch-notes/0.5.7-sophon.md) describe the previous image.
+`environment/image/installer_keyboard.py` owns the keyboard step before disk
+encryption. `environment/image/installer-contract.py` checks the media contract.
+[MailCraft integration](experiments/mailcraft.md) covers the signed local feed.
 
-[MailCraft integration](../environment/production/mailcraft/README.md) owns the
-launcher, dark defaults, signed GitHub release ingestion and local DNF5 feed.
-The installer pins the initial upstream RPM in the external package lock.
+On Fedora 45, `packaging/greyward-enrollment/sync-auth-dbus.py` runs before
+greetd through `greyward-sync-auth-dbus.service`. A private D-Bus ABI change can
+otherwise leave the protected login helper linked to an obsolete symbol.
+The service checks the installed Fedora daemon and library against the RPM
+database, checks the existing protected trees and updates only the private
+daemon and its receipt chain. A root-only intent permits resuming a verified
+partial write. It never enrolls a user, changes SELinux mode or starts a desktop.
+See `tests/test_auth_dbus_sync.py` for rejection and interruption tests.
+
+The Fedora 45 media defaults live in `environment/flatpak/mimeapps.list`.
+`environment/production/greyward-vlc` gives VLC 3 Qt a private rootless display
+for the player lifetime. `tests/test_vlc_desktop.py` checks the association,
+argument boundaries and display lifecycle. The desktop compositor keeps its
+existing Wayland configuration.
 
 Network country data and risk priority: Context's `network_location.py` and
 `geoip_update.py`, its fixed updater/timer/sysuser and Context RPM own local
@@ -988,7 +996,5 @@ Bazaar's 2 November installed recurrence and bounded recovery are recorded in
 This is not a permanent-fix or clean-install acceptance claim; the canonical
 startup helper and media inclusion gates remain unchanged.
 
-The ISO hardware inventory belongs to `environment/image/verify-hardware-inputs.py`.
-The composed-image step inspects its installer initramfs and the exact selected
-Fedora kernel and firmware RPMs. The Kickstart owns media rediscovery, the
+The offline RPM inventory belongs to `environment/image/build-offline.py`. The Kickstart owns media rediscovery, the
 confirmed keyboard and the installed console recovery entry.

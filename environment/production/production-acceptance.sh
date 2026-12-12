@@ -43,6 +43,14 @@ done
 rpm -q greyward-application-security-experimental greyward-application-enrollment >/dev/null || fail 'enrollment package closure is missing'
 /usr/libexec/greyward-enrollment check || fail 'installer enrollment is not prepared'
 if [[ "$require_marker" == false ]]; then
+  if [[ "$(rpm --eval '%fedora')" == 45 ]]; then
+    rpm -q mailcraft >/dev/null || fail 'MailCraft is missing'
+    rpm -V mailcraft >/dev/null || fail 'MailCraft package files changed'
+    test -x /usr/libexec/greyward-mailcraft-launch || fail 'GREYWARD Mail launcher is missing'
+    mailcraft_conf=/etc/yum.repos.d/greyward-mailcraft.repo
+    grep -Fxq 'gpgcheck=1' "$mailcraft_conf" || fail 'MailCraft package checking is disabled'
+    grep -Fxq 'repo_gpgcheck=1' "$mailcraft_conf" || fail 'MailCraft metadata checking is disabled'
+  fi
   test "$(systemctl get-default)" = multi-user.target || \
     fail 'first-boot default target must remain text-only until enrollment completes'
   for login_unit in greetd.service display-manager.service gdm.service sddm.service lightdm.service \
@@ -119,6 +127,7 @@ test -x /usr/libexec/greyward-auto-update || fail 'automatic update helper is mi
 is_enabled greyward-auto-update.timer || fail 'automatic update timer is not enabled'
 systemctl is-active --quiet greyward-auto-update.timer || fail 'automatic update timer is not active'
 checkpoint 'audit and SELinux policy'
+/usr/libexec/greyward-runtime-boundary-check || fail 'running AppSec or ClamAV boundary differs from the release policy'
 test -s /etc/audit/rules.d/40-greyward.rules || fail 'GREYWARD audit policy is missing'
 grep -q -- '-w /etc/passwd.*-k identity' /etc/audit/audit.rules || fail 'GREYWARD identity audit rule is not loaded'
 grep -q -- '-a always,exit.*key=module-load' /etc/audit/audit.rules || fail 'GREYWARD module audit rule is not loaded'
@@ -230,6 +239,19 @@ security_manifest_schema=$(security_manifest_value schema)
 case "$security_manifest_schema" in
   greyward.security-center-build/v1)
     ;;
+  greyward.security-center-composed-test/v1)
+    for source_digest in center_source_tree_sha256 context_source_archive_sha256; do
+      [[ "$(security_manifest_value "$source_digest")" =~ ^[[:xdigit:]]{64}$ ]] || \
+        fail "Security Center composed artifact is missing $source_digest"
+    done
+    for package_label in center context; do
+      package_name="greyward-security-$package_label"
+      expected_header=$(security_manifest_value "${package_label}_header_sha1")
+      actual_header=$(rpm -q --qf '%{SHA1HEADER}' "$package_name" | tr 'A-F' 'a-f')
+      [[ "$expected_header" =~ ^[0-9a-f]{40}$ && "$actual_header" == "$expected_header" ]] || \
+        fail "installed $package_name RPM header differs from the composed artifact"
+    done
+    ;;
   greyward.security-center-installed-import/v1)
     for package_label in center context dms appsec enrollment; do
       case "$package_label" in
@@ -242,7 +264,7 @@ case "$security_manifest_schema" in
       expected_header=$(security_manifest_value "${package_label}_header_sha1")
       actual_header=$(rpm -q --qf '%{SHA1HEADER}' "$package_name" | tr 'A-F' 'a-f')
       test -n "$expected_header" && test "$actual_header" = "$expected_header" || \
-        fail "installed $package_name RPM header differs from the captured .150 artifact"
+        fail "installed $package_name RPM header differs from the captured reference artifact"
     done
     ;;
   *)

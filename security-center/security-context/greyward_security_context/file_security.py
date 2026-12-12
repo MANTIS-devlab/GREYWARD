@@ -24,8 +24,9 @@ import uuid
 from pathlib import Path
 from typing import Any, Mapping
 
-from .clamav import DATABASE_DIRS, _version, cached_status as clamav_status
+from .clamav import DATABASE_DIRS, _version, cached_status as clamav_status, selected_scan_parser
 from . import scan_cache
+from .history_evidence import emit_scan
 from .telemetry import TelemetryError, TelemetryStore, event, record_event, stamp
 
 SCAN_STATES = {"QUEUED", "SCANNING", "FINALIZING", "COMPLETED", "PARTIAL", "CANCELLED", "INTERRUPTED", "FAILED"}
@@ -1042,6 +1043,7 @@ class FileSecurityManager:
                     for source in sources:
                         scan_cache.save(self.store, operation.get("owner_uid"), source, before.get(str(source)), scan_cache.fingerprint(source), scan_cache.generation(info), "CLEAN", operation_id, stamp())
                     return
+                command[0] = selected_scan_parser()
                 command.extend(["--", *aliases])
             process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", bufsize=1, start_new_session=True, pass_fds=tuple(handles), env={**os.environ, "LC_ALL": "C", "LANG": "C"})
             with self._lock:
@@ -1198,6 +1200,10 @@ class FileSecurityManager:
         # would collide with the first telemetry row.
         suffix = f"{event_type.lower()}-{uuid.uuid4().hex[:12]}"
         action = "SCAN" if event_type.startswith("FILE_SCAN") else "DETECT" if event_type == "FILE_DETECTION" else "REMEDIATE"
-        record_event(event(event_id=f"{operation_id}-{suffix}", component="greyward-file-security", source="clamav", category="FILE_SECURITY", event_type=event_type, action=action, outcome=outcome, severity=severity, assessment="FAILED" if severity == "ERROR" else "NOTEWORTHY" if severity == "WARNING" else "NORMAL", correlation={"operation_id": operation_id}, details=payload, retention_class="semantic"), self.store)
+        event_id = f"{operation_id}-{suffix}"
+        if event_type in {"FILE_SCAN_COMPLETED", "FILE_SCAN_PARTIAL", "FILE_SCAN_CANCELLED", "FILE_SCAN_FAILED"}:
+            operation = self.store.get_file_scan(operation_id) or {}
+            emit_scan(event_id, event_type, operation.get("owner_uid"))
+        record_event(event(event_id=event_id, component="greyward-file-security", source="clamav", category="FILE_SECURITY", event_type=event_type, action=action, outcome=outcome, severity=severity, assessment="FAILED" if severity == "ERROR" else "NOTEWORTHY" if severity == "WARNING" else "NORMAL", correlation={"operation_id": operation_id}, details=payload, retention_class="semantic"), self.store)
         if self.on_change:
             self.on_change()

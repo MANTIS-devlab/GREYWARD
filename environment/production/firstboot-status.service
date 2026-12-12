@@ -2,7 +2,7 @@
 Description=GREYWARD first-boot setup status display
 DefaultDependencies=no
 After=local-fs.target
-Before=greyward-production-firstboot.service systemd-user-sessions.service getty@tty1.service greetd.service graphical.target shutdown.target
+Before=greyward-production-firstboot.service systemd-user-sessions.service getty@tty1.service kmsconvt@tty1.service greetd.service graphical.target shutdown.target
 Conflicts=shutdown.target
 ConditionPathExists=/var/lib/greyward/installer/production-pending
 

@@ -38,6 +38,15 @@ class ScreenshotMigrationTests(unittest.TestCase):
         self.assertEqual(json.loads(linked)['files'], json.loads(admin)['files'])
         self.assertEqual(before['files']['bin/labwc'], sha(b'old'))
 
+    def test_lock_focus_patch_must_match_and_is_recorded(self):
+        desktop, admin, inputs = self.fixture()
+        with self.assertRaises(RuntimeError):
+            MIGRATION.updated_receipts(desktop, admin, inputs, b'candidate', b'patch', b'focus')
+        inputs['lockFocusPatchSha256'] = sha(b'focus')
+        updated, linked = MIGRATION.updated_receipts(desktop, admin, inputs, b'candidate', b'patch', b'focus')
+        self.assertEqual(json.loads(updated)['source']['lockFocusPatchSha256'], sha(b'focus'))
+        self.assertEqual(json.loads(linked)['desktop'], sha(updated))
+
     def test_unmatched_binary_patch_origin_or_link_is_rejected(self):
         for field in ('labwcSha256', 'screenshotPatchSha256', 'labwcCommit', 'schema'):
             desktop, admin, inputs = self.fixture()
@@ -86,6 +95,13 @@ class QuiescentConsoleRecoveryTests(unittest.TestCase):
 
     def test_normal_console_is_unchanged(self):
         result, write, _ = self.recover(current='system_u:object_r:tty_device_t:s0')
+        self.assertFalse(result)
+        write.assert_not_called()
+
+    def test_canonical_console_needs_no_process_context_read(self):
+        result, write, _ = self.recover(
+            current='system_u:object_r:tty_device_t:s0',
+            workers=[Path('/proc/42')], read_error=PermissionError('unreadable user manager'))
         self.assertFalse(result)
         write.assert_not_called()
 

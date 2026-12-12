@@ -19,9 +19,7 @@ pub(crate) fn request(actor: &ExecutionHandle, arguments: &[String]) -> Result<(
     }
     let store = PolicyStore::open_system()?;
     crate::enrollment::ProviderBinding::production(&store, actor.identity().owner_uid)?;
-    if !crate::desktop::verified(actor.identity().owner_uid)
-        || crate::desktop::locked(actor.identity().owner_uid)
-    {
+    if !crate::desktop::unlocked(actor.identity().owner_uid) {
         return Err(StoreError::InvalidPolicyIntent);
     }
     let id = actor.identity();

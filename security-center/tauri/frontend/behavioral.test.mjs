@@ -38,7 +38,7 @@ test('legacy Intelligence workspace is removed and log inspection is the present
  const app=readFileSync(new URL('./app.js',import.meta.url),'utf8');
  assert.doesNotMatch(app,/GREYWARD_INTELLIGENCE|intelligence\.(markup|summary|load)|\["intelligence",/);
  assert.match(app,/behavioral\.inspection\(item.behavioral/);
- assert.match(app,/!item.observed_attempt && networkActivityState.mutationAvailable/);
+ assert.match(app,/!item.observed_attempt && !networkActivityState.paused && networkActivityState.mutationAvailable/);
  assert.equal(typeof ui.create({request:async()=>({})}).markup,'undefined');
 });
 
@@ -87,4 +87,24 @@ test('network explanations separate risk, coverage and historical losses',()=>{
  assert.match(markup,/Domain reputation is not evaluated/);assert.match(markup,/Partial retained window/);
  assert.match(markup,/Weight 35/);assert.match(markup,/Overlapping indicators are not added/);
  assert.doesNotMatch(markup,/proof of safety|Safe connection/);
+});
+
+test('contradictory, malformed or missing risk data never becomes the lowest risk level',()=>{
+ for (const score of [0,null,undefined,-1,0.2,101,'0']) {
+   assert.match(ui.networkBadge({classification:'SUSPICIOUS',score}),/Risk not assessed/);
+ }
+ assert.match(ui.networkBadge({classification:'NORMAL',score:0}),/1\/6/);
+});
+
+test('a late read cannot replace the current observation or poison its cache',async()=>{
+ let finish, calls=0;
+ const observation=id=>({schema:'greyward.intelligence/v1',sensor:{state:'ACTIVE'},events:[{event_id:id}]});
+ const view=ui.create({request:async()=>++calls===1?new Promise(resolve=>{finish=resolve;}):observation('new')});
+ const old=view.read('ALL');
+ await view.read('ALL',{force:true});
+ finish(observation('old'));
+ await old;
+ assert.equal(view.snapshot('ALL').events[0].event_id,'new');
+ assert.equal((await view.read('ALL')).events[0].event_id,'new');
+ assert.equal(calls,2);
 });

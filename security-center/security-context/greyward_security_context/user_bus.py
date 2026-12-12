@@ -16,6 +16,7 @@ import time
 import uuid
 from pathlib import Path
 from greyward_security_context.process_identity import event_time
+from greyward_security_context.history_evidence import BUS as HISTORY_BUS, OBJECT as HISTORY_OBJECT, SCHEMA as HISTORY_SCHEMA
 try:
  from pwd import getpwuid
 except ImportError:
@@ -248,9 +249,9 @@ def network_summary():
  try:
   value=json.loads(NETWORK_STATE_PATH.read_text(encoding="utf-8"))
  except (OSError,json.JSONDecodeError):
-  return _apply_idle_health(unavailable_network_summary())
+  return _with_policy_summary(_apply_idle_health(unavailable_network_summary()))
  if not isinstance(value,dict) or value.get("schema") != NETWORK_SCHEMA or not isinstance(value.get("opensnitch"),dict):
-  return _apply_idle_health(unavailable_network_summary("GREYWARD received an unsupported OpenSnitch network state."))
+  return _with_policy_summary(_apply_idle_health(unavailable_network_summary("GREYWARD received an unsupported OpenSnitch network state.")))
  value=_apply_idle_health(value)
  last_seen=((value.get("opensnitch") or {}).get("last_seen"))
  if last_seen:
@@ -279,7 +280,7 @@ def network_summary():
    else:
     value["opensnitch"]["state"]="UNAVAILABLE"; value["opensnitch"]["detail"]="OpenSnitch freshness could not be verified and its liveness probe failed."
     value["opensnitch"].setdefault("health",{}).update({"state":"UNAVAILABLE","daemon":"INACTIVE","control_plane":"INACTIVE","event_stream":"STALE","freshness":"STALE","healthy":False})
- return _normalize_network_capabilities(_merge_policy_rules(value))
+ return _normalize_network_capabilities(_with_policy_summary(value))
 def _with_network_location(value):
  event=dict(value)
  destination=dict(event.get("destination") or {})
@@ -370,11 +371,49 @@ def unified_network_activity(since_sequence, limit):
   return network_activity(since_sequence,limit)
 
 
+def history_evidence(event_ids=(), *, recent=False, category=""):
+ fallback = {"schema": HISTORY_SCHEMA, "state": "UNAVAILABLE", "events": []}
+ try:
+  request = {"ids": list(event_ids)[:60], "recent": recent, "category": category}
+  bus = dbus.SystemBus()
+  proxy = dbus.Interface(bus.get_object(HISTORY_BUS, HISTORY_OBJECT, introspect=False), HISTORY_BUS)
+  result = json.loads(str(proxy.ReadEvidence(json.dumps(request), timeout=1.5)))
+  if result.get("schema") == HISTORY_SCHEMA and isinstance(result.get("events"), list):
+   return result
+ except (OSError, ValueError, TypeError, AttributeError, dbus.DBusException):
+  pass
+ return fallback
+
+
+def attach_history_evidence(result, filters):
+ category = filters.get("category") or ""
+ rows = result.get("events", [])
+ for row in rows:
+  row["provenance"] = {"state": "EVIDENCE_UNAVAILABLE" if row.get("category") in {"APPLICATION_SECURITY", "FILE_SECURITY"} else "LOCAL_ACTIVITY"}
+ if category not in ("", "APPLICATION_SECURITY", "FILE_SECURITY"):
+  return result
+ ids = [row["event_id"] for row in rows
+        if row.get("category") in {"APPLICATION_SECURITY", "FILE_SECURITY"}]
+ recent = (filters.get("scope") == "SECURITY" and int(filters.get("limit", 60)) <= 60
+           and not any(filters.get(key) for key in ("cursor", "from", "to", "component", "source", "event_type")))
+ if not ids and not recent:
+  return result
+ proof = history_evidence(ids, recent=recent, category=category)
+ if proof.get("state") != "AVAILABLE":
+  return result
+ journal_rows = {row["event_id"]: row for row in proof["events"]}
+ merged = [journal_rows.pop(row["event_id"], row) for row in rows]
+ if recent:
+  merged.extend(journal_rows.values())
+  merged.sort(key=lambda row: event_time(row.get("occurred_at") or "") or 0, reverse=True)
+ return {**result, "events": merged}
+
+
 def telemetry_query(payload):
  try:
   filters=json.loads(payload) if isinstance(payload,str) else payload
   if not isinstance(filters,dict): raise TelemetryError("Telemetry query must be an object.")
-  store=user_store(); return store.query(filters,read_only=True)
+  store=user_store(); return attach_history_evidence(store.query(filters,read_only=True), filters)
  except (TelemetryError,TypeError,ValueError,json.JSONDecodeError) as error:
   return {"schema":QUERY_SCHEMA,"generated_at":stamp(now()),"events":[],"truncated":False,"source_state":{"source":"greyward-sqlite-history","state":"UNAVAILABLE","reason":str(error)[:160]}}
 def telemetry_related(payload):
@@ -457,23 +496,22 @@ def _network_rules_call(member, payload, timeout=8):
  finally:
   bus.close()
 
-def _policy_rules():
- rules=[]
- for attempt in range(3):
-  try:
-   result=json.loads(str(dbus.SystemBus().call_blocking("systems.mantis.greyward.OpenSnitchPolicy1","/systems/mantis/greyward/OpenSnitchPolicy1","systems.mantis.greyward.OpenSnitchPolicy1","ListRules","",(),timeout=DBUS_CALL_TIMEOUT)))
-   if result.get("ok") is True: rules=result.get("rules",[])
-  except (dbus.DBusException,AttributeError,TypeError,json.JSONDecodeError): pass
-  if attempt < 2: time.sleep(0.1)
- return rules
-def _merge_policy_rules(value):
- rules=[item for item in value.get("rules",[]) if isinstance(item,dict) and item.get("source")!="GREYWARD"]
- policy_rules=_policy_rules()
- rules.extend(policy_rules)
- value["rules_total"]=len(rules)
- value["rules_truncated"]=len(rules)>128
- value["rules"]=rules[-128:]
+def _with_policy_summary(value):
+ # This cached dashboard view exposes aggregates. The Rules manager uses the
+ # peer-scoped GetRules API for its paginated, detailed listing.
+ rules = [item for item in value.get("rules", []) if isinstance(item, dict) and item.get("source") != "GREYWARD"]
+ value.update(rules=rules[-128:], rules_total=len(rules), rules_truncated=len(rules) > 128)
+ value["policy"] = {"state": "UNAVAILABLE"}
+ try:
+  result = json.loads(str(dbus.SystemBus().call_blocking(
+   "systems.mantis.greyward.OpenSnitchPolicy1", "/systems/mantis/greyward/OpenSnitchPolicy1",
+   "systems.mantis.greyward.OpenSnitchPolicy1", "GetPolicySummary", "", (), timeout=DBUS_CALL_TIMEOUT)))
+  if isinstance(result, dict) and result.get("ok") is True:
+   value["policy"] = result
+ except (dbus.DBusException, AttributeError, TypeError, json.JSONDecodeError):
+  pass
  return value
+
 
 class UsbContext:
  def __init__(self): self.adapter=UsbGuardAdapter(); self.events=[]; self.blocked=set(); self.telemetry=user_store(); import_root_spool(self.telemetry)
@@ -1172,6 +1210,9 @@ class SecurityContext(dbus.service.Object):
  @dbus.service.method(BUS_NAME,in_signature="s",out_signature="s")
  def QueryTelemetry(self,payload):
   return json.dumps(telemetry_query(payload),sort_keys=True,separators=(",",":"))
+ @dbus.service.method(BUS_NAME,in_signature="",out_signature="s")
+ def GetHistoryEvidence(self):
+  return json.dumps(history_evidence(recent=True),sort_keys=True,separators=(",",":"))
  @dbus.service.method(BUS_NAME,in_signature="s",out_signature="s")
  def GetRelatedTelemetry(self,payload):
   return json.dumps(telemetry_related(payload),sort_keys=True,separators=(",",":"))

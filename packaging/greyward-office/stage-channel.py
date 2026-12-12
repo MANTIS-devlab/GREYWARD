@@ -13,7 +13,7 @@ import re
 
 KEY = 'RPM-GPG-KEY-greyward-office.gpg'
 PACKAGES = 'greyward-writer greyward-sheets greyward-pdf greyward-slides'
-MIRRORLIST = 'https://raw.githubusercontent.com/MANTIS-devlab/GREYWARD-office-updates/main/channel/f$releasever-$basearch/mirrorlist.txt'
+MIRRORLIST = 'https://raw.githubusercontent.com/MANTIS-devlab/GREYWARD-office-updates/main/channel/f44-$basearch/mirrorlist.txt'
 
 
 def stage(repo, offline, require_published=False, verify=False):

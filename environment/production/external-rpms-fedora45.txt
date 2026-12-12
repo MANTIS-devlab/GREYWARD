@@ -1,0 +1,4 @@
+# Fedora 45 production inputs not present in the selected DNF repositories.
+# Format: filename|source|sha256.
+opensnitch-1.8.0-1.x86_64.rpm|https://github.com/evilsocket/opensnitch/releases/download/v1.8.0/opensnitch-1.8.0-1.x86_64.rpm|e06e9119daf764e56455b61c319e496274c0274bb53bb94a0ff1ab72967fea7d
+uwsm-0.24.3-1.fc45.noarch.rpm|retained:fedora45-rehearsal/uwsm-0.24.3-1.fc45.src.rpm|b80e153f1031e518d572b49f271bd16544563d4e7ae4ef38040975153e856bcb

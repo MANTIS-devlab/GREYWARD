@@ -211,7 +211,7 @@ class InstallerEnrollment(unittest.TestCase):
         self.assertIn('greyward_update_runtime_t',
                       (ROOT / 'environment/production/selinux/greyward-application-session.fc').read_text())
 
-    def test_enrollment_loads_seven_policy_modules_and_labels_both_usb_approval_helpers(self):
+    def test_enrollment_loads_eight_policy_modules_and_labels_both_usb_approval_helpers(self):
         source = (ROOT / 'packaging/greyward-enrollment/enroll.py').read_text()
         body = source.split('def prepare_inputs(', 1)[1].split('\ndef prepared_inputs', 1)[0]
         policy_load = body.index("run('/usr/sbin/semodule', '-i', str(ordinary), *(str(p) for p in overlays))")
@@ -219,7 +219,13 @@ class InstallerEnrollment(unittest.TestCase):
         auth_helper_check = body.index("Path('/usr/libexec/greyward-usbguard-auth-approval')")
         relabel = body.index("run('/usr/sbin/restorecon', str(approval_helper))")
         verify_label = body.index("run('/usr/sbin/matchpathcon', '-V', str(approval_helper))")
-        self.assertIn('if len(policies) != 7:', body)
+        self.assertIn('if len(policies) != 8:', body)
+        service_contexts = body.index('atomic_write(destination, bus_contexts.read_bytes())')
+        reload_bus = body.index("run('/usr/bin/systemctl', 'reload', 'dbus.service')")
+        restart_services = body.index("run('/usr/bin/systemctl', 'try-restart', 'greyward-clamav-scan.service',")
+        self.assertLess(policy_load, service_contexts)
+        self.assertLess(service_contexts, reload_bus)
+        self.assertLess(reload_bus, restart_services)
         self.assertLess(policy_load, helper_check)
         self.assertLess(helper_check, auth_helper_check)
         self.assertLess(helper_check, relabel)

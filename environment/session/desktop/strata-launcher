@@ -1,10 +1,17 @@
 #!/usr/bin/sh
 set -eu
+# Labwc's protected configuration belongs to the compositor. Applications
+# launched by it need their own XDG defaults for this desktop user.
+case "${XDG_CONFIG_HOME:-}" in
+    /usr/lib/greyward/application-security/desktop/labwc) unset XDG_CONFIG_HOME ;;
+esac
+case "${XDG_DATA_HOME:-}" in
+    /usr/lib/greyward/application-security/desktop/labwc) unset XDG_DATA_HOME ;;
+esac
+case "${XDG_CACHE_HOME:-}" in
+    /run/greyward-application-security/display-cache-[0-9]*) unset XDG_CACHE_HOME ;;
+esac
 /usr/local/libexec/greyward-files-seed strata
-# Root-packaged icon-only overlay. Preserve all non-icon resources rather
-# than inheriting an arbitrary resource overlay.
-export G_RESOURCE_OVERLAYS=/io/github/lgse/Strata/icons=/usr/share/greyward/files/strata-resources/icons
-export STRATA_NATIVE_ICON_THEME=Greyward
 # Preserve mandatory host policy: use Strata's existing per-operation bwrap
 # isolation instead of its nested persistent-worker /proc mount.
 export STRATA_PREVIEW_SANDBOX=oneshot

@@ -46,8 +46,12 @@ try:
                                   stderr=subprocess.DEVNULL, close_fds=True)
     except OSError as error:
         print(f'Optional startup backdrop unavailable: {error}', flush=True)
+    # DMS inherits only this generation's protected programs for discovery.
+    # Probing host systemctl is denied in the authentication domain. Keep the
+    # ordinary desktop PATH unchanged, including the Administration terminal.
+    backend_env = dict(os.environ, PATH=str(BASE / 'bin'))
     backend = subprocess.Popen([str(BASE / 'bin/dms'), 'run', '--session',
-                                '-c', str(BASE / 'shell')],
+                                '-c', str(BASE / 'shell')], env=backend_env,
                                stdin=subprocess.DEVNULL, close_fds=True)
     children.append(backend)
     startup_ready = runtime / 'authentication-ready.json'

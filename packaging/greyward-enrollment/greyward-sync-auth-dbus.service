@@ -1,0 +1,18 @@
+[Unit]
+Description=Check GREYWARD protected D-Bus after system updates
+ConditionPathExists=/etc/greyward-production-complete
+ConditionPathExists=/var/lib/greyward/application-security/installation/transaction.json
+After=local-fs.target systemd-logind.service
+Before=greetd.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/greyward-sync-auth-dbus
+Environment=LC_ALL=C
+UMask=0077
+TimeoutStartSec=90
+PrivateTmp=yes
+ProtectHome=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/run/lock /usr/lib/greyward/application-security/desktop /usr/lib/greyward/application-security/administration /var/lib/greyward/application-security/installation

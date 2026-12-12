@@ -372,31 +372,60 @@ class PolicyStore:
             raise PolicyError('Policy exceeds its size limit; no rules were changed.')
         previous_data = (json.dumps(previous, sort_keys=True, separators=(',', ':')) + '\n').encode()
         backup = self.path.with_suffix('.last-good.json')
-        backup_refreshed = False
-        for index, (target, content) in enumerate(((backup, previous_data), (self.path, data), (backup, data))):
-            temporary = None
-            try:
-                fd, temporary = tempfile.mkstemp(prefix='.network-', dir=target.parent)
-                with os.fdopen(fd, 'wb') as stream:
-                    stream.write(content)
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                os.replace(temporary, target)
-                if index == 2:
-                    backup_refreshed = True
-            except OSError:
-                if index != 2:
-                    raise
-                # The authoritative file has already committed. Do not report
-                # it as an unapplied transaction or roll providers back against
-                # a now-current policy; report redundancy degradation instead.
-                self.backup_error = 'Policy saved, but its recovery copy could not be refreshed.'
-                break
-            finally:
-                if temporary:
-                    with contextlib.suppress(OSError):
-                        os.unlink(temporary)
+        self._replace(backup, previous_data)
+        self._sync_directory()
+        self._replace(self.path, data)
         self.last_good = copy.deepcopy(candidate)
-        if backup_refreshed:
+        self.signature = None
+        try:
+            self._sync_directory()
+            self._replace(backup, data)
+            self._sync_directory()
+        except OSError:
+            # The primary rename is visible. Returning an unapplied result
+            # here would let callers roll providers back against new policy.
+            self.backup_error = 'Policy saved, but its recovery copy could not be refreshed durably.'
+        else:
             self.backup_error = None
         return candidate
+
+    def seed_recovery(self):
+        with self.locked() as policy:
+            if self.error is not None:
+                return
+            backup = self.path.with_suffix('.last-good.json')
+            try:
+                with backup.open('rb') as stream:
+                    raw = stream.read(MAX_BYTES + 1)
+                if len(raw) <= MAX_BYTES and migrate(json.loads(raw)) == policy:
+                    return
+            except (OSError, ValueError, TypeError, KeyError):
+                pass
+            data = (json.dumps(policy, sort_keys=True, separators=(',', ':')) + '\n').encode()
+            try:
+                self._replace(backup, data)
+                self._sync_directory()
+            except OSError:
+                self.backup_error = 'The policy recovery copy could not be refreshed durably.'
+            else:
+                self.backup_error = None
+
+    @staticmethod
+    def _replace(target, content):
+        fd, temporary = tempfile.mkstemp(prefix='.network-', dir=target.parent)
+        try:
+            with os.fdopen(fd, 'wb') as stream:
+                stream.write(content)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, target)
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(temporary)
+
+    def _sync_directory(self):
+        fd = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)

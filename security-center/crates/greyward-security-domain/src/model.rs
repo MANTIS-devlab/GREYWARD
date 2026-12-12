@@ -5,7 +5,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
 
 pub const SNAPSHOT_V1_SCHEMA: &str = "greyward.security.snapshot/v1";
-pub const CURRENT_EVALUATOR_VERSION: &str = "1";
+pub const CURRENT_EVALUATOR_VERSION: &str = "2";
 
 macro_rules! closed_enum {
     ($name:ident { $($variant:ident),+ $(,)? }) => {

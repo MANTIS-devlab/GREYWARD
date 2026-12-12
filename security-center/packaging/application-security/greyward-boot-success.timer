@@ -1,0 +1,7 @@
+[Unit]
+Description=Check for a stable protected login until the first success of each boot
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=45s
+AccuracySec=5s

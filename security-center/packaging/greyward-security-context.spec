@@ -1,12 +1,13 @@
 Name:           greyward-security-context
 Version:        0.1.0
-Release:        152%{?dist}
+Release:        158%{?dist}
 Summary:        GREYWARD OpenSnitch control plane and Security Context session bus
 License:        GPL-3.0-only
 Source0:        %{name}-%{version}.tar.gz
 
 BuildArch:      noarch
 BuildRequires:  python3
+BuildRequires:  systemd-rpm-macros
 Requires:       opensnitch
 Requires:       iproute
 Requires:       conntrack-tools
@@ -16,7 +17,10 @@ Requires:       python3-gobject-base
 Requires:       python3-systemd
 Requires:       python3-maxminddb
 Requires:       python3-grpcio
-Requires:       python3-protobuf
+Requires:       python3-protobuf >= 6.33.5
+Requires:       python3-pikepdf
+Requires:       python3-pillow
+Requires:       fwupd
 Requires:       clamd
 Requires:       clamav
 Requires:       clamav-update
@@ -59,6 +63,17 @@ for path in Path('security-context').rglob('*'):
 PY
 
 %build
+# Validate Python before publishing the session D-Bus service and helpers.
+python3 - <<'PY'
+from pathlib import Path
+
+for path in Path('security-context').rglob('*'):
+    if not path.is_file():
+        continue
+    source = path.read_bytes()
+    if path.suffix == '.py' or (source.startswith(b'#!') and b'python' in source.splitlines()[0]):
+        compile(source, str(path), 'exec')
+PY
 
 %install
 install -Dm0644 data/greyward-security-status.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/greyward-security-status.svg
@@ -71,8 +86,15 @@ install -Dm0755 security-context/bin/greyward-opensnitch-daemon-configure %{buil
 install -Dm0755 security-context/bin/greyward-security-context-user %{buildroot}%{_libexecdir}/greyward-security-context-user
 install -Dm0755 security-context/bin/greyward-security-context-session10 %{buildroot}%{_libexecdir}/greyward-security-context-session10
 install -Dm0755 security-context/bin/greyward-clamav-scan %{buildroot}%{_libexecdir}/greyward-clamav-scan
+install -Dm0755 security-context/bin/greyward-scan-parser %{buildroot}%{_libexecdir}/greyward-scan-parser
+install -Dm0755 security-context/bin/greyward-history-evidence %{buildroot}%{_libexecdir}/greyward-history-evidence
+install -Dm0644 security-context/systemd/greyward-history-evidence.service %{buildroot}%{_unitdir}/greyward-history-evidence.service
+install -Dm0644 security-context/dbus/systems.mantis.greyward.HistoryEvidence1.conf %{buildroot}%{_datadir}/dbus-1/system.d/systems.mantis.greyward.HistoryEvidence1.conf
+install -Dm0644 security-context/dbus/systems.mantis.greyward.HistoryEvidence1.service %{buildroot}%{_datadir}/dbus-1/system-services/systems.mantis.greyward.HistoryEvidence1.service
+install -Dm0755 security-context/bin/greyward-runtime-boundary-check %{buildroot}%{_libexecdir}/greyward-runtime-boundary-check
 install -Dm0755 security-context/bin/greyward-update-center %{buildroot}%{_libexecdir}/greyward-update-center
 install -Dm0755 security-context/bin/greyward-update-action %{buildroot}%{_libexecdir}/greyward-update-action
+install -Dm0755 security-context/bin/greyward-firmware-action %{buildroot}%{_libexecdir}/greyward-firmware-action
 install -Dm0755 security-context/bin/greyward-auto-update %{buildroot}%{_libexecdir}/greyward-auto-update
 install -Dm0755 security-context/bin/greyward-recovery-point %{buildroot}%{_libexecdir}/greyward-recovery-point
 install -Dm0755 security-context/bin/greyward-backup %{buildroot}%{_libexecdir}/greyward-backup
@@ -187,8 +209,15 @@ done
 %{_libexecdir}/greyward-security-context-user
 %{_libexecdir}/greyward-security-context-session10
 %{_libexecdir}/greyward-clamav-scan
+%{_libexecdir}/greyward-runtime-boundary-check
+%{_libexecdir}/greyward-history-evidence
+%{_unitdir}/greyward-history-evidence.service
+%{_datadir}/dbus-1/system.d/systems.mantis.greyward.HistoryEvidence1.conf
+%{_datadir}/dbus-1/system-services/systems.mantis.greyward.HistoryEvidence1.service
+%{_libexecdir}/greyward-scan-parser
 %{_libexecdir}/greyward-update-center
 %{_libexecdir}/greyward-update-action
+%{_libexecdir}/greyward-firmware-action
 %{_unitdir}/greyward-update-worker.socket
 %{_unitdir}/greyward-update-worker@.service
 %{_libexecdir}/greyward-auto-update
@@ -237,6 +266,20 @@ done
 
 
 %changelog
+* Sat Dec 12 2026 MANTIS SYSTEMS - 0.1.0-158
+- Verify the running AppSec and scan service domains and effective capability ceilings.
+
+* Tue Dec 08 2026 MANTIS SYSTEMS - 0.1.0-156
+- Stage GREYWARD Fedora 45 ISO service confinement and journal evidence.
+
+* Tue Dec 08 2026 MANTIS SYSTEMS - 0.1.0-155
+- Preserve the deployed OpenSnitch bindings generated with protobuf 6.33.5.
+
+* Tue Dec 08 2026 MANTIS SYSTEMS - 0.1.0-154
+- Bind firmware authorization to the exact reviewed release.
+- Scope firewall rule access and persist validated recovery copies.
+- Bound and verify the image and PDF metadata rewrite worker.
+
 * Fri Nov 20 2026 MANTIS SYSTEMS - 0.1.0-152
 - Build the reviewed network and recovery sources for Sophon 0.5.7.
 

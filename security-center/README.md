@@ -479,3 +479,40 @@ accessibility tree, rather than inferred from synthetic score fixtures.
 Revision 137 evaluates exact-instance and explicit application/UID pattern scopes
 in parallel. Partial process attribution must not split one application sweep;
 overlapping scopes contribute once and application evidence is labelled honestly.
+
+
+## Security Center audit follow-up
+
+Unresolved detections and their owner survive scan retention. The migration
+uses the parent scan as the only authority for historical ownership. A record
+without that evidence remains preserved (if unresolved) but unattributed and
+hidden from ordinary users. Required posture failures can be acknowledged
+within the current app session; only optional recommendations can be ignored.
+
+The Secure DNS D-Bus getter only reads a cached observation. A single worker
+reconciles relevant provider changes and performs periodic readback; stale or
+unavailable observations are shown as such. The Context RPM deliberately does
+not restart the running DNS service during package replacement. A normal
+subsequent boot or planned DNS maintenance activates the new service code.
+
+Update Center only requests reboot for its current-boot DNF5 transaction after
+the authenticated provider has verified and identified the offline marker.
+It checks the marker again immediately before calling logind. A firmware
+update does not use DNF5's offline marker and cannot authorize this action.
+An update prepared by an earlier version without the marker receipt must be
+reviewed again in Update Center. Normal OS restart remains separate.
+
+Backup status distinguishes the mounted drive, the repository configuration
+file, and the historical full data check. Restic still authenticates the
+recorded repository before each operation. Long recovery operations use
+bounded native deadlines and poll progress separately from their completion.
+Files & scans distinguishes an unreadable list from a confirmed empty list.
+Network Activity filters the frozen view while paused; Security History and
+the TPM guide move focus to the new content.
+
+Focused tests: Context `test_file_security_ownership`, `test_secure_dns`,
+`test_update_center_bus`, and `test_recovery`; the Rust backend posture
+tests and frontend `ux-contract.test.mjs`. Rendered WebKit testing should
+include the actual recovery buttons and restore confirmation with isolated
+responses, a paused Live search, History pagination, TPM navigation, and the
+1100 × 700 window. These checks do not reboot the reference system.

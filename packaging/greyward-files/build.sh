@@ -28,7 +28,7 @@ tar -C "$repo" -czf "$output/SOURCES/greyward-files-inputs.tar.gz" \
   packaging/greyward-files/pcmanfm-no-automount.patch \
   tests/test_desktop_output_layout.cpp \
   tests/test_files_launchers.py \
-  packaging/greyward-files/strata-preview-mode.patch packaging/greyward-files/strata-native-icons.patch \
+  packaging/greyward-files/strata-preview-mode.patch packaging/greyward-files/strata-native-icons.patch packaging/greyward-files/strata-window-controls.patch \
   branding/source/greyward-files.svg branding/source/greyward-icon-family.json \
   tools/generate-file-icons.py branding/LICENSE
 cp "$repo/packaging/greyward-files/greyward-files.spec" "$output/SPECS/"

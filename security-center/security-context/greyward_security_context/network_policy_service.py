@@ -70,6 +70,7 @@ class OpenSnitchPolicy(dbus.service.Object):
         # yet.  The daemon may start just after this service during boot.
         self.manager = RuleManager(PolicyStore(POLICY_PATH), Firewall(bus), resolve_executable)
         self.manager.recover()
+        self.manager.store.seed_recovery()
         self.workers = concurrent.futures.ThreadPoolExecutor(max_workers=2)
         self.slots = threading.BoundedSemaphore(2)
         self.authorizations = {}
@@ -232,16 +233,45 @@ class OpenSnitchPolicy(dbus.service.Object):
         except dbus.DBusException:
             return 'unavailable'
 
+    @dbus.service.method(BUS_NAME, in_signature='', out_signature='s', sender_keyword='sender')
+    def GetPolicySummary(self, sender=None):
+        try:
+            self.peer(sender)
+            policy = self.manager.store.read()
+        except (PolicyError, dbus.DBusException):
+            return json.dumps({'ok': False, 'state': 'UNAVAILABLE'})
+        state = 'DEGRADED' if self.manager.store.error else 'UNAVAILABLE'
+        try:
+            projection = self.engine_ready()
+            if self.manager.store.error or projection.get('policy_error'):
+                state = 'DEGRADED'
+            else:
+                fresh_until = dt.datetime.fromisoformat(projection['fresh_until'].replace('Z', '+00:00'))
+                fresh = fresh_until > dt.datetime.now(dt.timezone.utc)
+                same_revision = projection.get('policy_revision') == policy['revision']
+                state = 'LOADED' if fresh and same_revision and projection.get('opensnitch', {}).get('state') == 'OPERATING' else 'STALE'
+        except (PolicyError, OSError, ValueError, KeyError, TypeError, dbus.DBusException):
+            pass
+        return json.dumps({'ok': True, 'state': state,
+                           'default_action': policy['default_action'],
+                           'custom_rules': len(policy['rules']),
+                           'recovery_degraded': bool(self.manager.store.error or self.manager.store.backup_error)})
+
     @dbus.service.method(BUS_NAME, in_signature='s', out_signature='s', sender_keyword='sender')
     def GetRules(self, payload, sender=None):
         try:
             uid = self.peer(sender)
-            result = self.manager.listing(uid, decode(str(payload)))
+            try:
+                self.peer(sender, admin=True)
+                can_view_all = True
+            except PolicyError:
+                can_view_all = False
+            result = self.manager.listing(uid, decode(str(payload)), can_view_all=can_view_all)
             result['applications'] = []
             try:
                 projection = self.engine_ready()
                 result['applications'] = [{'path': a.get('executable'), 'name': a.get('application')}
-                                          for a in projection.get('applications', [])[:256] if a.get('executable')]
+                                          for a in projection.get('applications', [])[:256] if can_view_all and a.get('executable')]
                 fresh = dt.datetime.fromisoformat(projection['fresh_until'].replace('Z', '+00:00')) > dt.datetime.now(dt.timezone.utc)
                 loaded = fresh and projection.get('policy_revision') == result['revision'] and projection.get('opensnitch', {}).get('state') == 'OPERATING'
                 for rule in result['rules']:
@@ -253,10 +283,6 @@ class OpenSnitchPolicy(dbus.service.Object):
             except (OSError, ValueError, KeyError, TypeError, dbus.DBusException) as exception:
                 result['capabilities']['edit'] = False
                 result['detail'] = str(exception)[:240]
-            try:
-                self.peer(sender, True)
-            except PolicyError:
-                result['capabilities']['edit'] = False
             return json.dumps(result)
         except Exception as exception:
             return failure(exception)
@@ -312,9 +338,10 @@ class OpenSnitchPolicy(dbus.service.Object):
     def RemoveRule(self, payload, reply, error, sender=None):
         self.dispatch(payload, sender, reply, error, 'remove')
 
-    @dbus.service.method(BUS_NAME, in_signature='', out_signature='s')
-    def ListRules(self):
+    @dbus.service.method(BUS_NAME, in_signature='', out_signature='s', sender_keyword='sender')
+    def ListRules(self, sender=None):
         try:
+            self.peer(sender, admin=True)
             rows = []
             for rule in self.manager.store.read()['rules']:
                 destination = {'host': rule.get('required_host'), 'ip': rule.get('ip'), 'port': rule.get('port')}

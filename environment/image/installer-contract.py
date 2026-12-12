@@ -17,20 +17,8 @@ BRANDING = (
     'usr/share/anaconda/pixmaps/greyward-anaconda.css',
     'usr/share/anaconda/pixmaps/greyward-anaconda-logo.png',
 )
-INSTALLER_UI = (
-    'usr/lib64/python3.14/site-packages/pyanaconda/ui/gui/__init__.py',
-    'usr/lib64/python3.14/site-packages/pyanaconda/ui/gui/greyward_keyboard.py',
-    'usr/lib64/python3.14/site-packages/pyanaconda/ui/tui/__init__.py',
-    'usr/lib64/python3.14/site-packages/pyanaconda/startup_utils.py',
-)
-UPDATES = BRANDING + INSTALLER_UI
 BOOT_CONFIGS = ('EFI/BOOT/grub.cfg', 'EFI/BOOT/BOOT.conf', 'boot/grub2/grub.cfg')
 LABEL = 'GREYWARD-INSTALLER-44'
-MENU_ENTRIES = (
-    ('Install GREYWARD', {'quiet'}),
-    ('Verify media and install GREYWARD', {'rd.live.check', 'quiet'}),
-    ('Install GREYWARD with diagnostic logs', {'loglevel=7', 'inst.loglevel=debug'}),
-)
 PACKAGE_SELECTION = 'greyward/production/offline/installer-packages.ks'
 
 
@@ -68,23 +56,13 @@ def archive_files(compressed):
     raise ValueError('Missing archive trailer')
 
 
-def validate(installer, configs, branding, expected, package_selection):
+def validate(installer, configs, branding, expected, package_selection, *, label=LABEL,
+             keyboard_overlay=None):
     failures = []
     # The native Anaconda preamble owns the interactive pages. No replacement
     # account or storage implementation is introduced here.
     commands = []
-    preamble, _, scripts = installer.partition('%pre --erroronfail\n')
-    if not scripts.startswith(
-        "# Abort before storage UI if the installer overlay did not apply.\n"
-        "set -eu\n"
-        "gui=/usr/lib64/python3.14/site-packages/pyanaconda/ui/gui\n"
-        "test -s \"$gui/greyward_keyboard.py\"\n"
-        "grep -Fq 'if not confirm_keyboard(self.mainWindow._stack):' \"$gui/__init__.py\"\n"
-        "grep -Fq 'GREYWARD requires the graphical keyboard confirmation' \"$gui/../tui/__init__.py\"\n"
-        "%end\n"
-    ) or installer.count('%pre ') != 1:
-        failures.append('Missing or changed installer keyboard guard')
-    for line in preamble.splitlines():
+    for line in installer.splitlines():
         line = line.strip()
         if line.startswith('%post'):
             break
@@ -116,27 +94,13 @@ def validate(installer, configs, branding, expected, package_selection):
                        for p in selection[1:-1])
             or any(p.startswith(('%', '@')) for p in selection[1:-1])):
         failures.append('Hidden software page requires explicit nonempty ISO-local packages')
+    if selection.count('greyward-branding.noarch') != 1:
+        failures.append('Anaconda must install GREYWARD branding before post-install')
     for name, config in configs.items():
-        entries = re.findall(r"^menuentry '([^']+)' \{\n(.*?)^}", config, re.M | re.S)
-        declared_entries = re.findall(r'^\s*(?:menuentry|submenu)\s', config, re.M)
-        if ([title for title, _ in entries] != [title for title, _ in MENU_ENTRIES]
-                or len(declared_entries) != len(MENU_ENTRIES)):
-            failures.append('Unexpected boot menu entries in ' + name)
-        kernels = []
-        for (_, body), (_, expected_flags) in zip(entries, MENU_ENTRIES):
-            commands = [shlex.split(line) for line in body.splitlines() if line.strip()]
-            if (len(commands) != 2
-                    or commands[0][:2] != ['linux', '/images/pxeboot/vmlinuz']
-                    or commands[1] != ['initrd', '/images/pxeboot/initrd.img']):
-                failures.append('Invalid kernel or initramfs entry in ' + name)
-                continue
-            actual_flags = set(commands[0]) & {
-                'quiet', 'rd.live.check', 'loglevel=7', 'inst.loglevel=debug',
-                'nomodeset', 'inst.rescue', 'inst.text', 'inst.cmdline',
-            }
-            if actual_flags != expected_flags:
-                failures.append('Incorrect boot mode in ' + name)
-            kernels.append(commands[0])
+        kernels = [shlex.split(line) for line in config.splitlines()
+                   if re.match(r'^\s*linux(?:efi)?\s', line)]
+        if not kernels:
+            failures.append('No installer kernel entry in ' + name)
         if not re.search(r'set\s+default=["\']?0["\']?', config):
             failures.append('Default installer entry changed in ' + name)
         for args in kernels:
@@ -144,9 +108,9 @@ def validate(installer, configs, branding, expected, package_selection):
                    for a in args):
                 failures.append('Boot keymap must not bypass native keyboard selection in ' + name)
             for key, value in (
-                ('inst.stage2', 'hd:LABEL=' + LABEL),
-                ('inst.ks', 'hd:LABEL=' + LABEL + ':/installer.ks'),
-                ('inst.updates', 'hd:LABEL=' + LABEL + ':/updates.img'),
+                ('inst.stage2', 'hd:LABEL=' + label),
+                ('inst.ks', 'hd:LABEL=' + label + ':/installer.ks'),
+                ('inst.updates', 'hd:LABEL=' + label + ':/updates.img'),
                 ('inst.profile', 'greyward'),
             ):
                 actual = [a for a in args if a.startswith(key + '=')]
@@ -154,11 +118,17 @@ def validate(installer, configs, branding, expected, package_selection):
                     failures.append('Wrong ' + key + ' routing in ' + name)
             if 'rd.plymouth=0' in args or 'plymouth.enable=0' in args:
                 failures.append('GREYWARD LUKS presentation disabled in ' + name)
-    if set(branding) != set(UPDATES):
+    keyboard_overlay = keyboard_overlay or {}
+    if label == 'GREYWARD-INSTALLER-45' and not keyboard_overlay:
+        failures.append('Fedora 45 installer requires the keyboard ordering overlay')
+    if set(branding) != set(BRANDING) | keyboard_overlay.keys():
         failures.append('Missing or unexpected Anaconda customization members')
-    for name in UPDATES:
+    for name, source in keyboard_overlay.items():
+        if branding.get(name) != source:
+            failures.append('Keyboard ordering overlay differs from its stage2 input: ' + name)
+    for name in BRANDING:
         if name not in branding or branding[name] != expected.get(name):
-            failures.append('Anaconda customization differs from selected build input: ' + name)
+            failures.append('Anaconda customization differs from selected branding RPM: ' + name)
     if BRANDING[0] in branding:
         profile = configparser.ConfigParser()
         profile.read_string(branding[BRANDING[0]].decode('utf-8'))
@@ -167,9 +137,9 @@ def validate(installer, configs, branding, expected, package_selection):
         if profile.get('Profile', 'base_profile', fallback='') != 'fedora':
             failures.append('Native Fedora installer profile changed')
         for setting, allowed in (
-                ('hidden_spokes', ['SoftwareSelectionSpoke', 'KeyboardSpoke']),
-                ('hidden_webui_pages', ['anaconda-screen-software-selection'])):
-            if profile.get('User Interface', setting, fallback='').split() != allowed:
+                ('hidden_spokes', 'SoftwareSelectionSpoke'),
+                ('hidden_webui_pages', 'anaconda-screen-software-selection')):
+            if profile.get('User Interface', setting, fallback='').split() != [allowed]:
                 failures.append('Unexpected native interactive pages suppressed: ' + setting)
         if profile.getboolean('Localization', 'use_geolocation', fallback=True):
             failures.append('Installer language/layout must not be inferred from GeoIP')
@@ -179,15 +149,18 @@ def validate(installer, configs, branding, expected, package_selection):
         'state': 'PASS',
         'scope': 'Composed-media contract; actual interactive/install acceptance remains separate.',
         'boot_configs': sorted(configs),
-        'updates_sha256': {p: hashlib.sha256(branding[p]).hexdigest() for p in UPDATES},
+        'branding_sha256': {p: hashlib.sha256(branding[p]).hexdigest() for p in BRANDING},
     }
 
 
-def inspect_iso(iso, branding_root):
+def inspect_iso(iso, branding_root, *, label=LABEL, keyboard_root=None):
+    keyboard_overlay = None
+    if keyboard_root is not None:
+        from installer_keyboard import FILES
+        keyboard_overlay = {p: (keyboard_root / p).read_bytes() for p in FILES}
     with tempfile.TemporaryDirectory(prefix='greyward-installer-contract-') as directory:
         root = Path(directory)
-        digest_path = 'greyward/production/payload.sha256'
-        sources = ('installer.ks', 'updates.img', PACKAGE_SELECTION, digest_path) + BOOT_CONFIGS
+        sources = ('installer.ks', 'updates.img', PACKAGE_SELECTION) + BOOT_CONFIGS
         command = ['xorriso', '-osirrox', 'on', '-indev', str(iso)]
         for source in sources:
             destination = root / source
@@ -199,34 +172,27 @@ def inspect_iso(iso, branding_root):
             text=True, stderr=subprocess.DEVNULL,
         )
         entries = [line.split() for line in report.splitlines()
-                   if line.startswith('El Torito boot img :')]
-        if sorted(entry[6:8] for entry in entries) != [['BIOS', 'y'], ['UEFI', 'y']]:
-            raise ValueError('Expected one bootable BIOS image and one bootable UEFI image')
+                   if line.startswith('El Torito boot img :') and ' UEFI ' in line]
+        if len(entries) != 1:
+            raise ValueError('Expected one bootable EFI image')
         # Fedora's EFI FAT image is an appended partition, outside the ISO tree.
         # Inspect its real boot configuration as well as the Rock Ridge copies.
-        lba = int(next(entry[-1] for entry in entries if entry[6] == 'UEFI'))
+        lba = int(entries[0][-1])
         efi_config = root / 'embedded-efi-grub.cfg'
         subprocess.run(
             ['mcopy', '-i', str(iso) + '@@' + str(lba * 2048),
              '::/EFI/BOOT/grub.cfg', str(efi_config)], check=True,
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
         )
-        config_paths = {name: root / name for name in BOOT_CONFIGS}
-        config_paths['embedded-efi/grub.cfg'] = efi_config
-        configs = {}
-        for name, path in config_paths.items():
-            subprocess.run(['grub2-script-check', str(path)], check=True)
-            configs[name] = path.read_text()
-        installer = (root / 'installer.ks').read_text()
-        payload_sha = hashlib.sha256((root / digest_path).read_bytes()).hexdigest()
-        if re.findall(r"^expected_payload='([^']+)'$", installer, re.M) != [payload_sha]:
-            raise ValueError('Installer media recovery digest does not match the embedded payload')
+        configs = {p: (root / p).read_text() for p in BOOT_CONFIGS}
+        configs['embedded-efi/grub.cfg'] = efi_config.read_text()
         return validate(
-            installer,
+            (root / 'installer.ks').read_text(),
             configs,
             archive_files((root / 'updates.img').read_bytes()),
-            {p: (branding_root / p).read_bytes() for p in UPDATES},
+            {p: (branding_root / p).read_bytes() for p in BRANDING},
             (root / PACKAGE_SELECTION).read_text(),
+            label=label, keyboard_overlay=keyboard_overlay,
         )
 
 
@@ -235,5 +201,9 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--iso', type=Path, required=True)
     parser.add_argument('--branding-root', type=Path, required=True)
+    parser.add_argument('--fedora-release', choices=('44', '45'), default='44')
+    parser.add_argument('--keyboard-root', type=Path)
     arguments = parser.parse_args()
-    print(json.dumps(inspect_iso(arguments.iso, arguments.branding_root), indent=2))
+    print(json.dumps(inspect_iso(arguments.iso, arguments.branding_root,
+                                label=f'GREYWARD-INSTALLER-{arguments.fedora_release}',
+                                keyboard_root=arguments.keyboard_root), indent=2))

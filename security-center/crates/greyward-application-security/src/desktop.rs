@@ -3,36 +3,66 @@ use crate::{ExecutionHandle, PolicyStore, StoreError};
 use std::process::{Command, Stdio};
 
 pub(crate) fn verified(uid: u32) -> bool {
-    verified_mode(uid, false)
+    verified_mode(uid, "verified")
 }
+
 pub(crate) fn locked(uid: u32) -> bool {
-    verified_mode(uid, true)
+    verified_mode(uid, "locked")
 }
-fn verified_mode(uid: u32, locked: bool) -> bool {
-    let mut command = Command::new("/usr/bin/timeout");
-    command
+
+pub(crate) fn unlocked(uid: u32) -> bool {
+    verified_mode(uid, "unlocked")
+}
+
+fn verified_mode(uid: u32, mode: &str) -> bool {
+    // PID 1 starts the fixed readback with its own sandbox. The workflow
+    // broker needs no read access to authentication files or input state.
+    Command::new("/usr/bin/timeout")
         .env_clear()
         .args([
             "--kill-after=1",
-            "3",
+            "5",
+            "/usr/bin/systemd-run",
+            "--quiet",
+            "--wait",
+            "--collect",
+            "--no-ask-password",
+            "-p",
+            "RuntimeMaxSec=4s",
+            "-p",
+            "TimeoutStopSec=1s",
+            "-p",
+            "NoNewPrivileges=yes",
+            "-p",
+            "ProtectSystem=strict",
+            "-p",
+            "ProtectHome=yes",
+            "-p",
+            "PrivateTmp=yes",
+            "-p",
+            "PrivateNetwork=yes",
+            "-p",
+            "ProtectKernelTunables=yes",
+            "-p",
+            "ReadWritePaths=/sys/fs/selinux/access",
+            "-p",
+            "CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_SYS_PTRACE",
+            "-p",
+            "SystemCallFilter=~ptrace process_vm_readv process_vm_writev pidfd_getfd",
+            "--",
             "/usr/bin/python3",
             "-I",
             "/usr/lib/greyward/application-security/desktop/verify.py",
+            "--systemd-check",
         ])
-        .arg(uid.to_string())
+        .arg(format!("{uid}-{mode}"))
         .stdin(Stdio::null())
-        .stderr(Stdio::null());
-    if locked {
-        command.arg("--locked");
-    }
-    let output = command.output();
-    output.is_ok_and(|result| {
-        result.status.success()
-            && result.stdout.len() < 4096
-            && serde_json::from_slice::<serde_json::Value>(&result.stdout)
-                .is_ok_and(|v| v == serde_json::json!({"verified": true}))
-    })
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
 }
+
 pub(crate) fn lock(actor: &ExecutionHandle) -> Result<(), StoreError> {
     actor
         .revalidate()

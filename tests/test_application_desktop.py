@@ -380,6 +380,22 @@ class DesktopTheme(unittest.TestCase):
 
 
 class ExistingCompositorMigration(unittest.TestCase):
+    def test_reads_pinned_fedora_45_compositor_receipt(self):
+        import json
+        with tempfile.TemporaryDirectory() as folder:
+            inputs = Path(folder) / 'inputs.json'
+            commit = '812de72967c11f7cded9644e43f3ef96d7dea4e1'
+            digest = 'a' * 64
+            receipt = {'schema': 'greyward.enrollment-inputs/v1',
+                       'labwcCommit': commit, 'labwcSha256': digest}
+            with mock.patch.object(assembly, 'trusted_root_file') as trusted:
+                inputs.write_text(json.dumps(receipt))
+                self.assertEqual(assembly.compositor_receipt(inputs), (commit, digest))
+                trusted.assert_called_once_with(inputs)
+                inputs.write_text(json.dumps(dict(receipt, labwcCommit='f' * 40)))
+                with self.assertRaisesRegex(RuntimeError, 'Invalid compositor build receipt'):
+                    assembly.compositor_receipt(inputs)
+
     def test_uses_only_compositor_bytes_recorded_by_existing_protected_manifest(self):
         import hashlib
         import json
@@ -395,8 +411,9 @@ class ExistingCompositorMigration(unittest.TestCase):
                 'files': {'bin/labwc': digest},
             }))
             with mock.patch.object(assembly, 'trusted_root_file'):
-                self.assertEqual(assembly.compositor_digest(
-                    Path(folder) / 'missing-inputs.json', active), digest)
+                self.assertEqual(assembly.compositor_receipt(
+                    Path(folder) / 'missing-inputs.json', active),
+                    (assembly.LEGACY_LABWC_COMMIT, digest))
 
     def test_rejects_changed_compositor_against_existing_manifest(self):
         import hashlib
@@ -413,7 +430,7 @@ class ExistingCompositorMigration(unittest.TestCase):
             }))
             with mock.patch.object(assembly, 'trusted_root_file'):
                 with self.assertRaisesRegex(RuntimeError, 'receipt mismatch'):
-                    assembly.compositor_digest(Path(folder) / 'missing-inputs.json', active)
+                    assembly.compositor_receipt(Path(folder) / 'missing-inputs.json', active)
 
 
 if __name__ == '__main__':

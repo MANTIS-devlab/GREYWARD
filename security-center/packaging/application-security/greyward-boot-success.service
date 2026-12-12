@@ -1,0 +1,28 @@
+[Unit]
+Description=Confirm a protected GREYWARD desktop before recording GRUB boot success
+ConditionVirtualization=!container
+ConditionPathExists=/boot/grub2/grubenv
+ConditionPathExists=!/run/greyward-boot-success/done
+After=systemd-logind.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B /usr/share/greyward-application-security/desktop/boot_success.py
+RuntimeDirectory=greyward-boot-success
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+TimeoutStartSec=25
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/boot/grub2
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_SYS_PTRACE
+SystemCallFilter=~ptrace process_vm_writev process_vm_readv

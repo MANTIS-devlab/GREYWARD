@@ -21,7 +21,7 @@ test("security history requests an independent bounded scope, with cursor reset 
 
 test("historical executable and current resource labels explain a denial without claiming application identity", () => {
   const event = {category:"APPLICATION_SECURITY", event_type:"SENSITIVE_ACCESS_BLOCKED", action:"READ", outcome:"DENIED", decision:"DENIED",
-    source:"root-kernel-selinux-audit", quality:{confidence:"KERNEL_DECISION",source_state:"AVAILABLE"},
+    source:"root-kernel-selinux-audit", provenance:{state:"JOURNAL_BACKED"}, quality:{confidence:"KERNEL_DECISION",source_state:"AVAILABLE"},
     details:{observed_process:{pid:42,executable_name:"python3",source:"KERNEL_AUDIT"},resource_refs:["resource_"+"a".repeat(64)],policy_revision:6}};
   const api=history(), labels={resources:{[event.details.resource_refs[0]]:"SSH credentials"}};
   const html=api.row(event,labels);
@@ -36,7 +36,7 @@ test("historical executable and current resource labels explain a denial without
 });
 
 test("optional label failure never hides history; completing a grant is not an allowed data access", async () => {
-  const event={category:"APPLICATION_SECURITY",event_type:"POLICY_GRANT",outcome:"COMPLETED",source:"root-broker-operation-readback",details:{verified_readback:true}};
+  const event={category:"APPLICATION_SECURITY",event_type:"APP_REVIEW_COMPLETED",outcome:"COMPLETED",source:"greyward-application-security-workflows.service",provenance:{state:"JOURNAL_BACKED"}};
   const api=history(async()=>({source_state:{state:"AVAILABLE"},events:[event]}),{context:async()=>{throw Error("Unavailable");}});
   const data=await api.read(),html=api.markup(data);
   assert.match(html,/guard.outcome.completed/); assert.match(html,/history.reason.policyVerified/);
@@ -56,10 +56,10 @@ test("empty, unavailable and network-only histories never establish protection",
   assert.doesNotMatch(api.markup({source_state:{state:"AVAILABLE"}, events:[{category:"NETWORK",event_type:"CONNECTION_ATTEMPT"}]}), /CONNECTION_ATTEMPT/);
 });
 test("sensitive block presentation requires the existing kernel evidence contract", () => {
-  const api = history(), record = {category:"APPLICATION_SECURITY",event_type:"SENSITIVE_ACCESS_BLOCKED",outcome:"DENIED",decision:"DENIED",source:"root-kernel-selinux-audit",quality:{confidence:"KERNEL_DECISION",source_state:"AVAILABLE"}};
+  const api = history(), record = {category:"APPLICATION_SECURITY",event_type:"SENSITIVE_ACCESS_BLOCKED",outcome:"DENIED",decision:"DENIED",source:"root-kernel-selinux-audit",provenance:{state:"JOURNAL_BACKED"},quality:{confidence:"KERNEL_DECISION",source_state:"AVAILABLE"}};
   const render = event => api.markup({source_state:{state:"AVAILABLE"},events:[event]});
   assert.match(render(record), /guard.outcome.blocked/);
-  for (const change of [{source:"application-error"}, {quality:{}}, {decision:"UNKNOWN"}]) {
+  for (const change of [{source:"application-error"}, {quality:{}}, {decision:"UNKNOWN"}, {provenance:{state:"EVIDENCE_UNAVAILABLE"}}]) {
     assert.match(render({...record,...change}), /guard.event.sensitiveUnconfirmed/);
     assert.doesNotMatch(render({...record,...change}), /guard.outcome.blocked/);
   }

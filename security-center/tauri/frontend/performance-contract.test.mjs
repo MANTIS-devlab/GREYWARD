@@ -92,3 +92,25 @@ test('a focused row button cannot indefinitely freeze all risk badges',()=>{
  c.renderNetworkActivityView();assert.equal(list.innerHTML,'<new risk=3>');assert.equal(focused,1);assert.equal(bound,1);
  active.matches=()=>true;list.innerHTML='editing';c.networkActivityState.renderedListMarkup='different';c.renderNetworkActivityView();assert.equal(list.innerHTML,'editing');
 });
+
+test("restoring Activity restarts the live timer and performs an immediate read",()=>{
+ const calls=[];
+ const c=extract("function handleVisibilityChange()","function bindStateEvents()",{
+   currentPage:"activity",document:{hidden:false},networkActivityState:{mode:"live"},
+   startNavigationPolling(){},startNetworkActivityPolling(){calls.push("timer");},
+   refreshNetworkActivity(){calls.push("read");},loadNetworkHistory(){calls.push("history");}
+ });
+ c.handleVisibilityChange();
+ c.networkActivityState.mode="history";
+ c.handleVisibilityChange();
+ assert.deepEqual(calls,["timer","read","history"]);
+});
+
+test("background ticks while paused skip expensive list construction",()=>{
+ const c=extract("function renderNetworkActivityView(","async function refreshNetworkActivity()",{
+  currentPage:"activity",document:{activeElement:null},app:{querySelector:()=>null},
+  networkActivityState:{paused:true},networkActivityRowsMarkup(){assert.fail("rebuilt frozen rows");},
+  networkActivitySummaryMarkup:()=>"",syncNetworkActivityControls(){}
+ });
+ c.renderNetworkActivityView({renderRows:false});
+});

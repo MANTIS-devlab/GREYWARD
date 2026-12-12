@@ -30,7 +30,7 @@ class RuleManager:
                 return self.store.write(restored, policy['revision'])
         return policy
 
-    def listing(self, actor_uid, query):
+    def listing(self, actor_uid, query, *, can_view_all=True):
         policy = self.store.read()
         if policy.get('firewall_pending'):
             raise PolicyError('An interrupted incoming-access change requires recovery before editing.')
@@ -40,9 +40,11 @@ class RuleManager:
         offset = query.get('offset', 0)
         if isinstance(offset, bool) or not isinstance(offset, int) or not 0 <= offset <= MAX_RULES:
             raise PolicyError('Invalid page offset.')
-        rules = [copy.deepcopy(r) for r in policy['rules'] if r.get('provider') == provider]
+        rules = [copy.deepcopy(r) for r in policy['rules']
+                 if r.get('provider') == provider
+                 and (can_view_all or (provider == 'application' and r.get('uid') == actor_uid))]
         health, catalog, observed, external = None, {}, {}, {'rules': [], 'truncated': False}
-        if provider == 'incoming':
+        if provider == 'incoming' and can_view_all:
             try:
                 if self.firewall is None:
                     raise PolicyError('firewalld is unavailable.')
@@ -70,7 +72,7 @@ class RuleManager:
                 'next_offset': offset + 100 if offset + 100 < len(rules) else None,
                 'actor_uid': actor_uid, 'provider': provider, 'catalog': catalog, 'external': external,
                 'detail': health or self.store.error or self.store.backup_error,
-                'capabilities': {'edit': not bool(health), 'flatpak_identity': False,
+                'capabilities': {'edit': can_view_all and not bool(health), 'flatpak_identity': False,
                                  'script_identity': False, 'interactive_prompts': False,
                                  'max_rules': MAX_RULES},
                 'default_action': policy.get('default_action', 'allow')}

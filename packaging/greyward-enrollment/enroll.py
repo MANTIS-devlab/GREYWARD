@@ -311,8 +311,8 @@ def prepare_inputs(accounts, receipt, resume=False):
     ordinary = STATE / 'greyward_ordinary.cil'
     ordinary.write_text('(typeattribute greyward_as_ordinary)\n')
     policies = sorted((INPUT / 'policy').glob('*.pp'))
-    if len(policies) != 7:
-        raise RuntimeError('Matched seven-module policy closure missing')
+    if len(policies) != 8:
+        raise RuntimeError('Matched eight-module policy closure missing')
     for path in policies:
         trusted(path)
     run('/usr/sbin/semodule', '-i', str(ordinary), *(str(p) for p in policies))
@@ -323,6 +323,31 @@ def prepare_inputs(accounts, receipt, resume=False):
     for path in overlays:
         trusted(path)
     run('/usr/sbin/semodule', '-i', str(ordinary), *(str(p) for p in overlays))
+    service_paths = (
+        "/usr/libexec/greyward-application-security-workflows",
+        "/usr/libexec/greyward-clamav-scan",
+        "/usr/libexec/greyward-scan-parser",
+        "/var/lib/greyward/application-security",
+        "/var/lib/greyward/telemetry",
+        "/var/lib/greyward/quarantine",
+        "/var/lib/greyward/file-security",
+        "/run/greyward-application-security",
+        "/run/greyward-file-security",
+    )
+    for item in service_paths:
+        if Path(item).exists():
+            run('/usr/sbin/restorecon', '-R', item)
+            run('/usr/sbin/matchpathcon', '-V', item)
+    bus_contexts = INPUT / 'policy' / 'dbus-service-contexts.conf'
+    trusted(bus_contexts)
+    destination = Path('/etc/dbus-1/system.d/greyward-service-contexts.conf')
+    atomic_write(destination, bus_contexts.read_bytes())
+    destination.chmod(0o644)
+    run('/usr/sbin/restorecon', str(destination))
+    run('/usr/bin/systemctl', 'reload', 'dbus.service')
+    # Provisioning can have started the scanner before enrollment loaded policy.
+    run('/usr/bin/systemctl', 'try-restart', 'greyward-clamav-scan.service',
+        'greyward-application-security-workflows.service')
     # The taskbar and auth-session USBGuard helpers are installed before
     # first-boot enrollment loads their dedicated SELinux domain. Validate
     # both immutable executables, then apply and verify their file contexts.

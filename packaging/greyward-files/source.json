@@ -1,15 +1,16 @@
 {
   "schema": "greyward.files-source/v1",
   "status": "candidate-unpromoted",
-  "version": "1.0.0",
-  "commit": "6662d8d4bd4cb3cdec3f10f918f3b4c92b18cdcc",
+  "version": "1.3.1",
+  "commit": "2d2a14610c5d68eb9f77384e4f1414c0489cd232",
   "upstream": "https://github.com/lgse/strata",
   "inputs": {
     "binary": {
-      "file": "strata-1.0.0-x86_64-unknown-linux-gnu.tar.gz",
-      "sha256": "e15095a201165132a88032df15ecbeab795a13d6cacc4ebb943e276c35ff492e",
-      "url": "https://github.com/lgse/strata/releases/download/v1.0.0/strata-1.0.0-x86_64-unknown-linux-gnu.tar.gz",
-      "attestation": "GitHub Actions provenance verified against lgse/strata before development installation"
+      "file": "strata-1.3.1-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "6a8a07a7a9d3293ce3e2c300d4a93666007847e00cad17aab51eee0b88c8a7c3",
+      "url": "https://github.com/lgse/strata/releases/download/v1.3.1/strata-1.3.1-x86_64-unknown-linux-gnu.tar.gz",
+      "commit": "ce780cb0a48092b15dde603dd67db3a79b4c4f5c",
+      "provenance": "Verified the GitHub release asset SHA-256 and embedded commit. The release tag advances the embedded commit by the release version change in Cargo.toml and Cargo.lock."
     },
     "desktop": {
       "file": "pcmanfm-qt-2.4.1.tar.xz",
@@ -36,26 +37,32 @@
         "pcmanfm-no-automount.patch": "e16fb1617249ba849206bd6909c01c8165f017476f491ad67ace8effcdd93173"
       },
       "integrationInputs": {
-        "environment/session/desktop/output-layout.h": "5b8d2df740d29e6a42a87794772c1ff8e1ee5e9cbb976e92da2b950bcda9cd55"
+        "environment/session/desktop/output-layout.h": "5b8d2df740d29e6a42a87794772c1ff8e1ee5e9cbb976e92da2b950bcda9cd55",
+        "environment/session/desktop/strata-launcher": "d8dce902a31139e9d3b5e9c7688da460486f9e4088ab515ca5b5bb691fa340bf"
       }
     },
     "source": {
       "file": "strata-source.tar.gz",
-      "sha256": "0c802c3ab03241df8a1798bc6c2d39d22c530d2142234a6103b7d62406f1ef67",
-      "root": "lgse-strata-6662d8d",
-      "url": "https://api.github.com/repos/lgse/strata/tarball/6662d8d4bd4cb3cdec3f10f918f3b4c92b18cdcc"
+      "sha256": "2de21ddda3a51ad7760ea874ab3acfc01148a07c45b47a91d1898161069898e0",
+      "root": "lgse-strata-2d2a146",
+      "url": "https://api.github.com/repos/lgse/strata/tarball/2d2a14610c5d68eb9f77384e4f1414c0489cd232"
     },
     "vendor": {
-      "file": "strata-vendor-1.0.0.tar.gz",
-      "sha256": "0bc6457206111fee023ca11880657d5f0af10a70657540fa26ccbffd8a80658d",
-      "provenance": "Cargo vendor --locked --offline against the pinned upstream Cargo.lock; package and file checksums verified again by Cargo during the offline source build"
+      "file": "strata-vendor-1.3.1.tar.gz",
+      "sha256": "9341e2db1f381fe80ba2af39687d77e58e7264c43046d2cbfdeb3929491f6b17",
+      "provenance": "Cargo vendor --locked --offline over the tagged source lockfile, including Rune's pinned Git revision."
+    },
+    "cargo_config": {
+      "file": "strata-1.3.1-vendor.toml",
+      "sha256": "1d890f6107ceca99cd2d1712c14334969100e0eb5879f4a797a8c4cff51275d1"
     }
   },
-  "cargoLockSha256": "33d6ffddcd5a4be037ff5b0856cf1ad8f8e13229c9d4d339451ec5939e9b6f55",
+  "cargoLockSha256": "fa1f12761259aa4b4966344c36fe6ea5fb5d07dd639222957f5bd91c9239234a",
   "sourcePatches": {
-    "strata-preview-mode.patch": "b8a2a5fa4444ed8135480c13211ec3364f0894522ecd8b09465a6e486ace4952",
-    "strata-native-icons.patch": "a6eeb530b072da846c46b885c6792d399a30bd905f48c593d246fa5b7b70197f",
-    "strata-scan-properties.patch": "c6d03317ede70ace2b0926ae6186ea44729d4bb5398b210bc8115143c07e47a3"
+    "strata-window-controls.patch": "d62f7d84263394a6fd171bd983e1f4e75b07395e21fa27f0eeb9099138db9094",
+    "strata-native-icons.patch": "38625c585902518115b54cade1d999c25203de8026d4367fc75d76dca5045ea8",
+    "strata-preview-mode.patch": "ace83d5be1e2ffc4dc466c89915052daf9c2698baf773b810a81fadfd5385dca",
+    "strata-scan-properties.patch": "f4977f92588c63cb502c582a56f5c3403f31397fda67468ef55af3b8a5a63be7"
   },
-  "executableProvenance": "Derived source build with the listed patches. The upstream Actions attestation applies only to inputs.binary, retained as a verified baseline, not to the derived executable."
+  "executableProvenance": "Built offline from the verified release-tag source and recorded GREYWARD patches. The upstream binary is a reference input."
 }

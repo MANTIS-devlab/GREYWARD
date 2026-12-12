@@ -5,6 +5,8 @@ turns a missing signal into a trust decision and never overwrites the source.
 """
 from __future__ import annotations
 
+import ctypes
+import errno
 import hashlib
 import json
 import os
@@ -16,9 +18,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-from .safe_open import SafeOpenError, validate_path
+from .safe_open import SafeOpenError, SelectedFile, validate_path
 
 MAX_DETAIL = 240
+AT_FDCWD = -100
+RENAME_NOREPLACE = 1
 TEXT_TYPES = {".txt", ".csv", ".log", ".md", ".markdown", ".json", ".xml"}
 IMAGE_TYPES = {".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff"}
 
@@ -158,52 +162,62 @@ def provenance(raw_path: str, events=(), roots=None) -> dict:
         "trust": "UNKNOWN",
         "limitation": "Provenance is context, not proof that this file is safe.",
     }
-def _output_path(path: Path) -> Path:
-    base = path.with_name(f"{path.stem} (sanitized){path.suffix}")
+def _publish_copy(path, temporary):
+    # RENAME_NOREPLACE gives an atomic publication on removable filesystems too.
+    rename = ctypes.CDLL(None, use_errno=True).renameat2
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
     for index in range(100):
-        candidate = base if index == 0 else path.with_name(f"{path.stem} (sanitized {index + 1}){path.suffix}")
-        if not candidate.exists():
-            return candidate
-    raise SafeOpenError("A bounded sanitized-copy name could not be allocated.")
+        tag = 'sanitized' if not index else f'sanitized {index}'
+        destination = path.with_name(f'{path.stem} ({tag}){path.suffix}')
+        if rename(AT_FDCWD, os.fsencode(temporary), AT_FDCWD, os.fsencode(destination), RENAME_NOREPLACE) == 0:
+            return destination
+        error = ctypes.get_errno()
+        if error != errno.EEXIST:
+            raise OSError(error, os.strerror(error))
+    raise SafeOpenError("A sanitized-copy name could not be allocated.")
 
 
 def sanitize_copy(raw_path: str, roots=None) -> dict:
-    path = validate_path(raw_path, roots)
-    destination = _output_path(path)
-    suffix = path.suffix.lower()
-    if suffix in TEXT_TYPES:
-        shutil.copyfile(path, destination)
-        method = "plain-text copy; no embedded metadata format is defined"
-    elif suffix in IMAGE_TYPES:
-        try:
-            from PIL import Image
-        except ImportError as error:
-            raise SafeOpenError("Image metadata sanitization is unavailable; no copy was created.") from error
-        try:
-            with Image.open(path) as image:
-                pixels = list(image.getdata()) if image.mode not in {"1", "L", "P", "RGB", "RGBA"} else None
-                clean = Image.new(image.mode, image.size)
-                if pixels is not None:
-                    clean.putdata(pixels)
+    max_bytes = 32 * 1024**2
+    with SelectedFile(raw_path, roots) as selected:
+        path = selected.path
+        suffix = path.suffix.lower()
+        if suffix not in TEXT_TYPES | IMAGE_TYPES | {".pdf"}:
+            raise SafeOpenError("This file type is unsupported by the metadata sanitizer.")
+        if os.fstat(selected.fd).st_size > max_bytes:
+            raise SafeOpenError("The selected file exceeds the 32 MiB sanitization limit.")
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".greyward-sanitize-", delete=False) as output:
+            try:
+                if suffix in TEXT_TYPES:
+                    with os.fdopen(os.dup(selected.fd), "rb") as source:
+                        contents = source.read(max_bytes + 1)
+                    if len(contents) > max_bytes:
+                        raise SafeOpenError("The selected file exceeds the 32 MiB sanitization limit.")
+                    output.write(contents)
+                    output.flush()
+                    method = "Plain-text copy"
                 else:
-                    clean.putdata(list(image.getdata()))
-                save_kwargs = {"format": image.format} if image.format else {}
-                clean.save(destination, **save_kwargs)
-        except Exception as error:
-            destination.unlink(missing_ok=True)
-            raise SafeOpenError("Image metadata sanitization failed; no copy was created.") from error
-        method = "image rewritten without source metadata"
-    elif suffix == ".pdf" and shutil.which("exiftool"):
-        result = subprocess.run([shutil.which("exiftool"), "-all=", "-o", str(destination), str(path)], capture_output=True, text=True, timeout=30, check=False)
-        if result.returncode != 0 or not destination.is_file():
-            destination.unlink(missing_ok=True)
-            raise SafeOpenError("PDF metadata sanitization failed; no copy was created.")
-        method = "PDF metadata removed by exiftool"
-    else:
-        raise SafeOpenError("This file type is unsupported by the GREYWARD metadata sanitizer; the original was unchanged.")
-    return {"ok": True, "state": "SANITIZED", "source_name": path.name[:160], "output": str(destination), "method": method[:MAX_DETAIL], "original_unchanged": True}
-
-
-
-
-
+                    # Parse a bounded snapshot even if another process extends the source.
+                    with tempfile.TemporaryFile() as snapshot, os.fdopen(os.dup(selected.fd), "rb") as source:
+                        contents = source.read(max_bytes + 1)
+                        if len(contents) > max_bytes:
+                            raise SafeOpenError("The selected file exceeds the 32 MiB sanitization limit.")
+                        snapshot.write(contents)
+                        snapshot.seek(0)
+                        result = subprocess.run(
+                            ["/usr/bin/python3", "-I", str(Path(__file__).with_name("sanitize_worker.py")), suffix],
+                            stdin=snapshot, stdout=output, stderr=subprocess.DEVNULL,
+                            timeout=30, check=False, env={"LANG": "C.UTF-8"},
+                        )
+                    if result.returncode or not os.fstat(output.fileno()).st_size:
+                        raise SafeOpenError("Metadata removal failed. Encrypted, signed, oversized or malformed files may be refused.")
+                    method = "PDF document metadata removed" if suffix == ".pdf" else "Image metadata removed"
+                selected.revalidate()
+                os.fsync(output.fileno())
+                destination = _publish_copy(path, output.name)
+            except subprocess.TimeoutExpired as error:
+                raise SafeOpenError("Metadata removal exceeded the 30-second limit.") from error
+            finally:
+                Path(output.name).unlink(missing_ok=True)
+    return {"ok": True, "state": "SANITIZED", "source_name": path.name[:160], "output": str(destination),
+            "method": method, "original_unchanged": True}

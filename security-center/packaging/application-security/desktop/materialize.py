@@ -7,7 +7,7 @@ DMS_AUTH_SETTINGS_CONFIG_VERSION=18
 
 # Single reviewed compatibility definition for assembly and live login.
 LEGACY_AUTH_RELEASES = frozenset({"v1.6.2-6", "v1.6.2-8", "v1.6.2-10", "v1.6.2-11", "v1.6.2-12", "v1.6.2-13", "v1.6.2-14", "v1.6.2-15", "v1.6.2-17", "v1.6.2-18", "v1.6.2-19", "v1.6.2-20", "v1.6.2-21", "v1.6.2-22", "v1.6.2-23", "v1.6.2-24", "v1.6.2-25", "v1.6.2-26"})
-NATIVE_AUTH_RELEASES = frozenset({"v2.0.0-7", "v2.0.0-8"})
+NATIVE_AUTH_RELEASES = frozenset({"v2.0.0-7", "v2.0.0-8", "v2.0.0-9"})
 
 def authentication_settings(template, config_version=DMS_AUTH_SETTINGS_CONFIG_VERSION):
     """Seed the private agent from current factory defaults, not a v0 profile.

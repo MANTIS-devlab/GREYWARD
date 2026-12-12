@@ -1,0 +1,35 @@
+#!/usr/bin/python3 -I
+"""Run the selected-file ClamAV parser with no effective or permitted capabilities."""
+
+import ctypes
+import os
+import sys
+
+
+class CapHeader(ctypes.Structure):
+    _fields_ = [("version", ctypes.c_uint32), ("pid", ctypes.c_int)]
+
+
+class CapData(ctypes.Structure):
+    _fields_ = [
+        ("effective", ctypes.c_uint32),
+        ("permitted", ctypes.c_uint32),
+        ("inheritable", ctypes.c_uint32),
+    ]
+
+
+def main():
+    libc = ctypes.CDLL(None, use_errno=True)
+    # The scanner cannot acquire a fresh permitted set on the subsequent exec.
+    if libc.prctl(38, 1, 0, 0, 0) != 0:  # PR_SET_NO_NEW_PRIVS
+        return 2
+    header = CapHeader(0x20080522, 0)  # _LINUX_CAPABILITY_VERSION_3
+    caps = (CapData * 2)()
+    if libc.capset(ctypes.byref(header), ctypes.byref(caps)) != 0:
+        return 2
+    os.environ["TMPDIR"] = "/run/greyward-file-security/parser"
+    os.execv("/usr/bin/clamscan", ["clamscan", *sys.argv[1:]])
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

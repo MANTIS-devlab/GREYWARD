@@ -1,0 +1,9 @@
+[greyward-mailcraft]
+name=GREYWARD verified MailCraft releases
+baseurl=file:///var/lib/greyward/mailcraft/repo
+enabled=1
+includepkgs=mailcraft
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/greyward-mailcraft.gpg
+skip_if_unavailable=0

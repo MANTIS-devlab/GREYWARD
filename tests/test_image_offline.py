@@ -165,12 +165,18 @@ rpm_query() {
             (stage / "rpms").mkdir()
             calls = []
             inventory = {"package%d.noarch" % i: ["0", "1", "1"] for i in range(100)}
-            with patch.object(offline, "rpm_inventory", side_effect=[inventory, {}]), \
+            local = {"greyward-branding.noarch": ["0", "1", "26"],
+                     "greyward-security-center.x86_64": ["0", "1", "156"]}
+            inventory.update(local)
+            with patch.object(offline, "rpm_inventory", side_effect=[inventory, local]), \
                  patch.object(offline, "check_floors"), patch.object(offline, "verify_signatures"), \
                  patch.object(offline, "verify_installer_repository"), \
                  patch.object(offline, "run", side_effect=lambda *args: calls.append(args)):
-                offline.verify_rpms(stage, Path(temp), target, {})
+                offline.verify_rpms(stage, Path(temp), target, {'fedora': '45'})
             self.assertIn(("createrepo_c", "--groupfile", target / "comps.xml", target / "rpm"), calls)
+            packages = (target / "installer-packages.ks").read_text().splitlines()
+            self.assertIn("greyward-branding.noarch", packages)
+            self.assertNotIn("greyward-security-center.x86_64", packages)
         compose = (ROOT / "environment/image/build-iso.sh").read_text()
         self.assertIn('--groupfile "$iso_tree/greyward/production/offline/comps.xml"', compose)
         self.assertIn('--location-prefix greyward/production/offline/rpm', compose)
@@ -457,7 +463,20 @@ rpm_query() {
         rebuild = "chroot /mnt/sysroot /usr/bin/dracut --regenerate-all --force"
         self.assertNotIn("plymouth-set-default-theme -R", source)
         self.assertLess(source.index(theme), source.index(rebuild))
+        self.assertIn('Anaconda did not install the staged branding RPM', source)
+        self.assertNotIn('--replacepkgs', source)
         self.assertIn("%post --nochroot --erroronfail", source)
+
+    def test_installer_holds_kms_console_until_enrollment(self):
+        installer = (ROOT / 'environment/image/installer.ks.tmpl').read_text()
+        provision = (ROOT / 'environment/production/provision.sh').read_text()
+        unit = (ROOT / 'environment/production/firstboot-status.service').read_text()
+        self.assertIn('for login_template in getty@ serial-getty@ kmsconvt@; do', installer)
+        self.assertIn('ConditionPathExists=!/var/lib/greyward/installer/production-pending', installer)
+        self.assertIn('kmsconvt@tty1.service', unit.partition('Before=')[2].splitlines()[0])
+        for source in (installer, provision):
+            self.assertIn('ln -sfn ../greyward-firstboot-status.service', source)
+            self.assertNotIn('ln -sfn ../firstboot-status.service', source)
 
     def test_composed_media_has_a_verified_native_checksum(self):
         source = (ROOT / 'environment/image/build-iso.sh').read_text()
@@ -607,11 +626,14 @@ rpm_query() {
             stager,
         )
         self.assertIn("rebuild it from this checkout before ISO staging", stager)
-        candidate = json.loads((ROOT / "environment/production/dms-2.0-candidate.json").read_text())
-        enrollment = candidate["candidatePackages"]["enrollment"]
-        appsec = candidate["candidatePackages"]["applicationSecurity"]
-        self.assertIn("Release: " + enrollment.rsplit("-", 1)[1] + "%{?dist}", spec)
-        self.assertIn("Requires: greyward-application-security-experimental = " + appsec + "%{?dist}", spec)
+        appsec_source = ROOT / "security-center/packaging/application-security/greyward-application-security-experimental.spec"
+        appsec_spec = appsec_source.read_text()
+        release = lambda content: next(int(line.split()[1].split("%")[0])
+                                      for line in content.splitlines() if line.startswith("Release:"))
+        candidate = json.loads((ROOT / "environment/production/dms-fedora45-release.json").read_text())
+        predecessor = int(candidate["candidatePackages"]["enrollment"].rsplit("-", 1)[1])
+        self.assertGreater(release(spec), predecessor)
+        self.assertIn(f"Requires: greyward-application-security-experimental = 0.1.0-{release(appsec_spec)}%{{?dist}}", spec)
 
     def test_files_is_a_first_party_offline_package_and_desktop_default(self):
         builder = (ROOT / "environment/image/build.sh").read_text()

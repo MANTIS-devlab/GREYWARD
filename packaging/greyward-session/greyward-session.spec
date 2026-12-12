@@ -1,6 +1,6 @@
 Name: greyward-session
 Version: 0.1.0
-Release: 47%{?dist}
+Release: 48%{?dist}
 Summary: GREYWARD static desktop session policy and factory defaults
 License: GPL-3.0-only
 BuildArch: noarch
@@ -28,6 +28,9 @@ Requires: gtk-layer-shell
 Requires: python3-cairo
 Requires: pam
 Requires: xdg-desktop-portal-gtk
+%if 0%{?fedora} != 45
+Requires: xdg-desktop-portal-wlr
+%endif
 
 %description
 Package-owned routing, lock/idle policy, user units and immutable factory
@@ -74,6 +77,9 @@ printf '[Unit]\nConditionEnvironment=XDG_CURRENT_DESKTOP=GNOME\n' > %{buildroot}
 install -Dm0644 environment/flatpak/greyward-portal-backends.conf %{buildroot}/usr/lib/systemd/user/xdg-desktop-portal.service.d/greyward-backends.conf
 install -Dm0644 environment/flatpak/labwc-portals.conf %{buildroot}/etc/xdg-desktop-portal/greyward/labwc-portals.conf
 ln -s /usr/share/xdg-desktop-portal/portals/gtk.portal %{buildroot}/etc/xdg-desktop-portal/greyward/gtk.portal
+%if 0%{?fedora} != 45
+ln -s /usr/share/xdg-desktop-portal/portals/wlr.portal %{buildroot}/etc/xdg-desktop-portal/greyward/wlr.portal
+%endif
 
 %post
 %selinux_modules_install -s targeted /usr/share/selinux/packages/greyward_oauth_callback.cil
@@ -107,9 +113,6 @@ ln -s /usr/share/xdg-desktop-portal/portals/gtk.portal %{buildroot}/etc/xdg-desk
 /usr/share/greyward/dms/greyward-obsidian.json
 
 %changelog
-* Thu Nov 19 2026 MANTIS SYSTEMS - 0.1.0-47
-- Add the Mail launcher to default desktop shortcuts.
-
 * Mon Nov 02 2026 MANTIS SYSTEMS - 0.1.0-45
 - Package canonical LF compositor assets with the 180-percent taskbar defaults.
 

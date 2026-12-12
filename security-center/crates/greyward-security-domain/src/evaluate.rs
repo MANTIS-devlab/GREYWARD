@@ -179,31 +179,24 @@ pub fn aggregate_domain(checks: &[CheckResult]) -> PostureState {
     }) {
         return PostureState::ActionRequired;
     }
-    if applicable
-        .iter()
-        .any(|check| check.state == PostureState::ReviewNeeded)
-    {
-        return PostureState::ReviewNeeded;
-    }
+    // A non-required failure still deserves review. Do not let an empty
+    // set of required checks turn this finding into a successful domain.
     if applicable.iter().any(|check| {
-        check.requiredness == Requiredness::Required && check.state == PostureState::Unknown
+        matches!(
+            check.state,
+            PostureState::ReviewNeeded | PostureState::ActionRequired
+        )
     }) {
-        return PostureState::Unknown;
+        return PostureState::ReviewNeeded;
     }
 
     let required_are_protected = applicable
         .iter()
         .filter(|check| check.requiredness == Requiredness::Required)
         .all(|check| matches!(check.state, PostureState::Secure | PostureState::Protected));
-    let any_evaluable = applicable.iter().any(|check| {
-        matches!(
-            check.state,
-            PostureState::Secure
-                | PostureState::Protected
-                | PostureState::ReviewNeeded
-                | PostureState::ActionRequired
-        )
-    });
+    let any_evaluable = applicable
+        .iter()
+        .any(|check| matches!(check.state, PostureState::Secure | PostureState::Protected));
     if any_evaluable && required_are_protected {
         if applicable
             .iter()

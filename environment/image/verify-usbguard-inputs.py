@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import runpy
 import subprocess
 
 
@@ -22,6 +23,8 @@ SOURCES = {
             '/usr/libexec/greyward-migrate-screenshot',
         'security-center/packaging/application-security/desktop/labwc-screenshot.patch':
             '/usr/share/greyward-application-security/enrollment/patches/labwc-screenshot.patch',
+        'security-center/packaging/application-security/desktop/labwc-session-lock-output-focus.patch':
+            '/usr/share/greyward-application-security/enrollment/patches/labwc-session-lock-output-focus.patch',
         **{'environment/production/selinux/greyward-application-display.' + suffix:
            '/usr/share/greyward-application-security/enrollment/policy/greyward_application_display.' + suffix
            for suffix in ('te', 'fc')},
@@ -39,6 +42,8 @@ SOURCES = {
     # Required for both source builds and installed-RPM imports: a migrated
     # desktop can work while the same RPM's fresh-enrollment generator is stale.
     'ordinary-role': {
+        'security-center/packaging/application-security/desktop/prepare.py':
+            '/usr/share/greyward-application-security/desktop/prepare.py',
         'security-center/packaging/application-security/desktop/ordinary-policy.py':
             '/usr/share/greyward-application-security/desktop/ordinary-policy.py',
         'security-center/packaging/application-security/desktop/verify.py':
@@ -46,6 +51,8 @@ SOURCES = {
     },
     'dms': {'packaging/greyward-dms/verify.py': '/usr/libexec/greyward-dms-verify'},
     'context': {
+        'security-center/security-context/bin/greyward-runtime-boundary-check':
+            '/usr/libexec/greyward-runtime-boundary-check',
         **{'security-center/security-context/greyward_security_context/' + name:
            '/usr/lib/greyward-security-context/greyward_security_context/' + name
            for name in ('network_location.py', 'geoip_update.py', 'user_bus.py', 'intelligence.py',
@@ -61,6 +68,8 @@ SOURCES = {
             '/usr/lib/greyward-security-context/greyward_security_context/usbguard_session.py',
     },
     'application-security': {
+        'security-center/packaging/application-security/greyward-application-security-workflows.service':
+            '/usr/lib/systemd/system/greyward-application-security-workflows.service',
         'security-center/packaging/application-security/authentication/assemble.py':
             '/usr/share/greyward-application-security/authentication/assemble.py',
         'security-center/data/greyward-security-status.svg':
@@ -71,6 +80,10 @@ SOURCES = {
             '/usr/share/greyward-application-security/desktop/materialize.py',
     },
     'enrollment': {
+        'environment/production/selinux/greyward-application-services.te':
+            '/usr/share/greyward-application-security/enrollment/policy/greyward_application_services.te',
+        'packaging/greyward-enrollment/runtime-boundary.cil':
+            '/usr/share/greyward-application-security/enrollment/policy/runtime-boundary.cil',
         'packaging/greyward-enrollment/migrate-dms-shell.py': '/usr/libexec/greyward-migrate-protected-dms-shell',
         **{'environment/production/selinux/' + name: '/usr/share/greyward-application-security/enrollment/policy/' + name.replace('-', '_')
            for name in ('greyward-application-usbguard-approval.te', 'greyward-application-usbguard-approval.fc',
@@ -112,9 +125,27 @@ def verify(repo, package, kind, read=rpm_file, manifest=None):
             raise ValueError('Stale or missing USB approval payload; rebuild ' + kind + ': ' + installed)
     if kind == 'screenshot-enrollment':
         receipt = json.loads(read(package, '/usr/share/greyward-application-security/enrollment/inputs.json'))
+        prepare = runpy.run_path(str(repo / 'security-center/packaging/application-security/desktop/prepare.py'))
+        try:
+            _, digest = prepare['parse_compositor_receipt'](receipt)
+        except RuntimeError as error:
+            raise ValueError(str(error)) from error
+        if hashlib.sha256(read(package, '/usr/libexec/greyward-protected-labwc')).hexdigest() != digest:
+            raise ValueError('Protected compositor binary differs from enrollment receipt')
         source = repo / 'security-center/packaging/application-security/desktop/labwc-screenshot.patch'
         if receipt.get('screenshotPatchSha256') != hashlib.sha256(normalized(source.read_bytes())).hexdigest():
             raise ValueError('Stale or missing screenshot compositor source receipt')
+        focus = repo / 'security-center/packaging/application-security/desktop/labwc-session-lock-output-focus.patch'
+        if receipt.get('lockFocusPatchSha256') != hashlib.sha256(normalized(focus.read_bytes())).hexdigest():
+            raise ValueError('Stale or missing protected lock focus source receipt')
+    if kind == 'application-security':
+        release = json.loads((manifest or repo / 'environment/production/dms-release.json').read_text())['releaseId']
+        settings = json.loads((repo / 'environment/session/dankmaterialshell/settings.json').read_text())
+        materializer = runpy.run_path(str(repo / 'security-center/packaging/application-security/desktop/materialize.py'))
+        try:
+            materializer['preflight'](release, settings)
+        except RuntimeError as error:
+            raise ValueError(f'Protected authentication rejected the selected DMS release {release}') from error
     if kind == 'dms':
         release = json.loads((manifest or repo / 'environment/production/dms-release.json').read_text())['releaseId']
         receipt = json.loads(read(package, '/usr/lib/greyward/dms/' + release + '/release.json'))

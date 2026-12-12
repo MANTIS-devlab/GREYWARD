@@ -285,15 +285,21 @@ pub fn build_safe_export(snapshot: &PostureSnapshot, activity_count: usize) -> S
     }
 }
 
-pub fn write_safe_export(snapshot: &PostureSnapshot) -> Result<PathBuf, PrivacyError> {
+pub fn write_safe_export(
+    snapshot: &PostureSnapshot,
+    journal_evidence: Option<serde_json::Value>,
+) -> Result<PathBuf, PrivacyError> {
     let path = state_directory()?.join("exports/posture-latest.json");
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|_| PrivacyError::Write)?;
         secure_directory(parent)?;
     }
     let count = load_activity()?.len();
-    let bytes = serde_json::to_vec_pretty(&build_safe_export(snapshot, count))
+    let mut export = serde_json::to_value(build_safe_export(snapshot, count))
         .map_err(|_| PrivacyError::Serialize)?;
+    export["journal_evidence"] = journal_evidence
+        .unwrap_or_else(|| serde_json::json!({"state": "UNAVAILABLE", "events": []}));
+    let bytes = serde_json::to_vec_pretty(&export).map_err(|_| PrivacyError::Serialize)?;
     atomic_write(&path, &bytes)?;
     Ok(path)
 }

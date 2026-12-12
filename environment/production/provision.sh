@@ -47,14 +47,6 @@ phase 'Validating the staged offline production payload'
 test -r "$packages_file"
 test -r "$repositories_file"
 test -r "$stage/external-rpms.txt"
-test -r "$stage/mailcraft/install.sh"
-test -r "$stage/mailcraft/launch.py"
-test -r "$stage/mailcraft/refresh.py"
-test -r "$stage/mailcraft/io.github.billsecond.mailcraft.desktop"
-test -r "$stage/mailcraft/greyward-mailcraft.repo"
-test -r "$stage/mailcraft/greyward-mailcraft-refresh.service"
-test -r "$stage/mailcraft/greyward-mailcraft-refresh.timer"
-test -r "$stage/branding/source/greyward-mailcraft.svg"
 test -r "$stage/install-dms.sh"
 test -r "$stage/dms-release.json"
 test -r "$stage/production-acceptance.sh"
@@ -102,15 +94,24 @@ if [[ "$target_install" == 1 || "${GREYWARD_LOCAL_FINALIZE:-0}" != 1 ]]; then
     done
   fi
 
-  # External packages enter Anaconda through the hash-verified media repo.
-  # Skip scriptlets here for provisioning inside an offline root.
+  # OpenSnitch is not packaged by Fedora or by one of the GREYWARD COPRs. The
+  # image factory stages its hash-verified upstream RPM as a production input.
+  # Install it without RPM scriptlets because this helper may run
+  # inside an offline Anaconda root where systemd is not running; the final root
+  # enables services below.
+  shopt -s nullglob
+  external_rpm_prefixes=(opensnitch-)
   phase 'Installing external production RPMs'
-  while IFS='|' read -r name _url hash; do
-    [[ -n "$name" && "$name" != \#* ]] || continue
-    rpm_file="$stage/rpms/$name"
-    printf '%s  %s\n' "$hash" "$rpm_file" | sha256sum -c -
-    dnf -y --setopt=tsflags=noscripts install "$rpm_file"
-  done < "$stage/external-rpms.txt"
+  for prefix in "${external_rpm_prefixes[@]}"; do
+    external_rpms=("$stage/rpms/${prefix}"*.rpm)
+    test "${#external_rpms[@]}" -eq 1
+    external_name=$(basename "${external_rpms[0]}")
+    external_hash=$(awk -F'|' -v name="$external_name" '$1 == name { print $3 }' "$stage/external-rpms.txt")
+    test -n "$external_hash"
+    printf '%s  %s\n' "$external_hash" "${external_rpms[0]}" | sha256sum -c -
+    dnf -y --setopt=tsflags=noscripts install "${external_rpms[0]}"
+  done
+  shopt -u nullglob
 
   # Upgrades from the former development image may still have the old Tabby
   # RPM. Remove only that exact package; do not touch the user's old config.
@@ -252,6 +253,27 @@ if [[ "$target_install" == 1 || "${GREYWARD_LOCAL_FINALIZE:-0}" != 1 ]]; then
   python3 "$stage/office-source/packaging/greyward-office/verify-inputs.py" \
     --repo "$stage/office-source" --stage "$stage"
   dnf -y install "${branding_rpms[0]}" "${security_rpms[@]}" "${dms_rpms[0]}" "${session_rpms[0]}" "${files_rpms[0]}" "${swappy_rpms[0]}" "${intelligence_rpms[0]}" "${enrollment_rpms[@]}" "${office_rpms[@]}"
+  if [[ -d "$stage/mailcraft-repository" ]]; then
+    phase 'Installing MailCraft from its signed repository'
+    key_digest=$(cat "$stage/artifacts/mailcraft-key.sha256")
+    python3 "$stage/verify-mailcraft-repository.py" verify --key-sha256 "$key_digest" "$stage/mailcraft-repository"
+    install -d -m 0755 /var/lib/greyward/mailcraft
+    if [[ ! -d /var/lib/greyward/mailcraft/repo ]]; then
+      mailcraft_stage=$(mktemp -d /var/lib/greyward/mailcraft/.repo.XXXXXX)
+      cp -a "$stage/mailcraft-repository/." "$mailcraft_stage/"
+      chmod 0755 "$mailcraft_stage"
+      mv -T "$mailcraft_stage" /var/lib/greyward/mailcraft/repo
+    fi
+    install -m 0644 "$stage/mailcraft-repository/signing-key.gpg" /etc/pki/rpm-gpg/greyward-mailcraft.gpg
+    install -m 0644 "$stage/mailcraft.repo" /etc/yum.repos.d/greyward-mailcraft.repo
+    unshare --net -- /usr/bin/dnf -y --repo=greyward-mailcraft install mailcraft
+    install -D -m 0755 "$stage/mailcraft-desktop/launch.py" /usr/libexec/greyward-mailcraft-launch
+    install -D -m 0644 "$stage/mailcraft-desktop/io.github.billsecond.mailcraft.desktop" \
+      /usr/local/share/applications/io.github.billsecond.mailcraft.desktop
+    install -D -m 0644 "$stage/mailcraft-desktop/greyward-mailcraft.svg" \
+      /usr/share/icons/hicolor/scalable/apps/greyward-mailcraft.svg
+    install -D -m 0644 /dev/null /etc/mailcraft/no-automatic-updates
+  fi
   rpm -q greyward-branding plymouth-plugin-script
   rpm -q greyward-files nautilus
   test -x /usr/libexec/greyward/files/pcmanfm-qt
@@ -313,9 +335,6 @@ labwc="$stage/labwc"
 dms="$stage/dankmaterialshell"
 flatpak="$stage/flatpak"
 branding="$stage/branding"
-if rpm -q --quiet mailcraft; then
-  bash "$stage/mailcraft/install.sh" "$stage/mailcraft" "$branding/source/greyward-mailcraft.svg"
-fi
 wallpaper_variants="$branding/wallpaper"
 desktop_wallpaper=/usr/share/backgrounds/greyward/greyward-wallpaper-black-art-4k.jpg
 test -d "$session"
@@ -338,7 +357,9 @@ install -D -m 0755 "$stage/production-acceptance.sh" /usr/local/libexec/greyward
 install -D -m 0644 "$flatpak/labwc-portals.conf" /etc/xdg-desktop-portal/labwc-portals.conf
 install -D -m 0644 "$flatpak/labwc-portals.conf" /etc/xdg-desktop-portal/greyward/labwc-portals.conf
 install -D -m 0644 "$flatpak/greyward-portal-backends.conf" /usr/lib/systemd/user/xdg-desktop-portal.service.d/greyward-backends.conf
-ln -sfn /usr/share/xdg-desktop-portal/portals/gtk.portal /etc/xdg-desktop-portal/greyward/gtk.portal
+for backend in gtk wlr; do
+    ln -sfn "/usr/share/xdg-desktop-portal/portals/$backend.portal" "/etc/xdg-desktop-portal/greyward/$backend.portal"
+done
 install -D -m 0644 "$flatpak/bazaar-main-runtime.yaml" /usr/share/greyward/bazaar/main.yaml
 install -D -m 0644 "$flatpak/greyward-privacy-runtime.yaml" /usr/share/greyward/bazaar/greyward-privacy.yaml
 install -D -m 0644 "$flatpak/greyward-software-banner.svg" /usr/share/greyward/bazaar/greyward-software-banner.svg
@@ -348,6 +369,17 @@ install -D -m 0644 "$flatpak/greyward-bazaar-start" /usr/share/greyward/bazaar/g
 install -D -m 0755 "$flatpak/greyward-software-selection" /usr/local/libexec/greyward-software-selection
 install -D -m 0644 "$flatpak/software-runtime.desktop" /usr/local/share/applications/io.github.kolunmi.Bazaar.desktop
 install -D -m 0644 "$flatpak/mimeapps.list" /etc/xdg/mimeapps.list
+if grep -Fxq vlc "$packages_file"; then
+  rpm -q vlc vlc-plugin-ffmpeg vlc-plugin-pulseaudio xwayland-satellite
+  test -x /usr/bin/vlc && test -x /usr/bin/xwayland-satellite
+  install -Dm0755 "$stage/greyward-vlc" /usr/local/libexec/greyward-vlc
+  # Preserve Fedora's translated names, icon, MIME declarations and actions.
+  grep -Fxq 'Exec=/usr/bin/vlc --started-from-file %U' /usr/share/applications/vlc.desktop
+  sed 's|^Exec=/usr/bin/vlc |Exec=/usr/local/libexec/greyward-vlc |' \
+    /usr/share/applications/vlc.desktop > /usr/local/share/applications/vlc.desktop
+  chmod 0644 /usr/local/share/applications/vlc.desktop
+  update-desktop-database /usr/local/share/applications
+fi
 if [[ "$target_install" != 1 ]]; then
   if [[ "${GREYWARD_OFFLINE_INSTALL:-0}" == 1 ]]; then
     phase 'Installing bundled Flatpaks from the ISO only (network disabled)'
@@ -683,7 +715,7 @@ if [[ "$target_install" == 1 ]]; then
     /etc/systemd/system/greyward-firstboot-status.service
   install -d -m 0755 /etc/systemd/system/multi-user.target.wants
   ln -sfn ../greyward-production-firstboot.service /etc/systemd/system/multi-user.target.wants/greyward-production-firstboot.service
-  ln -sfn ../firstboot-status.service /etc/systemd/system/multi-user.target.wants/greyward-firstboot-status.service
+  ln -sfn ../greyward-firstboot-status.service /etc/systemd/system/multi-user.target.wants/greyward-firstboot-status.service
   # Ordering alone is not a safety boundary: if first-boot finalization fails,
   # systemd may still start the display manager and expose a half-configured
   # session. Gate both production greetd and the legacy Initial Setup unit

@@ -158,3 +158,11 @@
 
 .network-editor-basics.is-application { grid-template-columns:2fr 1fr; }
 @media(max-width:880px) { .network-editor-basics.is-application { grid-template-columns:1fr; } }
+
+.network-rule-table[hidden] { display: none; }
+.network-rule-table-wrap .empty-state { display: block; padding: 22px; }
+.network-rule-table-wrap .empty-state h2 { font-size: 17px; }
+.network-rules-product .network-import { position: relative; overflow: hidden; }
+.network-import input[type=file] { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.network-import:focus-within { outline: 2px solid var(--accent); }
+.network-import:has(input:disabled) { opacity: .55; cursor: not-allowed; }

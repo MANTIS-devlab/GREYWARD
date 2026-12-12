@@ -1,0 +1,45 @@
+#!/usr/bin/python3 -I
+"""Give VLC 3 Qt a private rootless display on the Wayland desktop."""
+import os
+from pathlib import Path
+import secrets
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+
+
+def field(value):
+    return struct.pack('>H', len(value)) + value
+
+
+def play(args):
+    if not os.environ.get('WAYLAND_DISPLAY'):
+        os.execv('/usr/bin/vlc', ['vlc', *args])
+    with tempfile.TemporaryDirectory(prefix='vlc-', dir=os.environ['XDG_RUNTIME_DIR']) as run:
+        number = str(1000 + secrets.randbelow(20000))
+        auth = Path(run) / 'Xauthority'
+        auth.write_bytes(b'\xff\xff' + field(b'') + field(number.encode('ascii')) +
+                         field(b'MIT-MAGIC-COOKIE-1') + field(os.urandom(16)))
+        with socket.socket(socket.AF_UNIX) as listener:
+            listener.bind('\0/tmp/.X11-unix/X' + number)
+            listener.listen(16)
+            fd = listener.fileno()
+            display = ':' + number
+            with subprocess.Popen(['/usr/bin/xwayland-satellite', display, '-auth', str(auth),
+                                   '-nolisten', 'tcp', '-listenfd', str(fd)], pass_fds=(fd,)) as server:
+                listener.close()
+                try:
+                    env = dict(os.environ, DISPLAY=display, XAUTHORITY=str(auth), QT_QPA_PLATFORM='xcb')
+                    env.pop('WAYLAND_DISPLAY', None)
+                    return subprocess.call(['/usr/bin/vlc', '--no-qt-system-tray', '--no-qt-privacy-ask',
+                                            '--no-metadata-network-access',
+                                            '--demux=avformat,any', '--vout=xcb_x11', *args], env=env)
+                finally:
+                    if server.poll() is None:
+                        server.terminate()
+
+
+if __name__ == '__main__':
+    sys.exit(play(sys.argv[1:]))

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Resolve the standalone installer payload on a networked Fedora 44 builder.
+"""Resolve the standalone installer payload on a matching networked Fedora builder.
 
 All package operations use disposable roots, never the builder's RPM database.
 No ISO is published until RPM resolution and Flatpak installation work without
@@ -106,7 +106,7 @@ def check_floors(inventory, baseline):
             raise ValueError("Repository package is older than .149: " + name)
 
 
-def prepare_repositories(stage, work, offline):
+def prepare_repositories(stage, work, offline, release="44"):
     """Only Fedora and the canonical COPRs; never copy the host's repo config."""
     configs = work / "repos"
     configs.mkdir()
@@ -114,11 +114,14 @@ def prepare_repositories(stage, work, offline):
     future.mkdir()
     keys = offline / "keys"
     keys.mkdir()
-    fedora_key = Path("/etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-44-x86_64")
-    shutil.copyfile(fedora_key, keys / "fedora-44.gpg")
+    key_directory = Path('/usr/share/pki/rpm-gpg' if release == '45' else '/etc/pki/rpm-gpg')
+    fedora_key = key_directory / f'RPM-GPG-KEY-fedora-{release}-x86_64'
+    key_file = f"fedora-{release}.gpg"
+    shutil.copyfile(fedora_key, keys / key_file)
+    mirror = "metalink=https://mirrors.fedoraproject.org/metalink?repo="
     repositories = [
-        ("fedora", "metalink=https://mirrors.fedoraproject.org/metalink?repo=fedora-44&arch=x86_64", "fedora-44.gpg"),
-        ("updates", "metalink=https://mirrors.fedoraproject.org/metalink?repo=updates-released-f44&arch=x86_64", "fedora-44.gpg"),
+        ("fedora", f"{mirror}fedora-{release}&arch=x86_64", key_file),
+        ("updates", f"{mirror}updates-released-f{release}&arch=x86_64", key_file),
     ]
     for copr in lines(stage / "repositories.txt"):
         if not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_-]+", copr):
@@ -149,7 +152,14 @@ def build_rpms(stage, work, offline, baseline):
     office_source = stage / 'office-source'
     run('python3', office_source / 'packaging/greyward-office/verify-inputs.py',
         '--repo', office_source, '--stage', stage)
-    configs = prepare_repositories(stage, work, offline)
+    fedora = baseline['fedora']
+    if (stage / 'mailcraft-repository').is_dir():
+        mailcraft_rpm = Path(run('python3', stage / 'verify-mailcraft-repository.py', 'verify',
+            '--key-sha256', (stage / 'artifacts/mailcraft-key.sha256').read_text().strip(),
+            stage / 'mailcraft-repository', capture=True))
+        if digest(mailcraft_rpm) != digest(stage / 'rpms' / mailcraft_rpm.name):
+            raise ValueError('MailCraft installer RPM does not match the signed repository')
+    configs = prepare_repositories(stage, work, offline, fedora)
     repo = offline / "rpm"
     packages = repo / "Packages"
     packages.mkdir(parents=True)
@@ -162,9 +172,11 @@ def build_rpms(stage, work, offline, baseline):
             if k in {'quickshell', 'labwc', 'uwsm', 'greeter'}}
     selection = [p for p in lines(stage / 'packages.txt') if p not in pins]
     selection += [f'{name}-{version}' for name, version in sorted(pins.items())]
+    if (stage / 'mailcraft-repository').is_dir():
+        selection += ['gnupg2', 'gnupg2-verify']
     cache = acquisition_cache(stage) / 'dnf'
     cache.mkdir(exist_ok=True)
-    run("dnf5", "-y", f"--installroot={root}", "--releasever=44",
+    run("dnf5", "-y", f"--installroot={root}", f"--releasever={fedora}",
         "--setopt=ip_resolve=4",
         "--setopt=retries=10", "--setopt=max_parallel_downloads=1",
         "--setopt=timeout=120",
@@ -180,17 +192,17 @@ def build_rpms(stage, work, offline, baseline):
             raise ValueError("RPM filename collision: " + rpm_path.name)
         shutil.copyfile(rpm_path, target)
     inventory = rpm_inventory(sorted(packages.glob('*.rpm')))
-    retain_rpm_objects(root, configs, cache, packages)
+    retain_rpm_objects(root, configs, cache, packages, fedora)
     for name, expected in pins.items():
         actual = inventory.get(name + ('.noarch' if name == 'uwsm' else '.x86_64'))
         version = (actual[0] + ':' if ':' in expected else '') + '-'.join(actual[1:]) if actual else None
         if version != expected:
             raise ValueError('Offline DMS compatibility tuple mismatch: ' + name)
-    export_core_group(root, configs, offline / "comps.xml", cache)
+    export_core_group(root, configs, offline / "comps.xml", cache, release=fedora)
     return verify_rpms(stage, work, offline, baseline)
 
 
-def retain_rpm_objects(root, configs, cache, packages):
+def retain_rpm_objects(root, configs, cache, packages, release="44"):
     """DNF --store bypasses keepcache; retain selected objects at DNF's own paths."""
     import libdnf5
     base = libdnf5.base.Base()
@@ -201,7 +213,7 @@ def retain_rpm_objects(root, configs, cache, packages):
     config.get_cachedir_option().set(str(cache))
     config.get_system_cachedir_option().set(str(cache))
     config.get_cacheonly_option().set('all')
-    base.get_vars().set('releasever', '44')
+    base.get_vars().set('releasever', release)
     base.setup()
     base.get_repo_sack().create_repos_from_system_configuration()
     base.get_repo_sack().load_repos(libdnf5.repo.Repo.Type_AVAILABLE)
@@ -242,7 +254,7 @@ def verify_flatpak_seed(seed, baseline):
     return digest(receipt)
 
 
-def export_core_group(root, configs, destination, cache=None):
+def export_core_group(root, configs, destination, cache=None, *, release="44"):
     """Preserve the merged Fedora core group used by the download transaction.
 
     Anaconda selects @core even with an explicit Kickstart package list. RPM
@@ -258,7 +270,7 @@ def export_core_group(root, configs, destination, cache=None):
     config.get_system_cachedir_option().set(str(cache or root / "var/cache/libdnf5"))
     config.get_cacheonly_option().set("all")
     config.get_optional_metadata_types_option().set(["comps"])
-    base.get_vars().set("releasever", "44")
+    base.get_vars().set("releasever", release)
     base.setup()
     sack = base.get_repo_sack()
     sack.create_repos_from_system_configuration()
@@ -283,11 +295,11 @@ def prune_excluded_group_packages(path):
     tree.write(path, encoding="utf-8", xml_declaration=True)
 
 
-def verify_installer_repository(repo, verify_root, selection=()):
+def verify_installer_repository(repo, verify_root, selection=(), *, release="44"):
     """Resolve Anaconda's implicit requests too, with no installed RPMs/network."""
     verify_root.mkdir()
     run("unshare", "--net", "dnf5", "-y", f"--installroot={verify_root}",
-        "--releasever=44", "--disablerepo=*", f"--repofrompath=greyward-media,file://{repo}",
+        f"--releasever={release}", "--disablerepo=*", f"--repofrompath=greyward-media,file://{repo}",
         "--enablerepo=greyward-media", "--setopt=greyward-media.gpgcheck=0",
         f"--exclude={EXCLUDED}", "--setopt=install_weak_deps=False",
         "install", "--downloadonly", "@core", *BOOT_PACKAGES, *selection)
@@ -334,12 +346,18 @@ def verify_rpms(stage, work, offline, baseline):
     # Keep explicit selection and the local @core metadata Anaconda requires.
     selection = sorted(inventory)
     local_inventory = rpm_inventory(staged)
+    boot_theme = "greyward-branding.noarch"
+    if boot_theme not in local_inventory or inventory.get(boot_theme) != local_inventory[boot_theme]:
+        raise ValueError("Anaconda requires the staged GREYWARD branding RPM in its package closure")
+    # Branding is needed before first boot for the encrypted disk prompt. Use
+    # Anaconda's offline package transaction, like the rest of the boot stack.
+    installer_selection = [n for n in selection if n == boot_theme or n not in local_inventory]
     (offline / "installer-packages.ks").write_text(
-        "%packages --exclude-weakdeps\n" + "\n".join(n for n in selection if n not in local_inventory)
+        "%packages --exclude-weakdeps\n" + "\n".join(installer_selection)
         + "\n-openssh-server\n%end\n")
     # A new RPM database, empty cache, one local repo, and no network interface.
     # --downloadonly solves the complete transaction without running scriptlets.
-    verify_installer_repository(repo, work / "rpm-verify", selection)
+    verify_installer_repository(repo, work / "rpm-verify", selection, release=baseline["fedora"])
     return inventory
 
 
@@ -539,19 +557,22 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--stage")
     mode.add_argument("--verify-media-repo")
+    parser.add_argument("--fedora-release", choices=("44", "45"))
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error("Run via sudo: isolated DNF roots and offline network namespaces require root")
     if args.verify_media_repo:
         repo = Path(args.verify_media_repo).resolve(strict=True)
         with tempfile.TemporaryDirectory(prefix=".media-repo-check-", dir=repo.parent) as temporary:
-            verify_installer_repository(repo, Path(temporary) / "root")
+            verify_installer_repository(repo, Path(temporary) / "root", release=args.fedora_release or "44")
         return
     stage = Path(args.stage).resolve(strict=True)
     offline = stage / "offline"
     baseline = json.loads((stage / "artifacts/runtime-baseline.json").read_text())
     from baseline import validate
     validate(baseline)
+    if args.fedora_release and args.fedora_release != baseline["fedora"]:
+        parser.error("Installer media release and package baseline differ")
     offline.mkdir()  # refuse stale or partly prepared payloads
     import fcntl
     cache = acquisition_cache(stage)

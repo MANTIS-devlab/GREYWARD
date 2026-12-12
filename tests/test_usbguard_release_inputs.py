@@ -13,6 +13,12 @@ SPEC.loader.exec_module(CHECK)
 
 
 class UsbApprovalReleaseInputs(unittest.TestCase):
+    def test_packaged_authentication_supports_selected_fedora_45_release(self):
+        manifest = ROOT / 'environment/production/dms-fedora45-release.json'
+        payloads = self.payloads('application-security')
+        CHECK.verify(ROOT, Path('fixture.rpm'), 'application-security',
+                     lambda rpm, path: payloads[path], manifest=manifest)
+
     def test_candidate_receipt_is_checked_only_when_explicitly_selected(self):
         payloads = self.payloads('dms')
         legacy = next(path for path in payloads if path.endswith('/release.json'))
@@ -31,8 +37,15 @@ class UsbApprovalReleaseInputs(unittest.TestCase):
         result = {installed: (ROOT / source).read_bytes() for source, installed in CHECK.SOURCES[kind].items()}
         if kind == 'screenshot-enrollment':
             content = CHECK.normalized((ROOT / 'security-center/packaging/application-security/desktop/labwc-screenshot.patch').read_bytes())
+            focus = CHECK.normalized((ROOT / 'security-center/packaging/application-security/desktop/labwc-session-lock-output-focus.patch').read_bytes())
+            binary = b'test compositor'
+            result['/usr/libexec/greyward-protected-labwc'] = binary
             result['/usr/share/greyward-application-security/enrollment/inputs.json'] = json.dumps({
-                'screenshotPatchSha256': hashlib.sha256(content).hexdigest()}).encode()
+                'schema': 'greyward.enrollment-inputs/v1',
+                'labwcCommit': '812de72967c11f7cded9644e43f3ef96d7dea4e1',
+                'labwcSha256': hashlib.sha256(binary).hexdigest(),
+                'screenshotPatchSha256': hashlib.sha256(content).hexdigest(),
+                'lockFocusPatchSha256': hashlib.sha256(focus).hexdigest()}).encode()
         if kind == 'dms':
             release = json.loads((ROOT / 'environment/production/dms-release.json').read_text())['releaseId']
             result['/usr/lib/greyward/dms/' + release + '/release.json'] = json.dumps({
@@ -41,6 +54,21 @@ class UsbApprovalReleaseInputs(unittest.TestCase):
                                     ('usbguardAuthApprovalSourceSha256', 'usbguard-approval-execute.go')]
             }).encode()
         return result
+
+    def test_modified_protected_compositor_binary_is_rejected(self):
+        payloads = self.payloads('screenshot-enrollment')
+        payloads['/usr/libexec/greyward-protected-labwc'] += b'changed'
+        with self.assertRaisesRegex(ValueError, 'binary differs from enrollment receipt'):
+            CHECK.verify(ROOT, Path('fixture.rpm'), 'screenshot-enrollment', lambda rpm, path: payloads[path])
+
+    def test_missing_lock_focus_receipt_is_rejected(self):
+        payloads = self.payloads('screenshot-enrollment')
+        path = '/usr/share/greyward-application-security/enrollment/inputs.json'
+        receipt = json.loads(payloads[path])
+        del receipt['lockFocusPatchSha256']
+        payloads[path] = json.dumps(receipt).encode()
+        with self.assertRaisesRegex(ValueError, 'protected lock focus source receipt'):
+            CHECK.verify(ROOT, Path('fixture.rpm'), 'screenshot-enrollment', lambda rpm, path: payloads[path])
 
     def test_matched_payloads_pass_for_each_package(self):
         for kind in CHECK.SOURCES:

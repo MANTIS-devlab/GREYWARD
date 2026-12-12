@@ -325,9 +325,8 @@ def native_daemon_error(error):
     return "ServiceUnknown" in detail or "not activatable" in detail
 
 
-def run_privileged_update(operation_id, *, system=False, system_flatpak=False, firmware=False, driver_packages=None, timeout=115 * 60):
+def run_privileged_update(operation_id, *, system=False, system_flatpak=False, driver_packages=None, timeout=115 * 60):
     """Run the bounded privileged provider plan through one Polkit decision."""
-    global _cli_process
     if not Path(UPDATE_HELPER).exists():
         raise RuntimeError("The GREYWARD update transaction helper is unavailable.")
     command = [POLKIT_EXEC, UPDATE_HELPER, "apply", "--operation-id", str(operation_id)]
@@ -335,10 +334,13 @@ def run_privileged_update(operation_id, *, system=False, system_flatpak=False, f
         command.append("--system")
     if system_flatpak:
         command.append("--system-flatpak")
-    if firmware:
-        command.append("--firmware")
     for package in driver_packages or []:
         command.extend(("--driver-package", package))
+    return run_privileged_action(command, timeout)
+
+
+def run_privileged_action(command, timeout):
+    global _cli_process
     env = os.environ.copy()
     env["LC_ALL"] = "C"
     env["LANG"] = "C"
@@ -649,7 +651,6 @@ def run_optional_provider_updates(data, initial_results=None, privileged_plan=No
             results.append({"provider": provider, "state": "DEGRADED", "reason": f"{provider} reported a failure.", "detail": detail})
     for provider, key, category, scope in (
         ("Flatpak (system)", "system_flatpak", "application", "system"),
-        ("fwupd", "firmware", "firmware", None),
     ):
         if not provider_has_actionable_update(records, category, scope):
             results.append({"provider": provider, "state": "SKIPPED", "reason": "No actionable update was reported by the provider."})
@@ -665,7 +666,6 @@ def run_optional_provider_updates(data, initial_results=None, privileged_plan=No
     checked_providers = {
         "Flatpak (user)": ("Flatpak", "application", "user"),
         "Flatpak (system)": ("Flatpak", "application", "system"),
-        "fwupd": ("fwupd", "firmware", None),
     }
     for result in results:
         check = checked_providers.get(result.get("provider"))
@@ -727,7 +727,6 @@ def apply_all_worker():
         plan = {
             "system": system,
             "system_flatpak": provider_has_actionable_update(records, "application", "system"),
-            "firmware": provider_has_actionable_update(records, "firmware"),
         }
         results = []
         if any(plan.values()):
@@ -736,7 +735,6 @@ def apply_all_worker():
                 transaction_copy().get("id"),
                 system=plan["system"],
                 system_flatpak=plan["system_flatpak"],
-                firmware=plan["firmware"],
                 driver_packages=essential_driver_package_names() if plan["system"] else [],
             )
             results = list(completion.get("provider_results") or [])
@@ -755,6 +753,21 @@ def apply_all_worker():
         return run_optional_provider_updates(data, initial_results=results, privileged_plan=plan)
     except Exception as error:
         set_transaction(phase="FAILED", error="The update was not completed.", details=str(error), finished_at=stamp())
+
+
+
+def firmware_worker(review_id):
+    try:
+        completion = run_privileged_action([POLKIT_EXEC, "/usr/libexec/greyward-firmware-action", review_id], 115 * 60)
+        set_transaction(phase="COMPLETE", current_item=None, progress=None, finished_at=stamp(),
+                        provider_results=completion.get("provider_results") or [])
+    except RuntimeError as error:
+        cancelled = str(error).startswith("Authorization was cancelled or unavailable.")
+        set_transaction(phase="CANCELLED" if cancelled else "FAILED", current_item=None,
+                        error=None if cancelled else "The firmware update could not be completed.",
+                        details=str(error), finished_at=stamp())
+    finally:
+        request_snapshot_refresh(force=True)
 
 
 def apply_worker():
@@ -828,6 +841,45 @@ def start_operation(operation):
 class UpdateCenter(dbus.service.Object):
     def __init__(self, bus):
         super().__init__(bus, OBJECT_PATH)
+        self.bus = bus
+        self.firmware_reviews = {}
+
+    def firmware_uid(self, sender):
+        if not sender:
+            raise RuntimeError("An authenticated desktop peer is required.")
+        uid = int(self.bus.get_unix_user(sender))
+        if uid != os.getuid():
+            raise RuntimeError("The firmware review belongs to the desktop user.")
+        return uid
+
+    @dbus.service.method(BUS_NAME, in_signature="", out_signature="s", sender_keyword="sender")
+    def ReviewFirmwareUpdates(self, sender=None):
+        from greyward_security_context.firmware_update import review
+        try:
+            uid = self.firmware_uid(sender)
+            entries = review()[:32]
+        except Exception:
+            return json.dumps({"ok": False, "detail": "Firmware review is unavailable."})
+        expires = time.monotonic() + 300
+        self.firmware_reviews = {(uid, entry["id"]): expires for entry in entries}
+        return json.dumps({"ok": True, "offers": entries})
+
+    @dbus.service.method(BUS_NAME, in_signature="s", out_signature="s", sender_keyword="sender")
+    def ApplyFirmwareUpdate(self, review_id, sender=None):
+        from greyward_security_context.firmware_update import REVIEW_ID
+        uid = self.firmware_uid(sender)
+        current = transaction_copy()
+        if current.get("phase") in ACTIVE_PHASES | {"READY_TO_RESTART"}:
+            return json.dumps({**current, "error": "Finish the current update before installing firmware."})
+        if not REVIEW_ID.fullmatch(str(review_id)) or self.firmware_reviews.pop((uid, str(review_id)), 0) <= time.monotonic():
+            return json.dumps({**current, "error": "Review the current firmware release again."})
+        value = set_transaction(id=new_operation_id(), operation="firmware", phase="AUTHENTICATING",
+                                current_item="Authenticate to install the reviewed firmware release.",
+                                summary=None, progress=None, error=None, details=None, provider_results=[],
+                                recovery_point_id=None, recovery_point_status=None, restart_marker=None,
+                                restart_required="UNKNOWN", started_at=stamp(), finished_at=None, cancellable=False)
+        threading.Thread(target=firmware_worker, args=(str(review_id),), daemon=True).start()
+        return json.dumps(value)
 
     @dbus.service.method(BUS_NAME, in_signature="", out_signature="s")
     def GetSnapshot(self):

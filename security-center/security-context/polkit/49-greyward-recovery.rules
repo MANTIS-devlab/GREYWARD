@@ -10,6 +10,7 @@ polkit.addRule(function (action, subject) {
     var is_greyward_helper =
         action.id === "org.greyward.RecoveryPoint" ||
         action.id === "org.greyward.Update1.apply" ||
+        action.id === "org.greyward.Update1.firmware" ||
         (action.id === "org.freedesktop.policykit.exec" &&
             (program === "/usr/libexec/greyward-recovery-point" ||
                 program === "/usr/libexec/greyward-update-action"));
