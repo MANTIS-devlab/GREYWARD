@@ -105,7 +105,7 @@ class PublicationBoundaryTests(unittest.TestCase):
         result = EXPORT.sanitized_text(text, 'docs/STATUS.md', set())
         self.assertEqual(result, 'ISO: `<local workspace>`.')
 
-    def test_public_readme_retains_approved_gallery_and_existing_gif(self):
+    def test_public_readme_retains_approved_sophon_gallery(self):
         text = (ROOT / 'README.md').read_text(encoding='utf-8')
         result = EXPORT.sanitized_text(text, 'README.md', set())
         for name in ('greyward-desktop-browser.png', 'greyward-desktop-threat-notification.png',
@@ -114,8 +114,11 @@ class PublicationBoundaryTests(unittest.TestCase):
             self.assertNotIn(name, result)
             self.assertTrue(EXPORT.excluded('docs/assets/screenshots/' + name, POLICY))
         captures = re.findall(r'<img[^>]+src="(docs/assets/screenshots/[^"]+)"', result)
-        self.assertEqual(len(captures), 12)  # Eleven selected scenes and the retained GIF.
-        self.assertIn('docs/assets/screenshots/greyward-desktop-overview.gif', captures)
+        captures += re.findall(r'!\[[^]]*\]\((docs/assets/screenshots/[^)]+)\)', result)
+        expected = ['docs/assets/screenshots/2026-10-25/writer.png']
+        expected.extend('docs/assets/screenshots/0.5.8/' + name + '.png'
+                        for name in ('desktop', 'overview', 'protected-data', 'sign-in', 'playback'))
+        self.assertCountEqual(captures, expected)
         for path in captures:
             self.assertTrue((ROOT / path).is_file(), path)
             self.assertFalse(EXPORT.excluded(path, POLICY), path)

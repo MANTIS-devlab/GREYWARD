@@ -1,11 +1,21 @@
-# README screenshot inventory
+# GREYWARD screenshots
 
-The owner supplied and approved the 25 October 2026 screenshots for the README,
-explicitly permitting the visible Swiss VPN addresses. These are unedited
-2560 × 1440 PNGs from development sessions; they are illustrations, not
-fresh-install or security acceptance evidence. Original bytes are retained.
-The later desktop view leads the page; earlier views illustrate specific
-workflows and can show older desktop shortcuts or transient status.
+## Sophon 0.5.8
+
+These five images are lossless PNG captures from the encrypted QEMU installation of 0.5.8. The VM had no network adapter. The overview records the incomplete status in that environment. The playback test used a locally generated WebM pattern. The Office section retains the earlier Writer example.
+
+| Screenshot | SHA-256 |
+| --- | --- |
+| [desktop.png](0.5.8/desktop.png) | `401104ea34cd6602fe2066b3b09e81e3d099e68194b272e9e4a1761bba782aab` |
+| [overview.png](0.5.8/overview.png) | `a54f552293d21f9ea1f6216ffc5e28b68507470639c99988ce8e7eba4e139505` |
+| [playback.png](0.5.8/playback.png) | `717dcc1e821a7f86aa3a013607850cb2fee8d967c33c9546461065df8d31fb2f` |
+| [protected-data.png](0.5.8/protected-data.png) | `b611ad5a51e88a60b6183f00adddd3a7d948d6a46e1955e1029991e3a3379d42` |
+| [sign-in.png](0.5.8/sign-in.png) | `f6f5b8cf93fcc57ddfdacdf2b30295940c5cb963748247c985e6bed1277cc219` |
+
+## October 2026 archive
+
+The original 2560 × 1440 images below document earlier development sessions.
+Only the Writer example remains in the current README.
 
 | Asset in `2026-10-25/` | Supplied filename | Subject | SHA-256 |
 | --- | --- | --- | --- |
@@ -27,7 +37,5 @@ is a near-duplicate of the selected `(1)` variant and is omitted to avoid
 repeating the same scene. No screenshot of Sheets was supplied; the README
 describes it without inventing an image.
 
-The existing `greyward-desktop-overview.gif` is retained byte-for-byte. Legacy
-static screenshots remain private historical assets at their original paths,
-excluded from the public export by `tools/publication-policy.json`. The current
-gallery replaces every old static screenshot reference in the README.
+The original `greyward-desktop-overview.gif` remains in the archive.
+The export policy excludes the older private static captures.
