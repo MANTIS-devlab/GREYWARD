@@ -1,6 +1,6 @@
 # GREYWARD repository map
 
-The [Sophon release notes](patch-notes/0.5.7-sophon.md) describe the previous image.
+The [Sophon release notes](patch-notes/0.5.8-sophon.md) describe the current installer.
 `environment/image/installer_keyboard.py` owns the keyboard step before disk
 encryption. `environment/image/installer-contract.py` checks the media contract.
 [MailCraft integration](experiments/mailcraft.md) covers the signed local feed.
