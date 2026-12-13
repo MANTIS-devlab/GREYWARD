@@ -5,7 +5,7 @@
 <h1 align="center">GREYWARD</h1>
 
 <p align="center">
-  <strong>A Fedora desktop where you can see which apps call home, protect private folders and keep root access in a separate workspace.</strong>
+  <strong>A hardened Linux desktop built on Fedora. Give each app less access. See what it does with the access it has.</strong>
 </p>
 
 <p align="center">
@@ -60,28 +60,30 @@
   <img src="docs/assets/readme/section-divider.svg" width="860" alt="GREYWARD section divider">
 </p>
 
-**GREYWARD is an independent Linux distribution built on Fedora 45.** It brings application isolation, outbound firewall rules, file scanning and recovery into a Wayland desktop you can install offline.
+**GREYWARD puts the security decisions that matter right where you work.** Scan a download in the file manager. Give an unfamiliar app a temporary home. Keep private folders protected after you unlock your disk. Decide which programs can reach the internet.
 
-Say you download an AppImage to try a new tool. In GREYWARD Files you can scan the download. In **Application Guard** you can give a supported app a temporary home for its first run. If it connects to the internet, **Network Activity** shows the destinations it contacted and how the firewall handled each observed connection. You can then review the app’s rules in the same window.
+Built on Fedora 45, GREYWARD brings SELinux, a protected Wayland session and an application firewall together in a desktop you can install offline. It ships with Mail, Office, VLC and **Security Center**, where you can follow a connection from the app that opened it to the firewall’s decision.
 
 # Why GREYWARD?
 
-[Fedora Workstation](https://fedoraproject.org/workstation/) gives you a GNOME desktop and a strong foundation for building your own setup. GREYWARD is for people who want Fedora’s packages and tools with a desktop already configured around **what each application can access**.
+Imagine opening a document and seeing its viewer launch a shell. A moment later, a child process tries to contact a remote server. **Which program started it? Did the connection get through? What made it suspicious?**
 
-You can install OpenSnitch, ClamAV and Restic on Fedora yourself. The reason to choose GREYWARD is how they work together with the desktop. A scan follows the file into its Properties panel. A firewall rule comes with an indication of whether the running engine has loaded it. A `sudo` request moves from your everyday terminal into a protected workspace. Those connections extend from the file manager and compositor down to system services and SELinux policy.
+GREYWARD can connect those events on your machine. When the kernel sensor can identify the exact process, Security Center can show how a program started, what it tried to do and where it connected. The firewall can block known malware infrastructure even on a desktop that normally allows outbound traffic.
 
-**Choose GREYWARD** if you regularly try unfamiliar software, work with sensitive files or want to investigate network traffic without assembling your own monitoring setup. If you depend on GNOME extensions or frequent screen sharing, read the [compatibility notes](#current-state-and-limitations) before switching.
+The same idea shapes the rest of the system. A file viewer can have its own temporary workspace. A private folder can have stricter access rules than the rest of your home directory. A root shell gets a terminal of its own. You decide where to draw those boundaries.
+
+[Try Sophon in a VM](#install-sophon) · [See how connection assessment works](#follow-a-connection) · [Explore the security model](THREAT_MODEL.md)
 
 # What makes it different?
 
-| What you want to do | What GREYWARD adds to Fedora |
+| Everyday risk | What you can do in GREYWARD |
 | --- | --- |
-| Try an unfamiliar app | **Application Guard** shows effective Flatpak permissions and offers isolated launches for supported native apps, scripts and AppImages. |
-| Keep private files off limits after login | **Protected Data** uses SELinux to restrict access to folders you register, even while the disk is unlocked. |
-| Find out why an app is online | **Network Activity** links applications to destinations, ports and firewall decisions. **Network security** lets you review outbound rules alongside the system firewall. |
-| Check a file before opening or sharing it | **Files** shows scan results and isolates supported previews. **Files & scans** can remove metadata from a copy of a PDF or image. |
-| Manage the machine | **Administration** gives elevated work its own terminal. **System & devices** brings USB access decisions and observed camera and microphone activity into view. |
-| Update and recover | **Updates** brings RPMs and Flatpaks together and gives firmware its own approval step. **Backup & recovery** manages Btrfs recovery points and Restic backups. |
+| An unfamiliar program can see your home directory | Use **Run isolated** for a supported launch with a temporary home and a separate display. Check effective Flatpak permissions in **Applications**. |
+| A program running as you tries to read a private key | Register sensitive folders in **Protected Data** so SELinux can deny unauthorized reads while you work. |
+| An app contacts a known malware server | **Threat Protection** can block a matching IP address and port. Inspect the application, destination and malware family in **Network Activity**. |
+| A shared PDF reveals its author | Create a separate copy in **Files & scans**. GREYWARD reopens the rewritten PDF to verify that document Info and XMP metadata are gone. |
+| A command needs administrator privileges | Review the request and authenticate in **Administration**. Keep privileged commands and their output inside that terminal. |
+| A routine update includes device firmware | Review the device, release and power requirements separately. **Update All** leaves firmware alone. |
 
 # Architecture at a glance
 
@@ -156,11 +158,29 @@ The authentication cache lasts two minutes and belongs to that terminal. **An ex
 </p>
 
 
-If you see a burst of traffic just after launching an app, select that minute in the 30-minute graph. Pause the live view, filter by application or destination and inspect the remote address, protocol, port and decision. Switch to History to look further back. A missing decision stays marked as unknown.
+**Allowed** tells you what the firewall did. **Risk** tells you where to look first. An allowed connection can deserve immediate attention. A blocked connection may simply mean a rule you wrote is working.
 
-In **Network security**, check the OpenSnitch default, custom rules and whether the running engine has loaded the current policy. This matters when a new app goes online for the first time. With a default of Allow, it may connect before you write a rule. The firewalld zones for your network interfaces appear separately.
+Select a minute in the activity graph, pause the feed and filter by application. Open a connection to see its destination, port, protocol and the evidence behind its **risk score from 1 to 6**. Start with 5–6, then review 3–4. GREYWARD evaluates three signals locally.
 
-GREYWARD also tracks DNS changes through NetworkManager as VPN connections come and go. It compares the resolvers in use with DNS policy. To check how traffic behaves if the tunnel drops, test failover with your VPN configuration.
+| Signal | What GREYWARD looks for |
+| --- | --- |
+| **Known malware infrastructure** | An exact match on both IP address and port in a current local copy of the Feodo Tracker list of malware command-and-control servers. |
+| **Network discovery** | One app trying many TCP ports on a single host, or the same port across many hosts on a local network. A legitimate discovery tool can do this too. |
+| **Process behavior** | When the kernel sensor can verify the process, GREYWARD can link a connection to behavior such as an unexpected shell launch, an attempt to start automatically at login or a change in privileges. |
+
+Independent signals can raise the priority. Repeated retries, a firewall denial or the destination country alone add no points. Incomplete connection records stay **Unknown**. The assessment uses connection metadata and local observations without reading packet contents. A low score cannot establish that a destination is safe.
+
+### Block a threat or set your own rule
+
+**Threat Protection** is enabled in the shipped policy. When OpenSnitch asks GREYWARD about a connection, an exact Feodo match can block it before ordinary application rules apply. Open the alert to see which app tried to connect and which indicator matched. If you confirm a false positive, the exception covers only that application, IP address and port.
+
+The risk score guides your investigation. It never silently changes a rule or kills a process. In **Network security**, you can block an application for 15 minutes, an hour, until reboot or permanently. Check whether OpenSnitch has loaded your policy and review firewalld zones separately. The default for other outbound traffic is **Allow**.
+
+### Keep DNS on the intended path
+
+The managed **Secure DNS** profile routes lookups through the system resolver and restricts direct application DNS on ports 53 and 853. GREYWARD follows NetworkManager changes when a VPN connects or disconnects and checks the active resolvers against policy. Those port rules alone do not cover DNS over HTTPS on port 443.
+
+[Read the firewall policy](docs/security-context/OPENSNITCH.md) · [Explore behavioral detection](docs/security-center/BEHAVIORAL_INTELLIGENCE.md)
 
 ### Before sharing a file
 
@@ -251,7 +271,13 @@ Sophon includes the four applications from signed Office generation 41. Format s
 
 <p align="center">
   <img src="docs/assets/screenshots/0.5.8/luks-unlock.gif" width="560" alt="GREYWARD boot screen prompting for the LUKS disk passphrase">
-</p>
+### Your first five minutes
+
+1. Open **Security Center → Overview**. Check which protections are active and whether the threat feed and antivirus signatures are current.
+2. Open a web page in your browser. In **Network Activity**, pause the graph, filter by browser and inspect a connection. Compare the firewall decision with its risk explanation.
+3. In **Network security**, choose a supported application that normally connects to the internet and block outbound access for 15 minutes. Trigger a new connection and look for the blocked attempt. Remove the rule when you’re done or let it expire.
+
+The installer works offline. The network walkthrough and initial feed downloads need a connection. See the [release notes](docs/patch-notes/0.5.8-sophon.md) for the tested configuration, checksums and corresponding sources.
 
 <p align="center">
   <img src="docs/assets/screenshots/0.5.8/sign-in.png" width="720" alt="GREYWARD Labwc sign-in on the installed system">
