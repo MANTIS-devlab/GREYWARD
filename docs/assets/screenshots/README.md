@@ -12,6 +12,18 @@ These five images are lossless PNG captures from the encrypted QEMU installation
 | [protected-data.png](0.5.8/protected-data.png) | `b611ad5a51e88a60b6183f00adddd3a7d948d6a46e1955e1029991e3a3379d42` |
 | [sign-in.png](0.5.8/sign-in.png) | `f6f5b8cf93fcc57ddfdacdf2b30295940c5cb963748247c985e6bed1277cc219` |
 
+
+## User-provided desktop captures
+
+The captures below were supplied on 13 December 2026 and added to the 0.5.8 README.
+
+| Screenshot | SHA-256 |
+| --- | --- |
+| [file-scan-jobs.png](0.5.8/file-scan-jobs.png) | `3e79402e0df6512d84edd701bae953f2c51c84e39dd04e7ef7d80d7b62671d2c` |
+| [network-activity-desktop.png](0.5.8/network-activity-desktop.png) | `2a558bda61bbf4ec382f62502e2aa12823959398ba5ea9ad035e56630004fb5a` |
+| [greyward-desktop-overview.gif](0.5.8/greyward-desktop-overview.gif) | `247bc4a05d8e39e68676062cb1e59735b657c31a2d4b4887530e2172f7352107` |
+| [luks-unlock.gif](0.5.8/luks-unlock.gif) | `b391d0fc1b6f18790e56b89ad5cff21e8bfa9696883eebada1073aa27d1b63cf` |
+
 ## October 2026 archive
 
 The original 2560 × 1440 images below document earlier development sessions.

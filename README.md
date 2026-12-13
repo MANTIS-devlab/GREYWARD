@@ -129,6 +129,15 @@ The authentication cache lasts two minutes and belongs to that terminal. **An ex
 
 # Security Center
 
+<details>
+<summary>Watch an Overview and Administration session</summary>
+
+<p align="center">
+  <img src="docs/assets/screenshots/0.5.8/greyward-desktop-overview.gif" width="1200" alt="GREYWARD Security Center Overview alongside the protected Administration terminal">
+</p>
+
+</details>
+
 Start with **Overview**. The segments around the GREYWARD emblem correspond to the checks alongside it. Hover a segment or focus a row to connect the two. The first item that needs action takes priority. Press **Ctrl+K** to jump to a page in English or French.
 
 <p align="center">
@@ -138,11 +147,21 @@ Start with **Overview**. The segments around the GREYWARD emblem correspond to t
 
 ### Follow a connection
 
+<p align="center">
+  <img src="docs/assets/screenshots/0.5.8/network-activity-desktop.png" width="1200" alt="GREYWARD desktop with Strata Files and Security Center Network Activity open side by side">
+</p>
+
+
 The 30-minute view groups observations by minute. Use the arrow keys to inspect an interval, pause the display to keep a connection in view or switch to history. Allowed, blocked and unrecorded decisions stay distinct. A gap means the evidence is missing.
 
 **Network security** separates OpenSnitch’s application rules from firewalld’s zones. It shows the configured default, how many custom rules exist and whether the engine has loaded the current policy. An active engine with a default of Allow can still permit a new outbound connection.
 
 ### Before sharing a file
+
+<p align="center">
+  <img src="docs/assets/screenshots/0.5.8/file-scan-jobs.png" width="1200" alt="GREYWARD Files showing completed scan jobs for screenshots">
+</p>
+
 
 Scan a download with ClamAV, inspect its provenance or use Safe Open where supported. For a PDF, the metadata tool rewrites a separate copy and checks that document Info and XMP are absent. It refuses signed and encrypted PDFs. Supported single-frame images are rewritten with orientation and transparency preserved.
 
@@ -217,7 +236,15 @@ Sophon includes the four applications from signed Office generation 41. Format s
    On Windows, use `Get-FileHash .\GREYWARD-0.5.8-Sophon-x86_64.iso -Algorithm SHA256` in PowerShell and compare the result with the [release notes](docs/patch-notes/0.5.8-sophon.md).
 3. Write the image to a USB stick with Fedora Media Writer’s custom image option, or attach the ISO to a VM. Boot the installer and run the media check.
 4. **Use an empty target disk. Automatic partitioning erases the selected disk.** Confirm the keyboard layout and try the keys you need before choosing a LUKS passphrase. Create your account in Anaconda.
+
+<p align="center">
+  <img src="docs/assets/screenshots/0.5.8/luks-unlock.gif" width="560" alt="GREYWARD boot screen prompting for the LUKS disk passphrase">
+</p>
 5. Remove the installation media when prompted, reboot and unlock the disk. Leave the machine on while first boot provisions the desktop. Sign in at the GREYWARD greeter.
+
+<p align="center">
+  <img src="docs/assets/screenshots/0.5.8/luks-unlock.gif" width="560" alt="GREYWARD boot screen prompting for the LUKS disk passphrase">
+</p>
 
 <p align="center">
   <img src="docs/assets/screenshots/0.5.8/sign-in.png" width="720" alt="GREYWARD Labwc sign-in on the installed system">
