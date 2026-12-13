@@ -120,6 +120,7 @@
     "packaging/greyward-office/patches/deckcraft.patch",
     "docs/assets/screenshots/0.5.8/desktop.png",
     "docs/assets/screenshots/0.5.8/file-scan-jobs.png",
+    "docs/assets/screenshots/0.5.8/network-activity-featured.png",
     "docs/assets/screenshots/0.5.8/network-activity-desktop.png",
     "docs/assets/screenshots/0.5.8/greyward-desktop-overview.gif",
     "docs/assets/screenshots/0.5.8/luks-unlock.gif",

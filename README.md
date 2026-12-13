@@ -49,6 +49,10 @@
 </p>
 
 <p align="center">
+  <img src="docs/assets/screenshots/0.5.8/network-activity-featured.png" width="1200" alt="GREYWARD desktop with Security Center Network Activity and Strata Files">
+</p>
+
+<p align="center">
   <img src="docs/assets/screenshots/0.5.8/desktop.png" width="960" alt="GREYWARD Sophon desktop with Strata Files on Fedora 45">
 </p>
 
@@ -148,7 +152,7 @@ Start with **Overview**. The segments around the GREYWARD emblem correspond to t
 ### Follow a connection
 
 <p align="center">
-  <img src="docs/assets/screenshots/0.5.8/network-activity-desktop.png" width="1200" alt="GREYWARD desktop with Strata Files and Security Center Network Activity open side by side">
+  <img src="docs/assets/screenshots/0.5.8/network-activity-featured.png" width="1200" alt="GREYWARD desktop with Security Center Network Activity and Strata Files">
 </p>
 
 
@@ -237,9 +241,6 @@ Sophon includes the four applications from signed Office generation 41. Format s
 3. Write the image to a USB stick with Fedora Media Writer’s custom image option, or attach the ISO to a VM. Boot the installer and run the media check.
 4. **Use an empty target disk. Automatic partitioning erases the selected disk.** Confirm the keyboard layout and try the keys you need before choosing a LUKS passphrase. Create your account in Anaconda.
 
-<p align="center">
-  <img src="docs/assets/screenshots/0.5.8/luks-unlock.gif" width="560" alt="GREYWARD boot screen prompting for the LUKS disk passphrase">
-</p>
 5. Remove the installation media when prompted, reboot and unlock the disk. Leave the machine on while first boot provisions the desktop. Sign in at the GREYWARD greeter.
 
 <p align="center">

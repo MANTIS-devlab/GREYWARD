@@ -19,6 +19,7 @@ The captures below were supplied on 13 December 2026 and added to the 0.5.8 READ
 
 | Screenshot | SHA-256 |
 | --- | --- |
+| [network-activity-featured.png](0.5.8/network-activity-featured.png) | `f3a541d95c7ca0ec7ca45bad7be64a9397d29b863047b82348bc6563e51e8a1e` |
 | [file-scan-jobs.png](0.5.8/file-scan-jobs.png) | `3e79402e0df6512d84edd701bae953f2c51c84e39dd04e7ef7d80d7b62671d2c` |
 | [network-activity-desktop.png](0.5.8/network-activity-desktop.png) | `2a558bda61bbf4ec382f62502e2aa12823959398ba5ea9ad035e56630004fb5a` |
 | [greyward-desktop-overview.gif](0.5.8/greyward-desktop-overview.gif) | `247bc4a05d8e39e68676062cb1e59735b657c31a2d4b4887530e2172f7352107` |
