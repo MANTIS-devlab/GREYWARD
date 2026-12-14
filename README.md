@@ -4,9 +4,9 @@
 
 <h1 align="center">GREYWARD</h1>
 
-<p align="center">
-  <strong>A hardened Linux desktop built on Fedora. Give each app less access. See what it does with the access it has.</strong>
-</p>
+<p align="center"><strong>Security is not an afterthought.</strong></p>
+
+<p align="center">A security-first Linux operating system for everyday computing, digital sovereignty and greater control over your machine.</p>
 
 <p align="center">
   <img alt="Status" src="https://img.shields.io/badge/status-pre--release-C9CCD1?style=flat-square&labelColor=24262A">
@@ -16,325 +16,263 @@
 </p>
 
 <p align="center">
-  <sub>Fedora 45 · Labwc · DankMaterialShell · Tauri 2 · Rust · Python · SELinux</sub>
+  <a href="https://sourceforge.net/projects/greyward/files/v0.5.8-sophon/GREYWARD-0.5.8-Sophon-x86_64.iso/download"><img alt="Download GREYWARD 0.5.8 Sophon" src="https://img.shields.io/badge/Download-0.5.8%20Sophon-C9CCD1?style=for-the-badge&labelColor=24262A"></a>
+</p>
+
+<p align="center"><sub>Sophon · 0.5.8 prerelease · x86_64 offline installer</sub></p>
+
+<p align="center">
+  <a href="#what-makes-greyward-different">Explore</a> ·
+  <a href="#install-sophon">Install</a> ·
+  <a href="#the-road-ahead">Vision</a> ·
+  <a href="ARCHITECTURE.md">Architecture</a> ·
+  <a href="docs/patch-notes/0.5.8-sophon.md">Release notes</a>
 </p>
 
 <p align="center">
-  <a href="https://sourceforge.net/projects/greyward/files/v0.5.8-sophon/GREYWARD-0.5.8-Sophon-x86_64.iso/download">
-    <img alt="Download GREYWARD 0.5.8 Sophon" src="https://img.shields.io/badge/Download-0.5.8%20Sophon-C9CCD1?style=for-the-badge&labelColor=24262A">
-  </a>
+  <img src="docs/assets/screenshots/0.5.8/network-activity-featured.png" width="1200" alt="GREYWARD desktop with Security Center Network Activity and GREYWARD Files">
 </p>
 
-<p align="center">
-<sub><strong>Sophon · 0.5.8 prerelease</strong> · x86_64 offline installer · <a href="#install-sophon">Installation &amp; checksum</a> · <a href="docs/patch-notes/0.5.8-sophon.md">Release notes &amp; source</a></sub>
-</p>
+GREYWARD combines a Fedora foundation, integrated security controls and a distinctive desktop into one cohesive operating system. Built for technology enthusiasts and professionals, its goal is to make advanced protection a natural part of daily computing, rather than a separate collection of tools you have to assemble and maintain.
 
-<p align="center">
-  <a href="#install-sophon">Install</a>
-  · <a href="HARDWARE_TESTING.md">Hardware testing</a>
-  · <a href="ARCHITECTURE.md">Architecture</a>
-  · <a href="CONTRIBUTING.md">Contribute</a>
-</p>
+Control what applications can access. Investigate suspicious activity. Protect sensitive files even after signing in. Work, communicate and create in a desktop designed around those capabilities.
 
-<p align="center">
-  <a href="#why-greyward">Why GREYWARD?</a>
-  · <a href="#what-makes-it-different">Features</a>
-  · <a href="#architecture-at-a-glance">Architecture</a>
-  · <a href="#application-guard">Application Guard</a>
-  · <a href="#protected-data">Protected Data</a>
-  · <a href="#security-center">Security Center</a>
-  · <a href="#a-desktop-of-its-own">Desktop</a>
-  · <a href="#office-powered-by-artcraft">Office</a>
-  · <a href="#current-state-and-limitations">Limits</a>
-</p>
+**Your system. Your data. Your decisions.**
 
-<p align="center">
-  <img src="docs/assets/screenshots/0.5.8/network-activity-featured.png" width="1200" alt="GREYWARD desktop with Security Center Network Activity and Strata Files">
-</p>
+<p align="center"><img src="docs/assets/readme/section-divider.svg" width="860" alt=""></p>
 
-<p align="center">
-  <img src="docs/assets/screenshots/0.5.8/desktop.png" width="960" alt="GREYWARD Sophon desktop with Strata Files on Fedora 45">
-</p>
+## What makes GREYWARD different?
 
-<p align="center">
-  <img src="docs/assets/readme/section-divider.svg" width="860" alt="GREYWARD section divider">
-</p>
+Most desktops give applications broad access to the user's environment. GREYWARD takes a different approach: reduce unnecessary authority, enforce meaningful boundaries and make security decisions visible.
 
-**GREYWARD puts the security decisions that matter right where you work.** Scan a download in the file manager. Give an unfamiliar app a temporary home. Keep private folders protected after you unlock your disk. Decide which programs can reach the internet.
-
-Built on Fedora 45, GREYWARD brings SELinux, a protected Wayland session and an application firewall together in a desktop you can install offline. It ships with Mail, Office, VLC and **Security Center**, where you can follow a connection from the app that opened it to the firewall’s decision.
-
-# Why GREYWARD?
-
-Imagine opening a document and seeing its viewer launch a shell. A moment later, a child process tries to contact a remote server. **Which program started it? Did the connection get through? What made it suspicious?**
-
-GREYWARD can connect those events on your machine. When the kernel sensor can identify the exact process, Security Center can show how a program started, what it tried to do and where it connected. The firewall can block known malware infrastructure even on a desktop that normally allows outbound traffic.
-
-The same idea shapes the rest of the system. A file viewer can have its own temporary workspace. A private folder can have stricter access rules than the rest of your home directory. A root shell gets a terminal of its own. You decide where to draw those boundaries.
-
-[Try Sophon in a VM](#install-sophon) · [See how connection assessment works](#follow-a-connection) · [Explore the security model](THREAT_MODEL.md)
-
-# What makes it different?
-
-| Everyday risk | What you can do in GREYWARD |
+| Capability | What it means for you |
 | --- | --- |
-| An unfamiliar program can see your home directory | Use **Run isolated** for a supported launch with a temporary home and a separate display. Check effective Flatpak permissions in **Applications**. |
-| A program running as you tries to read a private key | Register sensitive folders in **Protected Data** so SELinux can deny unauthorized reads while you work. |
-| An app contacts a known malware server | **Threat Protection** can block a matching IP address and port. Inspect the application, destination and malware family in **Network Activity**. |
-| A shared PDF reveals its author | Create a separate copy in **Files & scans**. GREYWARD reopens the rewritten PDF to verify that document Info and XMP metadata are gone. |
-| A command needs administrator privileges | Review the request and authenticate in **Administration**. Keep privileged commands and their output inside that terminal. |
-| A routine update includes device firmware | Review the device, release and power requirements separately. **Update All** leaves firmware alone. |
+| **Application Guard** | Inspect effective Flatpak permissions and launch supported untrusted applications with an isolated home and display. |
+| **Protected Data** | Use SELinux to restrict access to registered sensitive folders even when your disk is unlocked. |
+| **Security Center** | Investigate process behavior, network connections, firewall decisions and system protection from one interface. |
+| **Threat Protection** | Block matching known malware infrastructure and control outbound access per application. |
+| **Protected Administration** | Keep administrator authentication and privileged commands in a dedicated workspace. |
+| **Integrated file security** | Scan files, use isolated previews and Safe Open, and create metadata-cleaned copies before sharing. |
+| **Recovery and maintenance** | Review software and firmware updates, create recovery points and manage separate backups. |
 
-# Architecture at a glance
+These capabilities are integrated into the desktop and backed by local enforcement mechanisms. GREYWARD is a general-purpose OS, not a penetration-testing distribution.
 
-**Security Center runs as your user.** The desktop can show you a firewall rule, request a change and report the result without running the entire interface as root.
+## Security Center
 
-<p align="center">
-  <img src="docs/assets/readme/greyward-system-overview.svg" width="520" alt="GREYWARD system overview diagram">
-</p>
-
-Security Context gathers events and status from local services. When an action needs additional privileges, a dedicated service checks who made the request and what the policy permits. The application workflow broker and the file scanner each run in a dedicated SELinux domain.
-
-You can close the window and SELinux will continue to enforce the rules on registered files. For the components GREYWARD relies on and the authority each one holds, see the [architecture](ARCHITECTURE.md), [privilege model](docs/security/privilege-model.md) and [threat model](THREAT_MODEL.md).
-
-# Application Guard
-
-**What will this program see when it starts?** Open **Applications** to inspect how GREYWARD identified it. For a Flatpak, you can see the permissions that actually apply after local overrides. For a supported native program, choose **Run isolated** to start it with a temporary home and a separate graphical display.
-
-For these launches, a privileged service checks the caller against policy owned by root. The runner uses Linux namespaces to separate the process environment, Landlock to limit filesystem access and seccomp to restrict system calls. Selected scripts, AppImages and Safe Open actions use the same runner.
-
-Isolation applies to the launch you choose. Starting a native app normally can still give it access to files your account can read. Flatpaks keep their own sandbox and permissions.
-
-# Protected Data
-
-**LUKS protects your files while the disk is locked. Protected Data gives you a second layer after sign-in.** In an enrolled session, register the folders you want SELinux to protect and review their coverage in Security Center.
+**See what your system is doing, understand why it matters, and decide what to do about it.**
 
 <p align="center">
-  <img src="docs/assets/readme/protected-data-boundary.svg" width="700" alt="GREYWARD Protected Data boundary diagram">
+  <img src="docs/assets/screenshots/0.5.8/greyward-desktop-overview.gif" width="1200" alt="Security Center and protected Administration in action">
 </p>
 
-For example, a program running under your username might ordinarily be able to read a private key. With the resource registered, SELinux can deny that read even though the program runs as you.
-
-An exception is tied to a specific build of the executable, the resource, the operation and the task. An app cannot earn access just by claiming a trusted name.
-
-Sophon has been tested with a read-only key inspection task that keeps the key inside the protected workflow. General SSH authentication, GPG signing, IDE access to keys and editing protected documents are outside that workflow.
-
-Choose folders whose contents can stay restricted. You cannot approve an arbitrary blocked operation with an “allow once” prompt, and revoking access cannot take back a copy already made.
+Security Center brings together application controls, network security, behavioral observations, file scanning, device activity, updates and recovery. It distinguishes active protection from missing or stale evidence, rather than presenting an unconditional green checkmark.
 
 <p align="center">
-  <img src="docs/assets/screenshots/0.5.8/protected-data.png" width="960" alt="Protected Data on a clean installation, with session protection active and no folders registered yet">
+  <img src="docs/assets/screenshots/0.5.8/overview.png" width="960" alt="GREYWARD Security Center Overview">
 </p>
 
-# Protected authentication and Administration
+### Network visibility and behavioral intelligence
 
-Type `sudo` in an ordinary terminal in an enrolled session. GREYWARD opens **Administration**, where you can review the request, authenticate and work in a dedicated terminal. Run pipelines, redirect output or open a root shell there. The credentials and privileged interaction stay in that workspace.
+Imagine opening a document and its viewer launching a shell. That process then attempts an outbound connection. Which application started it? Was it allowed? What evidence makes it suspicious?
 
-The protection starts at sign-in. Before showing the greeter, GREYWARD checks that its private D-Bus helper matches the installed Fedora packages. If an update interrupted the replacement, the system can finish it before you log in.
+When the kernel sensor can verify process identity, GREYWARD can connect network activity to observations such as unexpected shell launches, persistence attempts and privilege changes.
 
-The authentication cache lasts two minutes and belongs to that terminal. **An existing root shell stays privileged until you exit it.** Elevated commands can read protected data and change system policy, so close the shell when you finish.
+- Explore connection history, destinations, protocols and per-application activity.
+- Investigate local risk assessments on a scale of 1–6, with explanations of the underlying signals.
+- Block an application temporarily, until reboot or permanently through OpenSnitch.
+- Block exact IP-and-port matches from a current local Feodo Tracker threat feed under the shipped Threat Protection policy.
+- Review managed DNS policy and resolver behavior as network and VPN connections change.
 
-# Security Center
+Firewall decisions and risk assessments are separate. Unknown evidence remains unknown; a low score is not proof of safety, and the score does not automatically kill processes or change rules. Ordinary outbound traffic is allowed by default. Managed DNS port restrictions do not cover DNS over HTTPS on port 443.
 
-<details>
-<summary>Watch an Overview and Administration session</summary>
+[Behavioral intelligence](docs/security-center/BEHAVIORAL_INTELLIGENCE.md) · [Firewall policy](docs/security-context/OPENSNITCH.md)
+
+### File security, devices and maintenance
 
 <p align="center">
-  <img src="docs/assets/screenshots/0.5.8/greyward-desktop-overview.gif" width="1200" alt="GREYWARD Security Center Overview alongside the protected Administration terminal">
+  <img src="docs/assets/screenshots/0.5.8/file-scan-jobs.png" width="1200" alt="GREYWARD Files with completed file scan jobs">
 </p>
 
-</details>
+Scan files with ClamAV directly from GREYWARD Files, follow jobs and inspect scan freshness. Use Safe Open for supported files or create separate copies of supported PDFs and images with metadata removed.
 
-**Overview** puts the most urgent finding first. Select a check to see which part of the system needs attention. Press **Ctrl+K** and search in English or French to jump straight to a page.
+Review USBGuard decisions, observed camera and microphone activity, DNF and Flatpak updates, and firmware changes. Firmware requires separate approval and is excluded from automatic updates and Update All.
+
+Security History distinguishes local timeline events from records supported by the privileged system journal. Metadata removal is not redaction; review visible content and attachments before sharing.
+
+## Protection beyond the login screen
+
+### Application Guard
+
+Run supported native applications, AppImages and selected scripts in a restricted environment with a temporary home and separate graphical display. Inspect effective Flatpak permissions, including local overrides.
+
+The isolated launch runner combines Linux namespaces, Landlock and seccomp, with a privileged service checking requests against root-owned policy. Isolation applies to the selected launch; ordinary native launches do not automatically acquire these restrictions.
+
+### Protected Data
+
+Full-disk encryption protects data while the disk is locked. GREYWARD adds a second boundary for registered sensitive folders in an enrolled session, after sign-in.
 
 <p align="center">
-  <img src="docs/assets/screenshots/0.5.8/overview.png" width="960" alt="Security Center reporting active session protection and incomplete system evidence in the offline test VM">
-  <br><sub>On an offline first boot, the session can be protected while the overall assessment is still incomplete. Security Center shows both.</sub>
+  <img src="docs/assets/readme/protected-data-boundary.svg" width="700" alt="Protected Data enforcement boundary">
 </p>
 
-### Follow a connection
+An application running under your username might ordinarily be able to read a private key. SELinux can deny that access for registered resources. Supported exceptions are bound to an executable build, resource, operation and task rather than a claimed application name.
 
 <p align="center">
-  <img src="docs/assets/screenshots/0.5.8/network-activity-featured.png" width="1200" alt="GREYWARD desktop with Security Center Network Activity and Strata Files">
+  <img src="docs/assets/screenshots/0.5.8/protected-data.png" width="960" alt="Protected Data management on a clean installation">
 </p>
 
+Sophon supports a tested read-only key inspection workflow. General SSH authentication, GPG signing, IDE key access and arbitrary protected document editing are not yet supported through this workflow.
 
-**Allowed** tells you what the firewall did. **Risk** tells you where to look first. An allowed connection can deserve immediate attention. A blocked connection may simply mean a rule you wrote is working.
+### Protected authentication and Administration
 
-Select a minute in the activity graph, pause the feed and filter by application. Open a connection to see its destination, port, protocol and the evidence behind its **risk score from 1 to 6**. Start with 5–6, then review 3–4. GREYWARD evaluates three signals locally.
+In an enrolled session, administrator requests from ordinary terminals open a dedicated Administration workspace. Review the request, authenticate and run privileged commands, pipelines or root shells there.
 
-| Signal | What GREYWARD looks for |
+Authentication caching is scoped to that terminal and lasts two minutes. Existing root shells retain their privileges until closed; elevated commands can still access protected files and change system policy.
+
+## Security architecture
+
+GREYWARD builds on established Linux security mechanisms instead of replacing them with a new trust model.
+
+<p align="center">
+  <img src="docs/assets/readme/greyward-system-overview.svg" width="580" alt="GREYWARD system architecture overview">
+</p>
+
+Security Center runs as your user. Security Context gathers local service status and events, while privileged operations are delegated to dedicated services that validate callers and policy. The application workflow broker and file scanner run in dedicated SELinux domains.
+
+Enforcement does not depend on leaving the Security Center window open. The architecture combines SELinux, LUKS, a protected Wayland session, application isolation, OpenSnitch, firewalld and USBGuard.
+
+<p align="center"><img src="docs/assets/readme/evidence-not-reassurance.svg" width="860" alt="Evidence before reassurance"></p>
+
+[Architecture](ARCHITECTURE.md) · [Threat model](THREAT_MODEL.md) · [Privilege model](docs/security/privilege-model.md) · [Testing](TESTING.md)
+
+## A desktop built for everyday work
+
+Security should not mean giving up a usable, attractive desktop. GREYWARD is designed to become a daily driver with a coherent visual identity and familiar workflows.
+
+<p align="center">
+  <img src="docs/assets/screenshots/0.5.8/desktop.png" width="1200" alt="GREYWARD Sophon desktop with file manager">
+</p>
+
+The desktop combines Labwc, DankMaterialShell, PCManFM-Qt and UWSM with GREYWARD branding, a traditional panel, launcher, desktop icons and window controls.
+
+**GREYWARD Files**, based on Strata 1.3.1 and its Rune interface, integrates scan information, supported isolated previews and security actions into everyday file management.
+
+Mail is powered by [MailCraft](https://github.com/UCSLabs/mailcraft), and VLC handles multimedia through a dedicated Xwayland display for compatibility. Codec support varies with installed packages; the offline image has an OpenH264 placeholder.
+
+### Office, powered by ArtCraft
+
+Write reports, work with spreadsheets, annotate PDFs and prepare presentations. All four applications ship on the offline image with integrated file associations and a coordinated visual identity.
+
+<p align="center">
+  <img src="docs/assets/screenshots/2026-10-25/writer.png" width="960" alt="GREYWARD Writer displaying a two-page document">
+</p>
+
+| Application | Upstream project |
 | --- | --- |
-| **Known malware infrastructure** | An exact match on both IP address and port in a current local copy of the Feodo Tracker list of malware command-and-control servers. |
-| **Network discovery** | One app trying many TCP ports on a single host, or the same port across many hosts on a local network. A legitimate discovery tool can do this too. |
-| **Process behavior** | When the kernel sensor can verify the process, GREYWARD can link a connection to behavior such as an unexpected shell launch, an attempt to start automatically at login or a change in privileges. |
+| Writer | [WordCraft](https://github.com/storytold/wordcraft) |
+| Sheets | [GridCraft](https://github.com/storytold/gridcraft) |
+| PDF | [PdfCraft](https://github.com/storytold/pdfcraft) |
+| Slides | [DeckCraft](https://github.com/storytold/deckcraft) |
 
-Independent signals can raise the priority. Repeated retries, a firewall denial or the destination country alone add no points. Incomplete connection records stay **Unknown**. The assessment uses connection metadata and local observations without reading packet contents. A low score cannot establish that a destination is safe.
+The ArtCraft contributors build the applications and document engines; GREYWARD packages and integrates them while retaining upstream licenses and notices. Sophon includes signed Office generation 41. Format compatibility varies, so test important document round trips before relying on them.
 
-### Block a threat or set your own rule
+### Recovery and resilience
 
-**Threat Protection** is enabled in the shipped policy. When OpenSnitch asks GREYWARD about a connection, an exact Feodo match can block it before ordinary application rules apply. Open the alert to see which app tried to connect and which indicator matched. If you confirm a false positive, the exception covers only that application, IP address and port.
+Create local Btrfs recovery points before system changes and configure Restic backups on separate storage. Security Center distinguishes connected drives from configured backup repositories and reports previous integrity checks.
 
-The risk score guides your investigation. It never silently changes a rule or kills a process. In **Network security**, you can block an application for 15 minutes, an hour, until reboot or permanently. Check whether OpenSnitch has loaded your policy and review firewalld zones separately. The default for other outbound traffic is **Allow**.
+Snapshots are not substitutes for separate backups.
 
-### Keep DNS on the intended path
+## The road ahead
 
-The managed **Secure DNS** profile routes lookups through the system resolver and restricts direct application DNS on ports 53 and 853. GREYWARD follows NetworkManager changes when a VPN connects or disconnects and checks the active resolvers against policy. Those port rules alone do not cover DNS over HTTPS on port 443.
+GREYWARD's ambition is to become a sovereign, security-first operating system that is practical for individuals and professionals, with a path toward enterprise deployment.
 
-[Read the firewall policy](docs/security-context/OPENSNITCH.md) · [Explore behavioral detection](docs/security-center/BEHAVIORAL_INTELLIGENCE.md)
+The long-term direction is built around three goals:
 
-### Before sharing a file
+- **A first-class daily driver:** refine performance, reliability, hardware compatibility, accessibility and the desktop experience.
+- **Local-first intelligence:** explore private, on-device AI for system assistance, security analysis and intelligent workflows, without requiring a cloud service.
+- **Professional and enterprise environments:** explore a future GREYWARD Domain Controller for centralized identity, policy and fleet management.
 
-<p align="center">
-  <img src="docs/assets/screenshots/0.5.8/file-scan-jobs.png" width="1200" alt="GREYWARD Files showing completed scan jobs for screenshots">
-</p>
+Local AI and domain management are future ambitions, not features delivered by Sophon. The immediate priority remains a reliable desktop with understandable, testable security boundaries.
 
+## Install Sophon
 
-Scan a file with ClamAV directly from GREYWARD Files and follow progress in **Jobs**. Open **Properties** later to see the scan information. In **Files & scans**, inspect where a download came from or use **Safe Open** for supported files.
+**GREYWARD 0.5.8 Sophon is a prerelease.** Start in a VM before considering installation on a primary machine.
 
-Before sending a document, create a copy with metadata removed. GREYWARD rewrites the PDF and reopens it to verify that document Info and XMP are gone. It refuses signed or encrypted PDFs. For supported single-frame images, it preserves orientation and transparency. Parsing runs in a separate worker with memory, size and time limits.
+[Download the x86_64 ISO](https://sourceforge.net/projects/greyward/files/v0.5.8-sophon/GREYWARD-0.5.8-Sophon-x86_64.iso/download) · [SHA-256 checksum](https://sourceforge.net/projects/greyward/files/v0.5.8-sophon/GREYWARD-0.5.8-Sophon-x86_64.iso.sha256/download) · [Release notes](docs/patch-notes/0.5.8-sophon.md)
 
-**Metadata removal is not redaction.** Check visible content, annotations and attachments yourself before sharing.
+1. Download the ISO and checksum into the same directory. On Linux, verify the image:
 
-### Updates you can review
-
-Review DNF packages and Flatpaks together. **Update All** and the automatic timer leave firmware alone. Choose **Review firmware** to compare the installed and proposed versions for a particular device and check power and restart requirements. Approval expires after five minutes, and any change of device or release requires another review.
-
-### Devices and privacy
-
-Review USBGuard decisions when you plug in a device. Check observed camera and microphone activity when you want to know whether a device has been in use.
-
-### What happened while you were away?
-
-Security Center tells you when information is stale or a service cannot be reached. For example, you can distinguish an empty scan list from a list that failed to load. After a signature update, you can check when a file was last scanned and decide whether to scan it again.
-
-<p align="center">
-  <img src="docs/assets/readme/evidence-not-reassurance.svg" width="860" alt="GREYWARD evidence before reassurance">
-</p>
-
-**Security History** shows which events came from the local timeline and which have supporting records from the privileged system journal. The local timeline can be modified by its owner.
-
-# Recover a system change or restore your files
-
-**Before a system change**, a Btrfs recovery point gives you a local snapshot to return to. It lives on the same disk as the system.
-
-**For files you need to keep if that disk fails**, configure a Restic backup on a separate drive. Backup & recovery distinguishes a connected drive from a configured repository and shows the previous full data check. Restic authenticates the repository before each operation.
-
-# A desktop of its own
-
-GREYWARD pairs a traditional panel, launcher, desktop icons and window controls with a protected Wayland session. Labwc handles windows, DankMaterialShell provides the panel, notifications and settings, PCManFM-Qt manages icons and UWSM starts the session.
-
-**GREYWARD Files** is built on Strata 1.3.1 with the Rune interface. The GREYWARD icon set and window controls carry through to file browsing. Properties shows scan information from Security Context, and supported previews run in isolation.
-
-**VLC** is the default video player. Double-click a video in Files to open the familiar VLC window. GREYWARD gives VLC its own Xwayland display for compatibility with the Qt interface. Codec support depends on the installed packages. The offline image includes a placeholder for OpenH264. See [video playback](docs/patch-notes/0.5.8-sophon.md#video-playback) for H.264 support.
-
-**Mail** opens [MailCraft](https://github.com/UCSLabs/mailcraft). The offline installer includes a signed package and signed repository metadata. The local repository stays at the bundled version until a newer signed generation is supplied. [How Mail updates work](docs/experiments/mailcraft.md).
-
-<details>
-<summary>See VLC playing a WebM video opened from Files</summary>
-
-![VLC playing the local test sequence with Strata’s video preview behind it](docs/assets/screenshots/0.5.8/playback.png)
-
-</details>
-
-# Office, powered by ArtCraft
-
-Open a CSV in **Sheets**, annotate a contract in **PDF**, draft a report in **Writer** or present it in **Slides**. All four apps ship on the offline image and open their associated files directly from GREYWARD Files.
-
-| In GREYWARD | Upstream project | Everyday work |
-| --- | --- | --- |
-| **Writer** | [WordCraft](https://github.com/storytold/wordcraft) | Documents, text formatting and tables. |
-| **Sheets** | [GridCraft](https://github.com/storytold/gridcraft) | Spreadsheets, formulas and CSV data. |
-| **PDF** | [PdfCraft](https://github.com/storytold/pdfcraft) | Reading, annotations, forms and page editing. |
-| **Slides** | [DeckCraft](https://github.com/storytold/deckcraft) | Presentations and slide shows. |
-
-ArtCraft and its contributors build the applications and document engines. GREYWARD packages them for Fedora and integrates the names, icons, dark palette, MIME types and file associations. These downstream builds retain the upstream licenses and notices. Thank you to the people behind all four projects.
-
-<p align="center">
-  <img src="docs/assets/screenshots/2026-10-25/writer.png" width="960" alt="GREYWARD Writer, based on WordCraft, displaying a two-page document with headings and a table">
-</p>
-
-Sophon includes the four applications from signed Office generation 41. Format support varies. Try a copy of a document you know well before relying on a round trip with another suite.
-
-# Install Sophon
-
-1. Download the [x86_64 ISO](https://sourceforge.net/projects/greyward/files/v0.5.8-sophon/GREYWARD-0.5.8-Sophon-x86_64.iso/download) and its [SHA-256 file](https://sourceforge.net/projects/greyward/files/v0.5.8-sophon/GREYWARD-0.5.8-Sophon-x86_64.iso.sha256/download) to the same folder.
-2. Run the following in that folder on Linux. Check for `OK` before writing the USB stick.
    ```sh
    sha256sum -c GREYWARD-0.5.8-Sophon-x86_64.iso.sha256
    ```
 
-   On Windows, use `Get-FileHash .\GREYWARD-0.5.8-Sophon-x86_64.iso -Algorithm SHA256` in PowerShell and compare the result with the [release notes](docs/patch-notes/0.5.8-sophon.md).
-3. Write the image to a USB stick with Fedora Media Writer’s custom image option, or attach the ISO to a VM. Boot the installer and run the media check.
-4. **Use an empty target disk. Automatic partitioning erases the selected disk.** Confirm the keyboard layout and try the keys you need before choosing a LUKS passphrase. Create your account in Anaconda.
+   On Windows, run `Get-FileHash .\GREYWARD-0.5.8-Sophon-x86_64.iso -Algorithm SHA256` in PowerShell and compare with the release notes.
 
-5. Remove the installation media when prompted, reboot and unlock the disk. Leave the machine on while first boot provisions the desktop. Sign in at the GREYWARD greeter.
-
-<p align="center">
-  <img src="docs/assets/screenshots/0.5.8/luks-unlock.gif" width="560" alt="GREYWARD boot screen prompting for the LUKS disk passphrase">
-### Your first five minutes
-
-1. Open **Security Center → Overview**. Check which protections are active and whether the threat feed and antivirus signatures are current.
-2. Open a web page in your browser. In **Network Activity**, pause the graph, filter by browser and inspect a connection. Compare the firewall decision with its risk explanation.
-3. In **Network security**, choose a supported application that normally connects to the internet and block outbound access for 15 minutes. Trigger a new connection and look for the blocked attempt. Remove the rule when you’re done or let it expire.
-
-The installer works offline. The network walkthrough and initial feed downloads need a connection. See the [release notes](docs/patch-notes/0.5.8-sophon.md) for the tested configuration, checksums and corresponding sources.
+2. Write the ISO using Fedora Media Writer's custom image option, or attach it to a VM. Boot and run the media check.
+3. **Use an empty target disk. Automatic partitioning erases the selected disk.** Confirm your keyboard layout before setting your LUKS passphrase and create your account in Anaconda.
+4. Remove the installation media when prompted, reboot, unlock the disk and allow first-boot provisioning to finish before signing in.
 
 <p align="center">
-  <img src="docs/assets/screenshots/0.5.8/sign-in.png" width="720" alt="GREYWARD Labwc sign-in on the installed system">
+  <img src="docs/assets/screenshots/0.5.8/luks-unlock.gif" width="560" alt="GREYWARD encrypted disk unlock">
 </p>
 
-The installer includes the offline package set. For the tested configuration, checksums and corresponding sources see [0.5.8 release notes](docs/patch-notes/0.5.8-sophon.md).
+<p align="center">
+  <img src="docs/assets/screenshots/0.5.8/sign-in.png" width="720" alt="GREYWARD sign-in screen">
+</p>
 
-# Current state and limitations
+### Your first five minutes
 
-**Sophon 0.5.8 is a prerelease.** In the [offline VM test](docs/patch-notes/0.5.8-sophon.md#validation-and-limits), the encrypted system reached the desktop on first boot and again after a restart with SELinux enforcing. The release checks covered protected sign-in, service confinement and local WebM playback. GREYWARD has not had an independent security audit.
+1. Open Security Center → Overview and review active protections, threat feed and antivirus freshness.
+2. Browse a web page, then inspect your browser's connections and risk explanations in Network Activity.
+3. Temporarily block a supported application's outbound access for 15 minutes, trigger a connection and observe the firewall decision. Remove the rule afterwards or allow it to expire.
 
-If an application cannot open a protected file, first check whether its workflow is supported. Launching the entire app as root gives it substantially more authority than opening one file. Report unexpected denials with a reproducible example and remove sensitive paths from your report.
+Installation works offline; feed updates and the network walkthrough require connectivity.
 
-| Area | Scope |
+## Current state and limitations
+
+Sophon has been tested in an offline VM with an encrypted installation, SELinux enforcing, successful first boot and restart, protected sign-in, service confinement and local WebM playback. This is not equivalent to broad hardware validation or an independent security audit.
+
+| Area | Current scope |
 | --- | --- |
-| Application access | Ordinary native apps can still share your Unix identity. General-purpose “allow once” access to arbitrary protected documents is unavailable. |
-| Network and devices | Outbound policy depends on the configured default and rules. Test VPN failover, DNS behavior and physical peripherals on your own hardware. |
-| Screen sharing | The protected desktop restricts portal capture. Do not rely on ordinary screen sharing in this session. |
-| Recovery | Snapshots share the system disk. Keep separate backups and test a restore. |
-| Hardware | Secure Boot, TPM behavior, suspend and external displays depend on the machine. See [hardware testing](HARDWARE_TESTING.md). |
+| Application isolation | Ordinary native apps can still share your Unix identity. Isolation is opt-in for supported launches. |
+| Protected Data | Limited supported workflows; no general-purpose allow-once prompt. Revocation cannot recover previously copied data. |
+| Network | Protection depends on available evidence, policy and current feeds. Validate VPN failover and DNS behavior yourself. |
+| Screen sharing | The protected session restricts portal capture; ordinary screen sharing may not work. |
+| Hardware | Secure Boot, TPM, suspend, external displays and peripherals require machine-specific testing. |
+| Recovery | Local snapshots share the system disk. Maintain and test separate backups. |
 
-The [threat model](THREAT_MODEL.md) explains the trust assumptions. [Testing](TESTING.md) covers reproducible checks and the [release notes](docs/patch-notes/0.5.8-sophon.md) distinguish image testing from reference-machine results.
+Consult the [threat model](THREAT_MODEL.md), [hardware testing guide](HARDWARE_TESTING.md) and [release validation](docs/patch-notes/0.5.8-sophon.md#validation-and-limits) before relying on GREYWARD for sensitive work.
 
-# Open development
+## Open development
 
-GREYWARD is an independent, one-person project developed in the open. Simpler upstream mechanisms and contributions that remove unnecessary complexity are welcome.
+GREYWARD is an independent, one-person open-source project. Most of its code has been written with AI coding agents. The maintainer is not a professional software developer or security researcher. Implementation and testing do not replace experienced human review or an independent security audit.
 
-# Contribute
+Contributions are welcome, particularly reproducible hardware and compatibility reports, architecture and security review, accessibility improvements, simplification and focused fixes.
 
-Useful contributions include reproducible compatibility reports, hardware tests, architecture and security review, accessibility improvements and focused fixes. Fedora, SELinux, Wayland, Rust, Python and packaging experience are especially valuable.
+[Contributing](CONTRIBUTING.md) · [Report a vulnerability](SECURITY.md) · [Hardware testing](HARDWARE_TESTING.md)
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) to get involved. Follow [SECURITY.md](SECURITY.md) for vulnerability reports.
+## Technical resources
 
-# AI disclosure
+| Resource | Description |
+| --- | --- |
+| [Documentation index](docs/INDEX.md) | Start here for detailed documentation. |
+| [Architecture](ARCHITECTURE.md) | Components, responsibilities and security boundaries. |
+| [Threat model](THREAT_MODEL.md) | Trust assumptions and security scope. |
+| [Privilege model](docs/security/privilege-model.md) | Privileged operations and authority. |
+| [Security Center guide](security-center/README.md) | Security Center implementation and validation. |
+| [Testing](TESTING.md) | Reproducible checks. |
+| [Repository map](docs/REPOSITORY_MAP.md) | Source tree and component locations. |
+| [Sophon release notes](docs/patch-notes/0.5.8-sophon.md) | Release-specific details, checksums and sources. |
+| [Mail integration](docs/experiments/mailcraft.md) | Packaging and signed update mechanism. |
 
-Most of GREYWARD's code has been written with **AI coding agents**. The maintainer is not a professional software developer or security researcher. Implementation and testing do not replace experienced human review or an independent security audit.
+Installed-system definitions live in `environment/production/`, Security Center and Context in `security-center/`, RPM definitions in `packaging/` and visual sources in `branding/`.
 
-Contributions that improve correctness, simplicity, compatibility and security are especially welcome.
+## Licensing
 
-# Repository and technical references
+GREYWARD-authored source code and documentation are licensed under [GPL-3.0-only](LICENSE), except where explicitly stated otherwise. Third-party software and assets retain their respective licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-Start with the [documentation index](docs/INDEX.md) and [repository map](docs/REPOSITORY_MAP.md). Installed-system definitions live in `environment/production/`, Security Center and Context in `security-center/`, RPM definitions in `packaging/`, and visual sources in `branding/`.
-
-See [TESTING.md](TESTING.md) and the [Security Center guide](security-center/README.md) for validation commands. [Hardware testing](HARDWARE_TESTING.md), the [architecture](ARCHITECTURE.md) and [privilege model](docs/security/privilege-model.md) describe the corresponding scope and evidence.
-
-# Licensing
-
-GREYWARD-authored **source code and documentation** are licensed under [`GPL-3.0-only`](LICENSE), except where explicitly stated otherwise.
-
-Third-party software and assets retain their respective licenses. See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
-
-The **GREYWARD and MANTIS SYSTEMS names, logos, visual identity and designated branding assets are not licensed for general reuse under GPL solely because they are stored in this repository**.
-
-See [`LICENSING.md`](LICENSING.md) for branding and naming terms.
+The GREYWARD and MANTIS SYSTEMS names, logos, visual identity and designated branding assets are not licensed for general reuse under GPL solely because they are stored in this repository. See [LICENSING.md](LICENSING.md).
 
 ---
 
-<p align="center">
-  <sub>Stronger defaults · Enforceable boundaries · Visible evidence · Distinct desktop · Open to challenge</sub>
-</p>
+<p align="center"><sub>Stronger defaults · Enforceable boundaries · Visible evidence · Distinct desktop · Open to challenge</sub></p>
