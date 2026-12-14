@@ -123,6 +123,10 @@ GREYWARD builds on Fedora, SELinux, LUKS, Wayland, OpenSnitch, firewalld and USB
 ## Install Sophon
 
 <p align="center">
+  <img src="docs/assets/screenshots/0.5.8/luks-unlock.gif" width="560" alt="GREYWARD encrypted disk unlock">
+</p>
+
+<p align="center">
   <img src="docs/assets/screenshots/0.5.8/sign-in.png" width="720" alt="GREYWARD sign-in screen">
 </p>
 
