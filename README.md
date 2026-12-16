@@ -22,7 +22,7 @@
   <a href="docs/INDEX.md">Documentation</a>
 </p>
 
-![Full GREYWARD 0.5.7 Sophon desktop with Terminal and Files open](docs/assets/gen2/desktop.webp)
+![Full GREYWARD 0.5.7 Sophon desktop with Terminal and Files open](docs/assets/gen2/terminal-files-full-2048x1152.webp)
 
 ## The everyday desktop
 
