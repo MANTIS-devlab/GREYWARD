@@ -22,13 +22,11 @@
   <a href="docs/INDEX.md">Documentation</a>
 </p>
 
-![GREYWARD Sophon desktop](docs/assets/screenshots/0.5.8/desktop.png)
+![Full GREYWARD 0.5.7 Sophon desktop with Terminal and Files open](docs/assets/gen2/desktop.webp)
 
 ## The everyday desktop
 
 Open a terminal for a quick protection summary, scan a file from the Strata-based file manager or use the dedicated Administration workspace for privileged commands. Press **Ctrl+K** in Security Center to find a control in English or French.
-
-![Terminal protection summary beside the file manager on an earlier Sophon 0.5.7 desktop](docs/assets/gen2/desktop.webp)
 
 <details>
 <summary>Watch the desktop and Administration walkthrough · Sophon 0.5.8</summary>
