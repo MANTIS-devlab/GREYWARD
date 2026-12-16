@@ -12,7 +12,8 @@
   <a href="https://sourceforge.net/projects/greyward/files/v0.5.8-sophon/GREYWARD-0.5.8-Sophon-x86_64.iso/download"><img alt="Download GREYWARD 0.5.8 Sophon" src="https://img.shields.io/badge/Download-0.5.8%20Sophon-C9CCD1?style=for-the-badge&labelColor=24262A"></a>
 </p>
 
-<p align="center"><sub>Sophon · 0.5.8 prerelease · x86_64 offline installer</sub></p>
+<p align="center"><sub>Current ISO · 0.5.8 Sophon · x86_64 offline installer</sub><br>
+  <sub>Coming next · <a href="#generation-2">Generation 2 (0.6.0-cicada)</a> · ISO not yet available</sub></p>
 
 <p align="center">
   <a href="#try-it-in-a-vm">Try it in a VM</a> ·
@@ -47,7 +48,7 @@ Office is powered by [WordCraft](https://github.com/storytold/wordcraft), [GridC
 
 ## Generation 2
 
-**Sophon 0.5.8 is the downloadable prerelease.** Generation 2 describes the newer architecture shown below. The ISO ships Security Center and Security Context 158. Later workflows and screenshots may differ from a fresh install.
+**Generation 2 will debut in GREYWARD 0.6.0 Cicada (`0.6.0-cicada`).** The ISO is still in development. The tour below previews Cicada. The current download installs **0.5.8 Sophon**, so some features and screens will differ.
 
 ### Follow a connection back to the file
 
@@ -104,7 +105,7 @@ Security Center runs without root privileges. Shared Rust code evaluates the age
 
 ## Try it in a VM
 
-Start with a virtual machine and an empty virtual disk. The **5.45 GiB x86_64 ISO** installs offline. Connect the VM to the network to try live connection monitoring and refresh threat feeds.
+Start with a virtual machine and an empty virtual disk. The **0.5.8 Sophon ISO** (5.45 GiB, x86_64) installs offline. Connect the VM to the network to try live connection monitoring and refresh threat feeds.
 
 [Download the x86_64 ISO](https://sourceforge.net/projects/greyward/files/v0.5.8-sophon/GREYWARD-0.5.8-Sophon-x86_64.iso/download) · [SHA-256 checksum](https://sourceforge.net/projects/greyward/files/v0.5.8-sophon/GREYWARD-0.5.8-Sophon-x86_64.iso.sha256/download) · [Release notes](docs/patch-notes/0.5.8-sophon.md)
 
