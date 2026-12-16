@@ -4,15 +4,17 @@
 
 <h1 align="center">GREYWARD</h1>
 
-<p align="center"><strong>A Linux desktop built around security, privacy and everyday use.</strong></p>
+<p align="center"><strong>A Fedora-based Linux distribution with security built into the desktop.</strong></p>
 
-<p align="center">GREYWARD pairs a custom Wayland desktop with Fedora 45. Its Security Center brings application permissions, network activity, data protection and system recovery together.</p>
+GREYWARD is an independent operating system for Linux enthusiasts and professionals who want a daily driver with more control over their applications, data and devices. It combines Fedora 45, a custom Wayland desktop and a suite of everyday applications in one installable system.
+
+The project brings security decisions into the places you already work. The file manager handles scans, the desktop panel shows device activity, and **Security Center** brings permissions, network controls, updates and recovery into one view.
 
 <p align="center">
   <a href="https://sourceforge.net/projects/greyward/files/v0.5.8-sophon/GREYWARD-0.5.8-Sophon-x86_64.iso/download"><img alt="Download GREYWARD 0.5.8 Sophon" src="https://img.shields.io/badge/Download-0.5.8%20Sophon-C9CCD1?style=for-the-badge&labelColor=24262A"></a>
 </p>
 
-<p align="center"><sub>Current ISO · 0.5.8 Sophon · x86_64 offline installer</sub><br>
+<p align="center"><sub>Current prerelease · 0.5.8 Sophon · x86_64 offline installer</sub><br>
   <sub>Coming next · <a href="#generation-2">Generation 2 (0.6.0-cicada)</a> · ISO not yet available</sub></p>
 
 <p align="center">
@@ -24,9 +26,16 @@
 
 ![Full GREYWARD 0.5.7 Sophon desktop with Terminal and Files open](docs/assets/gen2/terminal-files-full-2048x1152.webp)
 
-## The everyday desktop
+## What you get with GREYWARD
 
-Open a terminal for a quick protection summary, scan a file from the Strata-based file manager or use the dedicated Administration workspace for privileged commands. Press **Ctrl+K** in Security Center to find a control in English or French.
+| Area | Included features |
+| --- | --- |
+| **Desktop and apps** | A Wayland workspace with a panel, virtual desktops, a Strata-based file manager, mail, media playback and offline office tools. |
+| **Application control** | Inspect Flatpak permissions, launch supported apps in isolation and handle administrator tasks in a dedicated workspace. |
+| **Privacy and devices** | Manage DNS settings, review USB access and see observed camera and microphone activity. |
+| **Network protection** | See which applications connect to the internet, inspect firewall decisions and manage outbound rules. |
+| **File protection** | Combine disk encryption with malware scanning, quarantine and access controls for sensitive folders. |
+| **Maintenance and recovery** | Review system and Flatpak updates together, manage recovery points and back up personal files. |
 
 <details>
 <summary>Watch the desktop and Administration walkthrough · Sophon 0.5.8</summary>
@@ -38,7 +47,7 @@ Open a terminal for a quick protection summary, scan a file from the Strata-base
 <details>
 <summary>Included applications and upstream projects</summary>
 
-GREYWARD includes offline tools for documents, spreadsheets, PDFs and slides, plus mail and VLC.
+Writer, Sheets, PDF and Slides work offline. The desktop also includes Mail and VLC.
 
 Office is powered by [WordCraft](https://github.com/storytold/wordcraft), [GridCraft](https://github.com/storytold/gridcraft), [PdfCraft](https://github.com/storytold/pdfcraft) and [DeckCraft](https://github.com/storytold/deckcraft). Mail is powered by [MailCraft](https://github.com/UCSLabs/mailcraft). GREYWARD integrates these upstream projects and retains their licenses and notices.
 
@@ -46,49 +55,48 @@ Office is powered by [WordCraft](https://github.com/storytold/wordcraft), [GridC
 
 ## Generation 2
 
-**Generation 2 will debut in GREYWARD 0.6.0 Cicada (`0.6.0-cicada`).** The ISO is still in development. The tour below previews Cicada. The current download installs **0.5.8 Sophon**, so some features and screens will differ.
+**Generation 2 is in development for 0.6.0 Cicada.** Its ISO is not yet available. The current download installs [0.5.8 Sophon](docs/patch-notes/0.5.8-sophon.md).
 
-### Follow a connection back to the file
+Generation 2 connects the desktop’s security tools so they can share what they observe. The panel, terminal and Security Center draw on the same checks. When information is stale or a service stops reporting, the desktop shows where coverage is incomplete.
+
+![How the desktop, shared assessments and independent security services fit together](docs/assets/gen2/greyward.svg)
+
+### Security Center
+
+Network Activity and Security History bring application behavior, outbound connections and file detections together. When GREYWARD can verify that events belong to the same process, it shows the evidence behind the link and the actions available to you.
 
 ![Network Activity showing live connections by application, destination, decision and review priority](docs/assets/gen2/network.webp)
 
-**Try this first.** Open **Security Center → Network activity**, visit a website, then filter by your browser. Expand a connection to see where it went, whether it was allowed and why GREYWARD gave it that review priority.
+A review priority helps you decide what deserves attention. The firewall determines what gets through. Ordinary outbound connections are allowed by default.
 
-The priority helps you decide what to inspect. The firewall makes a separate decision. Ordinary outbound connections are allowed by default.
-
-When GREYWARD can match a network event to a specific process, you can inspect the evidence behind that match. For eligible incidents, check the executable on disk or preview a temporary outbound block.
+<details>
+<summary>How incident review and temporary blocking work</summary>
 
 ![A verified process links a connection to a file check or a reversible 15-minute block on new outbound connections](docs/assets/gen2/connection.svg)
 
-Before applying the rule, the network service checks the evidence again. You can undo the block early. If the process identity is uncertain, you can still inspect the network event without attributing it to the wrong app.
+For eligible incidents, you can scan the executable or approve a temporary block on new connections. The network service rechecks the evidence before applying the rule. You can undo it early.
 
-[How GREYWARD connects events](docs/security-center/BEHAVIORAL_INTELLIGENCE.md) · [Outbound policy](docs/security-context/OPENSNITCH.md)
+[Behavioral intelligence](docs/security-center/BEHAVIORAL_INTELLIGENCE.md) · [Outbound policy](docs/security-context/OPENSNITCH.md)
 
-### Keep private files out of reach after login
+</details>
 
-LUKS protects the disk while it’s locked. Once you sign in, **Protected Data** lets you restrict access to selected folders you own. The restriction stays in effect when you close Security Center. Existing copies and open mappings remain outside its reach.
+### Applications and personal data
+
+**Application Guard** gives supported native applications, AppImages and scripts a temporary home and a separate display when you choose an isolated launch. **Protected Data** lets you keep selected folders locked even while you’re signed in.
 
 ![Choose a folder, review the scope and verify that SELinux enforces the lock. Unlocking requires fresh approval.](docs/assets/gen2/folder.svg)
 
-- **Opening an unfamiliar app?** Launch supported native apps, AppImages or scripts with a temporary home and a separate display through Application Guard. Ordinary launches retain normal user access.
-- **Checking a download?** Start a ClamAV scan from Files. Quarantine a finding or review an eligible false positive. A temporary exception covers one finding for up to 24 hours or until reboot, whichever comes first.
-- **Sharing a document?** Create a copy of a supported PDF or image with metadata removed. Check the visible contents separately for anything sensitive.
+The folder lock restricts future access. Existing copies and open memory mappings remain outside its reach. File scanning has separate controls for quarantine, restoration and temporary exceptions for eligible false positives.
 
-### Know what will change at the next restart
+### Updates and recovery
 
-Security Center shows which updates are ready and which are held for compatibility. In the example below, Brave can be updated while 18 other items are on hold. The desktop panel also shows recent USB device decisions.
+GREYWARD separates updates that are ready from those held for compatibility. Before scheduling an offline system update, it checks the recovery point and package signatures. After restart, it checks transaction history to confirm what changed. Firmware requires separate approval.
 
-<p align="center">
-  <img src="docs/assets/gen2/updates.webp" width="780" alt="Updates with one available Flatpak, compatibility holds, an incomplete source check and the desktop USB activity panel">
-</p>
+![Full GREYWARD desktop with the Updates page and the Security Center panel showing recent USB activity](docs/assets/gen2/updates-panel-full-2048x1152.webp)
 
-For offline system updates, GREYWARD checks the recovery point and package signatures before scheduling installation. After restart, it checks transaction history to confirm the result. Firmware always gets a separate device and release review.
+### Under the hood
 
-### How the desktop and security services work together
-
-![Security Center and the desktop panel use shared Rust assessment logic. Independent services enforce policy.](docs/assets/gen2/greyward.svg)
-
-Security Center runs without root privileges. Shared Rust code evaluates the age, source and coverage of the evidence. Security Context makes those observations available to the desktop. Each privileged service verifies who is asking, what the action targets and whether policy permits it.
+Security Center runs without root privileges. Shared Rust code evaluates the source, age and coverage of observations. Each privileged service checks the caller, the target and the applicable policy before acting. Closing Security Center leaves independent protections in place.
 
 | Component | Role |
 | --- | --- |
@@ -103,7 +111,7 @@ Security Center runs without root privileges. Shared Rust code evaluates the age
 
 ## Try it in a VM
 
-Start with a virtual machine and an empty virtual disk. The **0.5.8 Sophon ISO** (5.45 GiB, x86_64) installs offline. Connect the VM to the network to try live connection monitoring and refresh threat feeds.
+Start with a virtual machine and an empty virtual disk. The **0.5.8 Sophon ISO** (5.45 GiB, x86_64) installs offline. An internet connection is needed to refresh threat feeds.
 
 [Download the x86_64 ISO](https://sourceforge.net/projects/greyward/files/v0.5.8-sophon/GREYWARD-0.5.8-Sophon-x86_64.iso/download) · [SHA-256 checksum](https://sourceforge.net/projects/greyward/files/v0.5.8-sophon/GREYWARD-0.5.8-Sophon-x86_64.iso.sha256/download) · [Release notes](docs/patch-notes/0.5.8-sophon.md)
 
