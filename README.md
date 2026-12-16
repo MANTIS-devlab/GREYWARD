@@ -6,6 +6,13 @@
 
 <p align="center"><strong>A Fedora-based Linux distribution with security built into the desktop.</strong></p>
 
+<p align="center">
+  <img alt="Status" src="https://img.shields.io/badge/status-pre--release-C9CCD1?style=flat-square&labelColor=24262A">
+  <img alt="Base" src="https://img.shields.io/badge/base-Fedora%2045-C9CCD1?style=flat-square&labelColor=24262A">
+  <img alt="Desktop" src="https://img.shields.io/badge/desktop-GREYWARD-C9CCD1?style=flat-square&labelColor=24262A">
+  <img alt="License" src="https://img.shields.io/badge/code-GPL--3.0-C9CCD1?style=flat-square&labelColor=24262A">
+</p>
+
 GREYWARD is an independent operating system for Linux enthusiasts and professionals who want a daily driver with more control over their applications, data and devices. It combines Fedora 45, a custom Wayland desktop and a suite of everyday applications in one installable system.
 
 The project brings security decisions into the places you already work. The file manager handles scans, the desktop panel shows device activity, and **Security Center** brings permissions, network controls, updates and recovery into one view.
