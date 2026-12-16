@@ -4,9 +4,9 @@
 
 <h1 align="center">GREYWARD</h1>
 
-<p align="center"><strong>See where your apps connect. Decide what they can reach.</strong></p>
+<p align="center"><strong>A Linux desktop built around security, privacy and everyday use.</strong></p>
 
-<p align="center">A Fedora 45 desktop with network controls, file protection and recovery built into everyday workflows.</p>
+<p align="center">GREYWARD pairs a custom Wayland desktop with Fedora 45. Its Security Center brings application permissions, network activity, data protection and system recovery together.</p>
 
 <p align="center">
   <a href="https://sourceforge.net/projects/greyward/files/v0.5.8-sophon/GREYWARD-0.5.8-Sophon-x86_64.iso/download"><img alt="Download GREYWARD 0.5.8 Sophon" src="https://img.shields.io/badge/Download-0.5.8%20Sophon-C9CCD1?style=for-the-badge&labelColor=24262A"></a>
@@ -21,17 +21,41 @@
   <a href="docs/INDEX.md">Documentation</a>
 </p>
 
-![Network Activity showing live connections by application, destination, decision and review priority](docs/assets/gen2/network.webp)
+![GREYWARD Sophon desktop](docs/assets/screenshots/0.5.8/desktop.png)
 
-**Try this first.** Open **Security Center → Network activity**, visit a website, then filter by your browser. Expand a connection to see where it went, whether it was allowed and why GREYWARD gave it that review priority.
+## The everyday desktop
 
-The priority helps you decide what to inspect. The firewall makes a separate decision. Ordinary outbound connections are allowed by default.
+Open a terminal for a quick protection summary, scan a file from the Strata-based file manager or use the dedicated Administration workspace for privileged commands. Press **Ctrl+K** in Security Center to find a control in English or French.
+
+![Terminal protection summary beside the file manager on an earlier Sophon 0.5.7 desktop](docs/assets/gen2/desktop.webp)
+
+<details>
+<summary>Watch the desktop and Administration walkthrough · Sophon 0.5.8</summary>
+
+![Security Center and Administration in action](docs/assets/screenshots/0.5.8/greyward-desktop-overview.gif)
+
+</details>
+
+<details>
+<summary>Included applications and upstream projects</summary>
+
+GREYWARD includes offline tools for documents, spreadsheets, PDFs and slides, plus mail and VLC.
+
+Office is powered by [WordCraft](https://github.com/storytold/wordcraft), [GridCraft](https://github.com/storytold/gridcraft), [PdfCraft](https://github.com/storytold/pdfcraft) and [DeckCraft](https://github.com/storytold/deckcraft). Mail is powered by [MailCraft](https://github.com/UCSLabs/mailcraft). GREYWARD integrates these upstream projects and retains their licenses and notices.
+
+</details>
 
 ## Generation 2
 
 **Sophon 0.5.8 is the downloadable prerelease.** Generation 2 describes the newer architecture shown below. The ISO ships Security Center and Security Context 158. Later workflows and screenshots may differ from a fresh install.
 
 ### Follow a connection back to the file
+
+![Network Activity showing live connections by application, destination, decision and review priority](docs/assets/gen2/network.webp)
+
+**Try this first.** Open **Security Center → Network activity**, visit a website, then filter by your browser. Expand a connection to see where it went, whether it was allowed and why GREYWARD gave it that review priority.
+
+The priority helps you decide what to inspect. The firewall makes a separate decision. Ordinary outbound connections are allowed by default.
 
 When GREYWARD can match a network event to a specific process, you can inspect the evidence behind that match. For eligible incidents, check the executable on disk or preview a temporary outbound block.
 
@@ -77,28 +101,6 @@ Security Center runs without root privileges. Shared Rust code evaluates the age
 | DNF5, Flatpak, Btrfs and Restic | Package updates, system recovery points and encrypted backups |
 
 [Threat model](THREAT_MODEL.md) · [Privilege model](docs/security/privilege-model.md) · [Security Center guide](security-center/README.md)
-
-## The everyday desktop
-
-Open a terminal for a quick protection summary, scan a file from the Strata-based file manager or use the dedicated Administration workspace for privileged commands. Press **Ctrl+K** in Security Center to find a control in English or French.
-
-![Terminal protection summary beside the file manager on an earlier Sophon 0.5.7 desktop](docs/assets/gen2/desktop.webp)
-
-<details>
-<summary>Watch the desktop and Administration walkthrough · Sophon 0.5.8</summary>
-
-![Security Center and Administration in action](docs/assets/screenshots/0.5.8/greyward-desktop-overview.gif)
-
-</details>
-
-<details>
-<summary>Included applications and upstream projects</summary>
-
-GREYWARD includes offline tools for documents, spreadsheets, PDFs and slides, plus mail and VLC.
-
-Office is powered by [WordCraft](https://github.com/storytold/wordcraft), [GridCraft](https://github.com/storytold/gridcraft), [PdfCraft](https://github.com/storytold/pdfcraft) and [DeckCraft](https://github.com/storytold/deckcraft). Mail is powered by [MailCraft](https://github.com/UCSLabs/mailcraft). GREYWARD integrates these upstream projects and retains their licenses and notices.
-
-</details>
 
 ## Try it in a VM
 
