@@ -4,7 +4,7 @@
 
 <h1 align="center">GREYWARD</h1>
 
-<p align="center"><strong>A Fedora-based Linux distribution with security built into the desktop.</strong></p>
+<p align="center"><strong>See what your applications do. Decide what they can reach.</strong></p>
 
 <p align="center">
   <img alt="Status" src="https://img.shields.io/badge/status-pre--release-C9CCD1?style=flat-square&labelColor=24262A">
@@ -13,9 +13,9 @@
   <img alt="License" src="https://img.shields.io/badge/code-GPL--3.0-C9CCD1?style=flat-square&labelColor=24262A">
 </p>
 
-GREYWARD is an independent operating system for Linux enthusiasts and professionals who want a daily driver with more control over their applications, data and devices. It combines Fedora 45, a custom Wayland desktop and a suite of everyday applications in one installable system.
+GREYWARD is an independent Linux distribution built on Fedora 45 for people who want to know what runs on their machine, what it can access and where it connects.
 
-The project brings security decisions into the places you already work. The file manager handles scans, the desktop panel shows device activity, and **Security Center** brings permissions, network controls, updates and recovery into one view.
+**Security Center** brings those questions together. Follow an outbound connection back to the application that made it, check what the process did and decide whether to block new connections while you investigate.
 
 <p align="center">
   <a href="https://drive.proton.me/urls/VTQMS62K7G#uAR0SyiJuZwe"><img alt="Download GREYWARD 0.6.0 Cicada" src="https://img.shields.io/badge/Download-0.6.0%20Cicada-C9CCD1?style=for-the-badge&labelColor=24262A"></a>
@@ -34,16 +34,25 @@ The project brings security decisions into the places you already work. The file
 
 ![Full GREYWARD 0.5.7 Sophon desktop with Terminal and Files open](docs/assets/gen2/terminal-files-full-2048x1152.webp)
 
-## What you get with GREYWARD
+## Why GREYWARD?
 
-| Area | Included features |
+| When you… | GREYWARD lets you… |
 | --- | --- |
-| **Desktop and apps** | A Wayland workspace with a panel, virtual desktops, a Strata-based file manager, mail, media playback and offline office tools. |
-| **Application control** | Inspect Flatpak permissions, launch supported apps in isolation and handle administrator tasks in a dedicated workspace. |
-| **Privacy and devices** | Manage DNS settings, review USB access and see observed camera and microphone activity. |
-| **Network protection** | See which applications connect to the internet, inspect firewall decisions and manage outbound rules. |
-| **File protection** | Combine disk encryption with malware scanning, quarantine and access controls for sensitive folders. |
-| **Maintenance and recovery** | Review system and Flatpak updates together, manage recovery points and back up personal files. |
+| Try a tool you just downloaded | Run supported apps with a private home, a separate clipboard and networking disabled. |
+| Notice an unfamiliar connection | Check the application, destination and firewall decision, then review the events leading up to it. |
+| Plug in a USB drive | See whether it also advertises a keyboard or other functions before you allow it. |
+| Join a call | Get notified when GREYWARD observes the camera or microphone start, and check ongoing activity in the panel. |
+| Install updates | Apply compatible updates while held packages wait, then verify what changed after restart. |
+
+### The everyday desktop
+
+Browse files in **Strata**, scan a download from the file manager, or switch workspaces from the panel. **GREYWARD Office** includes Writer, Sheets, Slides and PDF. All four work offline and receive updates through a signed package channel. **MailCraft** handles email, **VLC** plays media and **Bazaar** lets you browse Flatpak apps.
+
+### Protected sign-in and Administration
+
+After authentication, GREYWARD checks that the protected session is ready before opening the desktop. If those checks time out, you return to the greeter and can retry.
+
+Use `sudo` in the desktop terminal and GREYWARD hands the request to **Administration**. Review the command and authenticate there. The password prompt, privileged input and output stay in that workspace, with clipboard sharing turned off.
 
 <details>
 <summary>Watch the desktop and Administration walkthrough · Sophon 0.5.8</summary>
@@ -53,9 +62,7 @@ The project brings security decisions into the places you already work. The file
 </details>
 
 <details>
-<summary>Included applications and upstream projects</summary>
-
-Writer, Sheets, PDF and Slides work offline. The desktop also includes Mail and VLC.
+<summary>Office and mail projects</summary>
 
 Office is powered by [WordCraft](https://github.com/storytold/wordcraft), [GridCraft](https://github.com/storytold/gridcraft), [PdfCraft](https://github.com/storytold/pdfcraft) and [DeckCraft](https://github.com/storytold/deckcraft). Mail is powered by [MailCraft](https://github.com/UCSLabs/mailcraft). GREYWARD integrates these upstream projects and retains their licenses and notices.
 
@@ -63,48 +70,63 @@ Office is powered by [WordCraft](https://github.com/storytold/wordcraft), [GridC
 
 ## Generation 2
 
-**[0.6.0 Cicada](docs/patch-notes/0.6.0-cicada.md)** is the first GREYWARD installer with Generation 2 protection.
-
-Generation 2 connects the desktop’s security tools so they can share what they observe. The panel, terminal and Security Center draw on the same checks. When information is stale or a service stops reporting, the desktop shows where coverage is incomplete.
+In **[0.6.0 Cicada](docs/patch-notes/0.6.0-cicada.md)**, the panel, terminal and Security Center use the same checks to report protection status. If a sensor stops reporting, you can see which evidence is missing. Closing Security Center leaves the firewall, folder locks and other independent protections in place.
 
 ![How the desktop, shared assessments and independent security services fit together](docs/assets/gen2/greyward.svg)
 
-### Security Center
+### What if a document starts a shell?
 
-Network Activity and Security History bring application behavior, outbound connections and file detections together. When GREYWARD can verify that events belong to the same process, it shows the evidence behind the link and the actions available to you.
+Imagine a document viewer unexpectedly launches a command interpreter. The interpreter tries to write to a startup file and then reaches out to a server. GREYWARD can flag this sequence **even without a matching malware signature or a known bad IP address**.
+
+Open **Security Center → Overview → Process incidents** to see which actions raised concern. When GREYWARD can link a connection to the same process, **Network Activity** shows the destination and the firewall’s decision.
 
 ![Network Activity showing live connections by application, destination, decision and review priority](docs/assets/gen2/network.webp)
 
-A review priority helps you decide what deserves attention. The firewall determines what gets through. Ordinary outbound connections are allowed by default.
+**You decide how to respond.** A behavior score sets review priority. It cannot change firewall rules or terminate a process. For eligible incidents, you can scan the executable or approve a **15-minute block on new outbound connections**. You can undo the block early.
+
+**Set your own rules.** Ordinary outbound connections are allowed by default. You can restrict an application, review incoming firewall access and manage DNS settings. With Feodo threat blocking enabled, OpenSnitch can deny connections to known malware command-and-control destinations using the exact IP address and port.
 
 <details>
-<summary>How incident review and temporary blocking work</summary>
+<summary>What a temporary block covers</summary>
 
 ![A verified process links a connection to a file check or a reversible 15-minute block on new outbound connections](docs/assets/gen2/connection.svg)
 
-For eligible incidents, you can scan the executable or approve a temporary block on new connections. The network service rechecks the evidence before applying the rule. You can undo it early.
+The network service rechecks the incident and executable before applying the rule. If the evidence is stale or the executable changed, the review stops. Check the scope before approving. A block can cover a single IP address and port or all new outbound connections from that executable path for your account. Other instances may be affected. Existing connections may stay open.
 
 [Behavioral intelligence](docs/security-center/BEHAVIORAL_INTELLIGENCE.md) · [Outbound policy](docs/security-context/OPENSNITCH.md)
 
 </details>
 
-### Applications and personal data
+### Choose what an application can access
 
-**Application Guard** gives supported native applications, AppImages and scripts a temporary home and a separate display when you choose an isolated launch. **Protected Data** lets you keep selected folders locked even while you’re signed in.
+**Application Guard** lets you launch a supported native application, script or Type-2 AppImage with a private home directory, display and clipboard. Networking is off, and the environment expires after an hour. If GREYWARD cannot establish isolation, it refuses the launch. For Flatpak apps, you can inspect their permissions in **Applications**.
+
+**Protected Data** keeps selected folders locked after you sign in. Use it for documents you only need occasionally, such as a client archive. GREYWARD checks that SELinux is enforcing the lock. Unlocking requires fresh approval.
 
 ![Choose a folder, review the scope and verify that SELinux enforces the lock. Unlocking requires fresh approval.](docs/assets/gen2/folder.svg)
 
-The folder lock restricts future access. Existing copies and open memory mappings remain outside its reach. File scanning has separate controls for quarantine, restoration and temporary exceptions for eligible false positives.
+A lock restricts future access. Existing copies and memory mappings remain outside its reach. Once you unlock a folder, ordinary apps running as your user may be able to read it.
+
+### Files, devices and privacy
+
+- **New files.** ClamAV scans eligible new files in Downloads, on the desktop and on approved, mounted USB drives in the background. Files may be available before scanning finishes. Check the result before opening anything unfamiliar.
+- **Detections.** Quarantine a file or restore a quarantined copy. For eligible false positives, an administrator can approve an exception for that specific file and detection signature. It expires on reboot or after 24 hours, whichever comes first.
+- **USB devices.** Review the functions a device advertises. Choose **Allow once** for the current attachment or **Always allow** to save a rule for an eligible device.
+- **Privacy.** Camera and microphone start notifications are on by default. Before sharing a supported image or PDF, you can remove image or document metadata from a copy and keep the original.
+
+[File security](docs/security-center/FILE_SECURITY.md) · [Device approval](docs/security-center/USB_APPROVAL.md) · [Privacy indicators](docs/security-context/LIVE_PRIVACY_CAPSULE.md)
 
 ### Updates and recovery
 
-GREYWARD separates updates that are ready from those held for compatibility. Before scheduling an offline system update, it checks the recovery point and package signatures. After restart, it checks transaction history to confirm what changed. Firmware requires separate approval.
+Security Center separates ready updates from compatibility holds. Before scheduling an offline system update, it checks package signatures and the recovery point. After restart, it checks the transaction history so you can see what actually changed. Firmware has its own review and approval step.
+
+Use local recovery points for system changes and encrypted Restic backups for personal files. Keep a backup on separate storage so you can recover your files if the disk fails.
 
 ![Full GREYWARD desktop with the Updates page and the Security Center panel showing recent USB activity](docs/assets/gen2/updates-panel-full-2048x1152.webp)
 
 ### Under the hood
 
-Security Center runs without root privileges. Shared Rust code evaluates the source, age and coverage of observations. Each privileged service checks the caller, the target and the applicable policy before acting. Closing Security Center leaves independent protections in place.
+Security Center runs without root privileges. GREYWARD evaluates process behavior and network evidence locally. Each privileged service checks authorization again before changing its policy. A saved observation can explain a decision, but it cannot approve one.
 
 | Component | Role |
 | --- | --- |
@@ -119,7 +141,9 @@ Security Center runs without root privileges. Shared Rust code evaluates the sou
 
 ## Try it in a VM
 
-Open [GREYWARD 0.6.0 Cicada on Proton Drive](https://drive.proton.me/urls/VTQMS62K7G#uAR0SyiJuZwe) and download the `.iso` file. The folder also includes its `.sha256` checksum. The installer works offline. Connect after installation to refresh antivirus definitions and threat feeds.
+[Download the 0.6.0 Cicada ISO and checksum from Proton Drive](https://drive.proton.me/urls/VTQMS62K7G#uAR0SyiJuZwe). You can install offline. Connect afterward to refresh antivirus definitions and threat feeds.
+
+**Tested configuration** · QEMU/KVM · x86_64 UEFI · 6 virtual CPUs · 4.5 GiB RAM · 40 GiB blank disk. Minimum requirements are unconfirmed.
 
 1. Verify the ISO before booting. Run the command for your platform and compare the result with the SHA-256 below.
 
@@ -142,6 +166,8 @@ Open [GREYWARD 0.6.0 Cicada on Proton Drive](https://drive.proton.me/urls/VTQMS6
 3. Install on an empty target disk. **Automatic partitioning erases the selected disk.** Confirm your keyboard layout before choosing a LUKS passphrase.
 4. Remove the installation media, reboot, unlock the disk and let first-boot provisioning finish before signing in.
 
+**First things to try** · Open Security Center and inspect a connection under **Network Activity**. Scan a file from Strata and check the result in its properties. Review **Updates** to see which sources are ready.
+
 <p align="center">
   <img src="docs/assets/screenshots/0.5.8/luks-unlock.gif" width="560" alt="GREYWARD encrypted disk unlock">
 </p>
@@ -163,17 +189,17 @@ Open [GREYWARD 0.6.0 Cicada on Proton Drive](https://drive.proton.me/urls/VTQMS6
 
 ## Project status
 
-**0.6.0 Cicada is a prerelease.** An encrypted offline installation in QEMU/KVM reached the protected desktop with SELinux enforcing. See [release status](docs/STATUS.md) for the scope of testing. GREYWARD has not undergone an independent security audit.
+**Cicada is a prerelease.** An encrypted offline installation in QEMU/KVM reached the protected desktop with SELinux enforcing. All eight runtime security domain checks passed. In a separate test, a stalled sign-in returned to the greeter and a second attempt succeeded without rebooting.
 
-Hardware compatibility, Secure Boot, TPM, suspend and external displays require further testing. Screen sharing is restricted in the protected session. Protected Data workflows are limited, ordinary native applications retain normal user access outside isolated launches, and managed DNS restrictions do not cover all encrypted DNS traffic. Local snapshots are not substitutes for separate backups. Document and multimedia format compatibility varies.
+GREYWARD has not undergone an independent security audit. Screen sharing is restricted in the protected session. Application isolation is opt-in for supported launches, and managed DNS cannot cover every encrypted resolver. Secure Boot through sign-in, physical hardware and in-place upgrades need further testing on this image.
 
-See the [release validation](docs/patch-notes/0.6.0-cicada.md#validation-and-limits), [hardware testing guide](docs/contributing/HARDWARE_TESTING.md) and [threat model](docs/security/THREAT_MODEL.md) for details.
+[Release validation](docs/patch-notes/0.6.0-cicada.md#validation-and-limits) · [Hardware testing guide](docs/contributing/HARDWARE_TESTING.md) · [Threat model](docs/security/THREAT_MODEL.md)
 
 ## Open development
 
-GREYWARD is an independent, one-person project developed in the open. Most of its code has been written with AI coding agents. The maintainer is not a professional software developer or security researcher; implementation and testing do not replace experienced human review.
+GREYWARD is an independent, single-maintainer project. AI coding agents wrote most of the code. The source, [design decisions](docs/security-center/PROTECTION_ARCHITECTURE.md) and [validation records](docs/security-center/PROTECTION_VALIDATION.md) are public for review.
 
-Try it, report what works and what doesn't, or contribute a fix. Hardware reports, security reviews and reproducible compatibility findings are particularly valuable.
+Independent security reviews, hardware reports and reproducible bug reports are especially welcome. For hardware feedback, include the GREYWARD version, device model and steps that led to the result.
 
 [Contribute](CONTRIBUTING.md) · [Report a vulnerability](SECURITY.md) · [Documentation](docs/INDEX.md) · [Testing](docs/contributing/TESTING.md) · [Repository map](docs/REPOSITORY_MAP.md) · [Security Center guide](docs/security-center/README.md)
 
