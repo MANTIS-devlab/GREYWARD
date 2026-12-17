@@ -65,7 +65,7 @@ jobs:
       - name: Install Python system bindings
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3-cryptography python3-dbus python3-gi python3-grpcio python3-venv python3-pikepdf python3-pil
+          sudo apt-get install -y python3-cryptography python3-dbus python3-gi python3-grpcio python3-maxminddb python3-venv python3-pikepdf python3-pil
           # Match the generated OpenSnitch bindings and the Fedora RPM dependency.
           /usr/bin/python3 -m venv --system-site-packages "$RUNNER_TEMP/context"
           "$RUNNER_TEMP/context/bin/python" -m pip install --only-binary=:all: --require-hashes -r .github/context-requirements.txt
