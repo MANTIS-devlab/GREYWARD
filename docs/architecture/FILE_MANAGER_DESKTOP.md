@@ -63,7 +63,7 @@ three packaged launcher tests, 29 layout checks, three Rust metadata checks and
 private native fixture pass. Physical click/hotplug/media acceptance is not
 claimed from those results. Both repository gates pass; an unrelated older
 artwork-migration assertion in the broader desktop suite remains documented in
-[status](../STATUS.md#desktop-icon-input-recovery--6-november-2026).
+[status](https://github.com/MANTIS-devlab/GREYWARD/blob/3a0eec6bae6b3320f648391931adbdb29d5343e7/docs/STATUS.md#desktop-icon-input-recovery--6-november-2026).
 
 ## Desktop lifetime and startup bounds — 30 October 2026
 

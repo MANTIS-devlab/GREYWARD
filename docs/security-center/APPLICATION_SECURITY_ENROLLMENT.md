@@ -1,10 +1,8 @@
 # Production Application Security enrollment
 
-Status: normal `<development-host>` development enrollment active, 8 October 2026. Automatic
-production installation/upgrade/rescue acceptance remains unvalidated.
-Production activation remains gated by actual enforcement/admission/rollback evidence. The [delivery plan](APPLICATION_SECURITY_PLAN.md)
-records current source and scoped validation. This document owns the proposed
-enrollment lifecycle, not a second application-security product contract.
+For Cicada, see the [installed sign-in tests](../patch-notes/0.6.0-cicada.md#validation-and-limits), [enrollment package](../../packaging/greyward-enrollment/) and [remaining acceptance criteria](GENERATION_2_ACCEPTANCE.md). The design and development trials below describe the earlier enrollment work.
+
+## October 2026 design record
 
 The private authentication backend's clipboard collector is disabled before
 startup using DMS's native `clsettings.json` (`disabled=true`). The root-generated

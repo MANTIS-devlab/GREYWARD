@@ -17,7 +17,7 @@ acceptance is separate from the original admission.
 - The exact v1.8.0 proto/ui.proto exposes five bounded RPCs: Ping, AskRule, Subscribe, bidirectional Notifications, and PostAlert. Connection includes process identity, arguments, user ID, protocol, and destination host/IP/port; Rule provides typed action, duration, and operator fields.
 - A non-Qt Python spike using only isolated upstream generated protobuf stubs bound /run/greyward-opensnitch-spike.sock. opensnitchd subscribed and maintained the notification stream directly.
 - The spike normalized actual daemon events, including resolver and Python process/destination fields; returned a persistent curl allow rule that the daemon saved under its rules directory; and returned a one-shot Python deny that produced Network is unreachable.
-- The source in spikes/opensnitch-control-plane is reproducible test evidence only. It is not shipped production code.
+- The source in tools/experiments/opensnitch-control-plane is reproducible test evidence only. It is not shipped production code.
 
 ## Production integration
 

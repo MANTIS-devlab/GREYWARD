@@ -20,7 +20,7 @@ not itself an installer.
 
 ## Current 1.6.2 candidate boundary
 
-The [canonical migration tracker](../architecture/DMS_1_6_MIGRATION_PLAN.md)
+The [historical migration tracker](https://github.com/MANTIS-devlab/GREYWARD/blob/3a0eec6bae6b3320f648391931adbdb29d5343e7/docs/architecture/DMS_1_6_MIGRATION_PLAN.md)
 and release manifest define the active candidate. Monitoring uses upstream's
 internal dgop implementation; the current production dependency list no longer
 requires the external executable. Its installed development-VM RPM may remain

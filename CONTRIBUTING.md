@@ -79,7 +79,7 @@ pwsh -NoProfile -File .\tools\validate-repository.ps1
 ```
 
 Security Center changes also require the applicable commands in
-[TESTING.md](TESTING.md). Runtime-sensitive changes need evidence from the
+[the testing guide](docs/contributing/TESTING.md). Runtime-sensitive changes need evidence from the
 environment they affect; hosted tests cannot validate hardware, SELinux,
 Wayland, firmware, installation, or recovery.
 

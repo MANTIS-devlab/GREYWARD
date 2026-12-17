@@ -1,8 +1,8 @@
 # Application Security development fixtures
 
 Current source and validation authority:
-[Application Security plan](../../docs/security-center/APPLICATION_SECURITY_PLAN.md).
-[Production enrollment design](../../docs/security-center/APPLICATION_SECURITY_ENROLLMENT.md)
+[Application Security plan](../../../docs/security-center/APPLICATION_SECURITY_PLAN.md).
+[Production enrollment design](../../../docs/security-center/APPLICATION_SECURITY_ENROLLMENT.md)
 is PLANNED. Policy in this directory is a development fixture, not an installable
 production account/session policy. Do not copy synthetic owner-role allowances,
 UID-1002 paths or test root permissions into installed policy.

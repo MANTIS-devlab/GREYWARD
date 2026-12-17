@@ -279,7 +279,7 @@ cargo test --locked -p greyward-application-security --test system_bus_peer -- -
 These establish kernel-bound peer identity, not whole-session enforcement. The
 separate Polkit/root-storage tests require bounded development fixtures; never
 run the build system as root. Separate-account SELinux/session/portal probes are documented in
-[the development spike](../spikes/application-security/README.md).
+[the development spike](../tools/experiments/application-security/README.md).
 
 The source-only frontend contract does not need browser-driver dependencies:
 

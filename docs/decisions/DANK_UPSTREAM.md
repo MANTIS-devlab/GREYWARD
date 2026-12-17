@@ -13,7 +13,7 @@ complete shell fork. The 1.5.3 runtime and backups remain rollback evidence.
 
 ## Candidate policy
 
-The active [migration tracker](../architecture/DMS_1_6_MIGRATION_PLAN.md)
+The historical [migration tracker](https://github.com/MANTIS-devlab/GREYWARD/blob/3a0eec6bae6b3320f648391931adbdb29d5343e7/docs/architecture/DMS_1_6_MIGRATION_PLAN.md)
 records implementation and acceptance gaps. Eleven patches affect twenty QML
 files, including the native Update Center route and native-lock startup recovery.
 The user's subsequent native-lock decision removed the external-lock handoff patch.
@@ -171,7 +171,7 @@ Inspection of the pinned v1.5.3 source found that the bar, launcher, Control
 Center, Settings, and notification surfaces consume the shared
 `qs.Common.Theme` singleton. The upstream release documents a custom JSON theme
 loaded through `settings.json` / `customThemeFile`. GREYWARD tested this
-supported extension point with `spikes/dms-v1.5.3/greyward-obsidian.json`.
+supported extension point with `tools/experiments/dms-v1.5.3/greyward-obsidian.json`.
 
 The result modified zero upstream files, zero DMS QML files, and zero
 functional/backend paths. It added only GREYWARD-owned theme metadata,

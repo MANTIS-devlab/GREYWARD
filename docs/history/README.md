@@ -1,5 +1,3 @@
-# Development evidence
+# Development history
 
-Internal machine logs and dated development-session reports are retained privately.
-Public support and validation limits are documented in [current status](../STATUS.md)
-and the [documentation index](../INDEX.md). Source tests do not establish installed-system acceptance.
+[The historical index](../patch-notes/README.md#historical-records) links to the archived build reports, engineering logs and audits. See [release status](../STATUS.md) for current evidence and the [documentation index](../INDEX.md) for maintained guides.

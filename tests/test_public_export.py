@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import re
+import subprocess
 from pathlib import Path
 import tempfile
 import tomllib
@@ -47,9 +48,11 @@ class PublicationBoundaryTests(unittest.TestCase):
     def test_private_factory_accounts_logs_and_host_controls_are_excluded(self):
         for path in ('environment/greyward.pkr.hcl', 'environment/development/provision-overlay.sh',
                      'tools/greyward-dev/common.ps1', 'tools/greyward-dev/destroy.ps1',
+                     'versions.json', 'tools/experiments/dms-v1.5.3/settings.json',
                      'docs/history/security-center/internal-report.md', '.secrets/id_ed25519',
                      'tests/security/exploit_priv_esc.sh',
                      'tests/security/results.md', 'output/receipt.json',
+                     '.scratch-session/notes.md', 'scratch-session.txt',
                      '.local/releases/current.json', '.local/private/signing-backup.gpg',
                      'public/.git/config', 'public-office-updates/.git/config',
                      'docs/development/LOCAL_WORKSPACE.md',
@@ -66,6 +69,49 @@ class PublicationBoundaryTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertFalse(EXPORT.excluded(path, POLICY))
 
+    def test_export_rejects_a_tracked_path_replaced_by_a_link(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root/'notes.md').write_text('private')
+            try:
+                (root/'guide.md').symlink_to('notes.md')
+            except OSError as exc:
+                self.skipTest(str(exc))
+            with self.assertRaisesRegex(ValueError, 'linked file'):
+                EXPORT.checked_input(root, 'guide.md')
+
+    def test_only_tracked_files_can_enter_or_satisfy_an_export(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source, target = Path(tmp)/'repo', Path(tmp)/'snapshot'
+            subprocess.run(['git', 'init', '-q', str(source)], check=True)
+            policy = source/'tools/publication-policy.json'
+            policy.parent.mkdir()
+            policy.write_text(json.dumps(dict(POLICY, requiredPaths=['guide.md'], publicTemplates={})))
+            (source/'guide.md').write_text('reviewed')
+            (source/'notes.md').write_text('untracked')
+            (source/'versions.json').write_text('VM inputs')
+
+            def stage(*names):
+                subprocess.run(['git', '-C', str(source), 'add', '--force', '--', *names], check=True)
+
+            stage('tools/publication-policy.json')
+            with self.assertRaisesRegex(ValueError, 'guide.md'):
+                EXPORT.audit_public(source)
+            stage('guide.md')
+            self.assertEqual(EXPORT.audit_public(source)['trackedFiles'], 2)
+            stage('versions.json')
+            with self.assertRaisesRegex(ValueError, 'versions.json'):
+                EXPORT.audit_public(source)
+            with patch.object(EXPORT, 'verify_secret_scan'):
+                EXPORT.snapshot(source, target)
+            self.assertEqual((target/'guide.md').read_text(), 'reviewed')
+            self.assertFalse((target/'notes.md').exists())
+            policy.write_text(json.dumps(dict(POLICY, requiredPaths=['guide.md'],
+                                              publicTemplates={'guide.md': 'notes.md'})))
+            with self.assertRaisesRegex(ValueError, 'Untracked export templates'):
+                EXPORT.snapshot(source, Path(tmp)/'unsafe')
+            self.assertFalse((target/'versions.json').exists())
+
     def test_public_snapshot_does_not_modify_original_or_copy_git_history(self):
         with tempfile.TemporaryDirectory() as temporary:
             source, target = Path(temporary)/'private', Path(temporary)/'public'
@@ -73,6 +119,7 @@ class PublicationBoundaryTests(unittest.TestCase):
             files = {'tools/publication-policy.json': json.dumps(fixture_policy),
                      'docs/history/security-center/internal-report.md': 'private evidence',
                      'tools/greyward-dev/common.ps1': 'private host controls',
+                     'versions.json': 'private VM pins',
                      '.git/config': 'private Git configuration'}
             files.update({p: 'generic source\n' for p in POLICY['requiredPaths']})
             for p, content in files.items():
@@ -87,6 +134,8 @@ class PublicationBoundaryTests(unittest.TestCase):
             self.assertFalse((target/'.git').exists())
             self.assertFalse((target/'tools/greyward-dev/common.ps1').exists())
             self.assertEqual((source/'tools/greyward-dev/common.ps1').read_text(), 'private host controls')
+            self.assertFalse((target/'versions.json').exists())
+            self.assertEqual((source/'versions.json').read_text(), 'private VM pins')
             self.assertFalse(report['sourceHistoryCopied'])
             self.assertTrue(all((target/p).is_file() for p in POLICY['requiredPaths']))
 

@@ -7,7 +7,7 @@ release-grade security-support commitment. Major functionality is implemented,
 but broad bare-metal, adversarial, and independent security validation remain
 incomplete.
 
-The current threat boundary is documented in [THREAT_MODEL.md](THREAT_MODEL.md).
+The current threat boundary is documented in [threat model](docs/security/THREAT_MODEL.md).
 GREYWARD does not currently claim resistance to highly capable or state-level
 attackers.
 

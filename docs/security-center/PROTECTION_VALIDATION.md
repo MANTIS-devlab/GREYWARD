@@ -97,7 +97,7 @@ output-management client. No physical crash attribution or KVM timing is implied
   on both unlocked and locked reconnects with the same desktop process.
   Unlock succeeded. This exercised USBGuard separately from the display test.
 
-Hardware gates remain in [Hardware testing](../../HARDWARE_TESTING.md#closed-lid-kvm-qualification).
+Hardware gates remain in [Hardware testing](../contributing/HARDWARE_TESTING.md#closed-lid-kvm-qualification).
 Check transient QuickShell layer warnings and real panel wake times there.
 No production install, USB policy exception or change to the user's lid policy.
 

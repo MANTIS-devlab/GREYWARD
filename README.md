@@ -28,7 +28,9 @@ The project brings security decisions into the places you already work. The file
   <a href="#try-it-in-a-vm">Try it in a VM</a> ·
   <a href="#generation-2">Generation 2</a> ·
   <a href="docs/patch-notes/0.5.8-sophon.md">Release notes</a> ·
-  <a href="docs/INDEX.md">Documentation</a>
+  <a href="docs/INDEX.md">Documentation</a> ·
+  <a href="docs/architecture/ARCHITECTURE.md">Architecture</a> ·
+  <a href="docs/REPOSITORY_MAP.md">Source guide</a>
 </p>
 
 ![Full GREYWARD 0.5.7 Sophon desktop with Terminal and Files open](docs/assets/gen2/terminal-files-full-2048x1152.webp)
@@ -114,7 +116,7 @@ Security Center runs without root privileges. Shared Rust code evaluates the sou
 | ClamAV and USBGuard | File scanning and USB device authorization |
 | DNF5, Flatpak, Btrfs and Restic | Package updates, system recovery points and encrypted backups |
 
-[Threat model](THREAT_MODEL.md) · [Privilege model](docs/security/privilege-model.md) · [Security Center guide](security-center/README.md)
+[Threat model](docs/security/THREAT_MODEL.md) · [Privilege model](docs/security/privilege-model.md) · [Security Center guide](docs/security-center/README.md)
 
 ## Try it in a VM
 
@@ -140,11 +142,11 @@ Start with a virtual machine and an empty virtual disk. The **0.5.8 Sophon ISO**
 
 ## Project status
 
-Sophon is a **prerelease**, validated in an encrypted offline VM with SELinux enforcing. GREYWARD has not undergone an independent security audit.
+This branch tracks [0.6.0 Cicada](docs/patch-notes/0.6.0-cicada.md). The download above is **0.5.8 Sophon**, a prerelease tested in an encrypted VM with SELinux enforcing. See [release status](docs/STATUS.md) for what has been verified on each build. GREYWARD has not undergone an independent security audit.
 
 Hardware compatibility, Secure Boot, TPM, suspend and external displays require further testing. Screen sharing is restricted in the protected session. Protected Data workflows are limited, ordinary native applications retain normal user access outside isolated launches, and managed DNS restrictions do not cover all encrypted DNS traffic. Local snapshots are not substitutes for separate backups. Document and multimedia format compatibility varies.
 
-See the [release validation](docs/patch-notes/0.5.8-sophon.md#validation-and-limits), [hardware testing guide](HARDWARE_TESTING.md) and [threat model](THREAT_MODEL.md) for details.
+See the [release validation](docs/patch-notes/0.5.8-sophon.md#validation-and-limits), [hardware testing guide](docs/contributing/HARDWARE_TESTING.md) and [threat model](docs/security/THREAT_MODEL.md) for details.
 
 ## Open development
 
@@ -152,7 +154,7 @@ GREYWARD is an independent, one-person project developed in the open. Most of it
 
 Try it, report what works and what doesn't, or contribute a fix. Hardware reports, security reviews and reproducible compatibility findings are particularly valuable.
 
-[Contribute](CONTRIBUTING.md) · [Report a vulnerability](SECURITY.md) · [Documentation](docs/INDEX.md) · [Testing](TESTING.md) · [Repository map](docs/REPOSITORY_MAP.md) · [Security Center guide](security-center/README.md)
+[Contribute](CONTRIBUTING.md) · [Report a vulnerability](SECURITY.md) · [Documentation](docs/INDEX.md) · [Testing](docs/contributing/TESTING.md) · [Repository map](docs/REPOSITORY_MAP.md) · [Security Center guide](docs/security-center/README.md)
 
 ## Licensing
 

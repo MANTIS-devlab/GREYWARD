@@ -1,6 +1,16 @@
-# GREYWARD DMS candidate package
+# GREYWARD desktop package
 
-The [migration tracker](../../docs/architecture/DMS_1_6_MIGRATION_PLAN.md) owns
+For Cicada, [staging](../../environment/image/build.sh) selects the [Fedora 45 receipt](../../environment/production/dms-fedora45-release.json). Check the [installer input list](../../docs/architecture/ISO_REBUILD_QUICKSTART.md) and [display integration](../../docs/architecture/DMS_MONITOR_CONFIGURATION.md).
+
+Run the [package builder](build.sh) in an isolated Fedora 45 environment with verified archives. From the repository root, supply an existing input directory and a new output directory.
+
+```bash
+bash packaging/greyward-dms/build.sh "$verified_inputs" "$new_output" environment/production/dms-fedora45-release.json
+```
+
+## Earlier Fedora 44 build
+
+The [migration tracker](https://github.com/MANTIS-devlab/GREYWARD/blob/3a0eec6bae6b3320f648391931adbdb29d5343e7/docs/architecture/DMS_1_6_MIGRATION_PLAN.md) owns
 architecture and acceptance. [dms-release.json](../../environment/production/dms-release.json)
 is the canonical source, dependency, patch and compatibility receipt.
 

@@ -10,8 +10,7 @@ audited public repositories, never source trees to merge or copy blindly.
 Use ignored `.local/` for local artifacts and `.secrets/` for credentials.
 Set project-command temporary/cache paths inside `.local/`, without changing
 Windows-wide settings or relocating shared identities used by other projects.
-The local ownership and preservation record is in
-local workspace (private development evidence).
+The [public source policy](docs/PUBLICATION.md) describes the export boundary.
 
 GREYWARD is a Fedora-based desktop distribution and Security Center project.
 Do not redesign product behavior or treat the disposable development VM as a

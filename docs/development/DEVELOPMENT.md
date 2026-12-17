@@ -14,7 +14,7 @@ Use its Linux Rust checks, Python Context tests and frontend contracts.
 Package owners are `packaging/` and `security-center/packaging/`.
 The generic component builder is `environment/image/build-components.py`;
 individual builders document their verified upstream inputs. Keep component
-revisions, dependency requirements and `environment/production/dms-release.json`
+revisions, dependency requirements and `environment/production/dms-fedora45-release.json`
 consistent. Build artifacts and test evidence are not public source inputs.
 
 Tests cannot establish graphical login, physical device behavior, installed

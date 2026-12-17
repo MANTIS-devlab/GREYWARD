@@ -1,38 +1,10 @@
-# GREYWARD production system definition
+# Installed system
 
-Application Security enrollment is **PLANNED, not installed behavior**.
-The [source audit](../../docs/security-center/APPLICATION_SECURITY_PLAN.md)
-distinguishes the isolated development provider from the public read-only
-broker. The [enrollment design](../../docs/security-center/APPLICATION_SECURITY_ENROLLMENT.md)
-reuses this installed-system/first-boot boundary, Fedora PAM and the existing
-UWSM/DMS session. It requires proven recovery and explicit account mappings;
-no PAM/login, package/service, installer or enrollment change is part of the
-documentation audit. Preserve interactive account/LUKS/branding and native DMS
-lock behavior when implementing the later design.
+[System architecture](../../docs/architecture/ARCHITECTURE.md) · [Release inputs](../../docs/STATUS.md#where-the-version-comes-from) · [Installer](../../docs/architecture/ISO_CREATION.md)
 
-This directory is the production-side definition of the future installed
-GREYWARD system. It is intentionally not an ISO builder or a release pipeline.
+The [manifest](manifest.json) identifies the release. [Provisioning](provision.sh) and [first boot](provision-firstboot.sh) configure the target. [Enrollment](../../packaging/greyward-enrollment/) prepares the protected session. See the [Cicada tests](../../docs/patch-notes/0.6.0-cicada.md#validation-and-limits) for what has been exercised on an installed system.
 
-The intended layering is:
-
-```text
-GREYWARD production system + environment/development overlay = GREYWARD-DEV
-```
-
-`provision.sh` installs the runtime system and the GREYWARD-owned components
-that the current functional VM uses. The image/factory that calls it supplies
-the two Security Center RPMs in `rpms/`; the repeatable component-build step is
-kept in `environment/development/build-security-center.sh` because its compiler
-and packaging tools are factory-only.
-
-DMS 1.6.2 is an unpromoted candidate. The image supplies one local `greyward-dms`
-RPM built from the checked manifest by `packaging/greyward-dms/`; no runtime archive
-download or patch glob runs during installation. The wrapper validates the root-owned
-selector and paired runtime. First-party plugins are package-owned system plugins;
-preferences, established pins and modified user copies are preserved after restrictive
-config/state/cache backup. The previous 1.5.3 payload remains recoverable.
-See the [migration tracker](../../docs/architecture/DMS_1_6_MIGRATION_PLAN.md) for
-locks, update authority, exact patch assembly and outstanding acceptance.
+The builder supplies matched Security Center and Context packages. [Staging](../image/build.sh) selects the [Fedora 45 DMS receipt](dms-fedora45-release.json) and corresponding plugins. Keep development tools and credentials outside the installed payload.
 
 `packages.txt` is the runtime package contract and `repositories.txt` lists
 the small set of production sources needed by that contract.

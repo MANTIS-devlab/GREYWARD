@@ -8,12 +8,12 @@ it.
 
 A software renderer still needs a DRM card. If the screen stops after disk unlock, try a previously working kernel. For a one-boot diagnostic on a machine with a firmware framebuffer, add `nomodeset` to the kernel command line in the boot menu if editing is available. This may limit acceleration and external displays. Prefer a supported display adapter in virtual machines. Check the kernel journal for probe failures, inspect `/dev/dri/card*` and verify the actual protected desktop and GRUB success flag. A running greetd process alone does not establish that the screen works.
 
-The [guest exercise](docs/security-center/PROTECTION_VALIDATION.md#update-and-hardware-rehearsal) covered a missing card and delayed attachment. Physical GPU, dock, suspend and external display checks still require the matrix below.
+The [guest exercise](../security-center/PROTECTION_VALIDATION.md#update-and-hardware-rehearsal) covered a missing card and delayed attachment. Physical GPU, dock, suspend and external display checks still require the matrix below.
 
 ## Closed-lid KVM qualification
 
 Pending on hardware for Session 55 and protected DMS 12. The
-[isolated tests](docs/security-center/PROTECTION_VALIDATION.md#closed-lid-desktop-qualification)
+[isolated tests](../security-center/PROTECTION_VALIDATION.md#closed-lid-desktop-qualification)
 exercise software delivery. Repeat with the actual USB and display switch.
 
 1. With lid-closed desktop operation configured, record driver, connectors,

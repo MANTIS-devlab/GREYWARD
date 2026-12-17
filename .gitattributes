@@ -23,7 +23,7 @@ tests/kvm-replug.patch text eol=lf whitespace=-blank-at-eol,-space-before-tab
 environment/production/zsh/* text eol=lf
 environment/patches/dms/*.patch text eol=lf whitespace=-blank-at-eol,-blank-at-eof
 environment/patches/dms-2.0/*.patch text eol=lf whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab
-spikes/application-security/portal/*.patch text eol=lf whitespace=-blank-at-eol,-blank-at-eof
+tools/experiments/application-security/portal/*.patch text eol=lf whitespace=-blank-at-eol,-blank-at-eof
 # Unified diff context columns preserve upstream tabs and empty lines verbatim.
 security-center/packaging/application-security/desktop/*.patch text eol=lf whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab
 packaging/greyward-files/*.patch text eol=lf whitespace=-blank-at-eol,-blank-at-eof

@@ -2,7 +2,7 @@
 
 ## Scope and claim
 
-This model covers the current Fedora 44 image, GREYWARD desktop session,
+This model covers the Fedora 45 candidate, GREYWARD desktop session,
 Security Center, Security Context services, update/recovery paths, and packaging
 in this repository. It describes intended properties of implemented controls;
 it is not a certification, audit result, or claim that GREYWARD is hardened
@@ -12,19 +12,19 @@ The current target is reducing common desktop risk while making failures and
 unknown state visible. The implementation has not received independent security
 review and lacks broad bare-metal and adversarial validation.
 
-## Application Security development scope
+## Application and session boundaries
 
-The [current implementation audit](docs/security-center/APPLICATION_SECURITY_PLAN.md)
-records descriptor-held resources, reviewed kernel READ grants/revocation and
-managed native/script/AppImage/private graphical isolation. These use a fixed
-separate-account provider; they are not installed whole-session guarantees.
-Ordinary bypass, multi-user production subjects, enabled deputies/portals and
-live evidence remain governed by mandatory acceptance. Raw grants expose data
-to in-process tool extensions and cannot recall copies already made.
-[Enrollment/recovery](docs/security-center/APPLICATION_SECURITY_ENROLLMENT.md)
-is PLANNED and must not weaken Fedora authentication or native DMS locking.
-Extended optional compatibility/performance/hardware matrices are DEFERRED
-HARDENING, not evidence of protection.
+[Enrollment](../security-center/APPLICATION_SECURITY_ENROLLMENT.md) prepares the
+protected session. Admission checks can return a user to the greeter if a
+required component is unavailable. A successful sign-in alone establishes
+neither application isolation nor the health of every protection provider.
+
+The [owner folder lock](../security-center/PROTECTION_ARCHITECTURE.md#owner-folder-locks)
+and a grant to an individual application have different scopes. An unlocked
+folder may be visible to ordinary processes running as the same user. A grant
+cannot recall data an application already copied. Check the
+[acceptance record](../security-center/GENERATION_2_ACCEPTANCE.md) before
+assuming that a development provider or a proposed control ships enabled.
 
 ## Assets
 

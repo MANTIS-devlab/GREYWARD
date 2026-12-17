@@ -88,5 +88,5 @@ Build and verify the matched Fedora RPM set, confirm the source-to-RPM and
 offline payload manifests, compose the ISO through the existing pipeline, and
 run the installation and first-boot acceptance checks. Test the resulting
 image separately from `<validation-host>`. The broader hardware matrix in
-[`HARDWARE_TESTING.md`](../../HARDWARE_TESTING.md) records device families and
+[`HARDWARE_TESTING.md`](../contributing/HARDWARE_TESTING.md) records device families and
 edge cases that this one laptop cannot cover.
