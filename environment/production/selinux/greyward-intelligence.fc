@@ -1,0 +1,5 @@
+/usr/libexec/greyward-intelligence-provider -- gen_context(system_u:object_r:greyward_intelligence_exec_t,s0)
+/var/lib/greyward/intelligence(/.*)? gen_context(system_u:object_r:greyward_intelligence_state_t,s0)
+/var/lib/greyward/intelligence/sensor(/.*)? gen_context(system_u:object_r:greyward_sensor_export_t,s0)
+/usr/libexec/greyward-intelligence/tetragon -- gen_context(system_u:object_r:greyward_sensor_exec_t,s0)
+/run/tetragon(/.*)? gen_context(system_u:object_r:greyward_sensor_run_t,s0)

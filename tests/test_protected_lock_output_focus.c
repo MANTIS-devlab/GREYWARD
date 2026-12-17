@@ -21,7 +21,7 @@ static struct wl_keyboard *keyboard;
 static struct ext_session_lock_manager_v1 *manager;
 static struct zwlr_output_power_manager_v1 *power;
 static struct wl_proxy *vmanager;
-static int mode = -1, secured;
+static int mode = -1, secured, delivered;
 static const struct wl_message virtual_requests[]={{"keymap","uhu",NULL},{"key","uuu",NULL},{"modifiers","uuuu",NULL},{"destroy","",NULL}};
 static const struct wl_interface virtual_iface={"zwp_virtual_keyboard_v1",1,4,virtual_requests,0,NULL};
 static const struct wl_interface *create_types[]={&wl_seat_interface,&virtual_iface};
@@ -37,7 +37,7 @@ static const struct wl_output_listener output_listener={geom,omode,odone,oscale,
 static void keymap(void*a,struct wl_keyboard*b,uint32_t c,int32_t fd,uint32_t e){close(fd);}
 static void enter(void*a,struct wl_keyboard*b,uint32_t s,struct wl_surface*w,struct wl_array*k){for(int i=0;i<n;i++)if(outs[i].surface==w){focus=&outs[i];printf("enter %s\n",focus->name);}}
 static void leave(void*a,struct wl_keyboard*b,uint32_t s,struct wl_surface*w){if(focus && focus->surface==w) focus=NULL;}
-static void key(void*a,struct wl_keyboard*b,uint32_t c,uint32_t e,uint32_t f,uint32_t g){}
+static void key(void*a,struct wl_keyboard*b,uint32_t c,uint32_t e,uint32_t f,uint32_t g){if(f==30 && g==WL_KEYBOARD_KEY_STATE_PRESSED && focus && secured==1)delivered++;}
 static void mods(void*a,struct wl_keyboard*b,uint32_t c,uint32_t e,uint32_t f,uint32_t g,uint32_t h){}
 static void repeat(void*a,struct wl_keyboard*b,int32_t c,int32_t e){}
 static const struct wl_keyboard_listener keyboard_listener={keymap,enter,leave,key,mods,repeat};
@@ -80,7 +80,7 @@ int main(void){
  struct xkb_context *ctx=xkb_context_new(0);struct xkb_keymap*km=xkb_keymap_new_from_names(ctx,NULL,0);
  char *str=xkb_keymap_get_as_string(km,XKB_KEYMAP_FORMAT_TEXT_V1);
  int size=strlen(str)+1, fd=memfd_create("fixture-keymap",MFD_CLOEXEC);if(fd<0||write(fd,str,size)!=size)return 12;
- wl_proxy_marshal_flags(vk,0,NULL,1,0,1u,fd,(uint32_t)size);close(fd);
+ wl_proxy_marshal_flags(vk,0,NULL,1,0,1u,fd,(uint32_t)size);
  wl_display_roundtrip(d);wl_display_roundtrip(d);
  struct ext_session_lock_v1 *lock=ext_session_lock_manager_v1_lock(manager);ext_session_lock_v1_add_listener(lock,&lock_listener,NULL);
  for(int i=0;i<n;i++){outs[i].surface=wl_compositor_create_surface(compositor);outs[i].lock=ext_session_lock_v1_get_lock_surface(lock,outs[i].surface,outs[i].output);ext_session_lock_surface_v1_add_listener(outs[i].lock,&surface_listener,&outs[i]);}
@@ -93,5 +93,33 @@ int main(void){
  for(int i=0;i<25;i++){if(wl_display_roundtrip(d)<0)return 15;usleep(20000);}
  printf("after mode=%d focus=%s\n",mode,focus?focus->name:"none");
  int result=mode==ZWLR_OUTPUT_POWER_V1_MODE_OFF?(focus&&focus!=initial?0:3):16;
+ if(result==0){
+  /* Lid closed: power down the last display, then reconnect in two stages.
+   * The original lock must survive without focus on a dark output. */
+  struct zwlr_output_power_v1 *second=zwlr_output_power_manager_v1_get_output_power(power,focus->output);
+  zwlr_output_power_v1_add_listener(second,&power_listener,NULL);
+  if(wl_display_roundtrip(d)<0)return 17;
+  zwlr_output_power_v1_set_mode(second,ZWLR_OUTPUT_POWER_V1_MODE_OFF);
+  for(int i=0;i<20;i++){if(wl_display_roundtrip(d)<0)return 18;usleep(15000);}
+  if(mode!=ZWLR_OUTPUT_POWER_V1_MODE_OFF||secured!=1||focus)return 19;
+  printf("all off; locked without focus\n");
+  /* Reconnect the keyboard before the monitors, as USB hubs often do. */
+  wl_proxy_marshal_flags(vk,3,NULL,1,WL_MARSHAL_FLAG_DESTROY);
+  if(wl_display_roundtrip(d)<0||lseek(fd,0,SEEK_SET)<0)return 24;
+  vk=wl_proxy_marshal_flags(vmanager,0,&virtual_iface,1,0,seat,NULL);
+  wl_proxy_marshal_flags(vk,0,NULL,1,0,1u,fd,(uint32_t)size);
+  if(wl_display_roundtrip(d)<0||focus||secured!=1)return 25;
+  zwlr_output_power_v1_set_mode(p,ZWLR_OUTPUT_POWER_V1_MODE_ON);
+  for(int i=0;i<40&&!focus;i++){if(wl_display_roundtrip(d)<0)return 20;usleep(15000);}
+  if(mode!=ZWLR_OUTPUT_POWER_V1_MODE_ON||secured!=1||focus!=initial)return 21;
+  zwlr_output_power_v1_set_mode(second,ZWLR_OUTPUT_POWER_V1_MODE_ON);
+  for(int i=0;i<20;i++){if(wl_display_roundtrip(d)<0)return 22;usleep(15000);}
+  if(mode!=ZWLR_OUTPUT_POWER_V1_MODE_ON||secured!=1||focus!=initial)return 23;
+  wl_proxy_marshal_flags(vk,1,NULL,1,0,100u,30u,1u);
+  wl_proxy_marshal_flags(vk,1,NULL,1,0,101u,30u,0u);
+  if(wl_display_roundtrip(d)<0||delivered!=1||focus!=initial)return 26;
+  printf("restored both; lock focus=%s\n",focus->name);
+ }
+ close(fd);free(str);xkb_keymap_unref(km);xkb_context_unref(ctx);
  ext_session_lock_v1_unlock_and_destroy(lock);wl_display_roundtrip(d);wl_display_disconnect(d);return result;
 }

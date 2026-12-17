@@ -3,12 +3,18 @@
 1. Read `docs/architecture/ISO_CREATION.md` and current status.
 2. Prepare your own disposable Fedora builder and verify available storage.
 3. Build matched component RPMs from verified upstream inputs and source receipts.
-   For the DMS 2.0 candidate, pass `environment/production/dms-2.0-candidate.json`
-   as the third argument to `packaging/greyward-dms/build.sh`.
-4. Use the generic `environment/image/build-iso.sh` command contract.
-   DMS 2.0 composition requires its explicit `--dms-candidate` option.
-5. Verify embedded payload, offline dependencies, checksum and provenance.
-6. Validate clean installation and live security boundaries separately.
+4. Use the argument contract in `environment/image/build-iso.sh`. With a Fedora
+   45 baseline, staging selects the Fedora 45 DMS receipt automatically.
+5. Check the embedded payload and solve the offline transaction in a fresh root.
+6. Verify keyboard selection, encrypted installation, first login, a delayed
+   admission, a denied admission and a subsequent clean login.
 
-Private factory accounts, access methods and machine-specific configuration are
-not distributed. Do not infer installed-system acceptance from composition.
+## Required bundle
+
+Use a verified matching Fedora Everything/netinst ISO, a reviewed portable
+baseline, matched application and enrollment RPMs, and matching Security Center
+and Context inputs. The Fedora 45 DMS receipt lives in
+`environment/production/dms-fedora45-release.json`. Include the pinned wlroots
+RPM, signed Office channel and packages, signed MailCraft repository with its
+key digest, and the media codec packages with their signing key.
+Private factory credentials and machine-specific settings are excluded.

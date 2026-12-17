@@ -10,6 +10,7 @@ import re
 import uuid
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from stat import S_ISDIR, S_ISLNK
 
@@ -18,7 +19,7 @@ try:
 except ImportError:
     dbus = None
 
-from .clamav import status as clamav_status
+from .clamav import system_status as clamav_status
 
 BUS_NAME = "org.greyward.Update1"
 OBJECT_PATH = "/org/greyward/Update1"
@@ -43,9 +44,77 @@ def offline_comment_option(operation_id):
     return f"--comment={OFFLINE_COMMENT_PREFIX}{operation_id}"
 
 
+ALTERNATE_MARKER = Path("/etc/system-update")
+
+
+def boot_claimed(marker=Path("/system-update")):
+    # systemd recognises both locations, including dangling links.
+    return _occupied(marker) or _occupied(ALTERNATE_MARKER)
+
+
+def _occupied(path):
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+# The system worker can finish while no session exists. Publish only the
+# opaque operation and marker binding, never the private DNF plan or paths.
+SCHEDULE = Path("/run/greyward-offline-ready.json")
+
+
+def publish_schedule(identifier, marker):
+    from .durable import publish_json
+    from .telemetry import boot_id
+    boot = boot_id()
+    if not boot or not OPERATION_ID.fullmatch(identifier):
+        raise ValueError("Invalid system update identity")
+    publish_json(SCHEDULE, {"id": identifier, "boot": boot, "marker": marker,
+                            "scheduled": stamp(now())}, mode=0o644)
+
+
+def scheduled_update(boot, marker):
+    """The public receipt describes one live claim. It cannot authorize DNF."""
+    if not boot or not marker:
+        return None
+    from .offline_integrity import metadata
+    try:
+        value = json.loads(metadata(SCHEDULE, 1024))
+        if (isinstance(value, dict) and value.get("boot") == boot
+                and value.get("marker") == marker
+                and isinstance(value.get("id"), str) and OPERATION_ID.fullmatch(value["id"])
+                and isinstance(value.get("scheduled"), str)
+                and stamp(dt.datetime.fromisoformat(value["scheduled"])) == value["scheduled"]):
+            return value["id"], value["scheduled"]
+    except (OSError, ValueError, RecursionError, OverflowError):
+        pass
+    return None
+
+
+def restart_matches(transaction, boot, marker):
+    providers = transaction.get("provider_results")
+    if transaction.get("operation") == "scheduled":
+        receipt = scheduled_update(boot, marker)
+        if not receipt or receipt[0] != transaction.get("id"):
+            return False
+    elif transaction.get("operation") not in ("apply", "apply_all"):
+        return False
+    return bool(boot and transaction.get("boot_id") == boot
+                and transaction.get("id")
+                and transaction.get("restart_required") == "REQUIRED"
+                and isinstance(providers, list)
+                and any(isinstance(item, dict) and item.get("provider") == "DNF5"
+                        and item.get("state") == "SUCCESS" for item in providers)
+                and marker and transaction.get("restart_marker") == marker)
+
+
 def offline_marker_identity(marker=Path("/system-update"), target=Path("/usr/lib/sysimage/libdnf5/offline")):
     """Identify the root-owned marker for this native offline preparation."""
     try:
+        if _occupied(ALTERNATE_MARKER):
+            return None
         info = marker.lstat()
         if not S_ISLNK(info.st_mode) or info.st_uid != 0 or marker.resolve(strict=True) != target:
             return None
@@ -74,7 +143,19 @@ def provider_state(state, reason, observed, last_successful=None):
     }
 
 
-def run_json(argv, accepted_returncodes=(0,)):
+def dnf_upgrade_rows(payload, status):
+    """DNF 5.4.9 omits the upgrades member when the result is empty."""
+    if status == 0 and payload == {}:
+        return []
+    rows = payload.get("upgrades") if isinstance(payload, dict) else None
+    if (status not in (0, 100) or not isinstance(rows, list) or (status == 100 and not rows)
+            or not all(isinstance(row, dict) and isinstance(row.get("name"), str)
+                       and row["name"].strip() for row in rows)):
+        raise ValueError("Invalid DNF5 upgrade result")
+    return rows
+
+
+def run_json(argv, accepted_returncodes=(0,), *, decode=None):
     if shutil.which(argv[0]) is None:
         return None, "provider command is unavailable"
     env = os.environ.copy()
@@ -96,8 +177,9 @@ def run_json(argv, accepted_returncodes=(0,)):
     if not result.stdout.strip():
         return None, (result.stderr.strip() or "provider returned no data")[:240]
     try:
-        return json.loads(result.stdout), None
-    except json.JSONDecodeError:
+        payload = json.loads(result.stdout)
+        return (decode(payload, result.returncode) if decode else payload), None
+    except ValueError:
         return None, "provider returned malformed JSON"
 
 
@@ -127,6 +209,66 @@ def record(record_id, category, name, provider, source=None, current=None,
     }
 
 
+class ResolutionError(RuntimeError):
+    """The solver rejected the goal. A list of candidates cannot override it."""
+
+
+def goal_packages(items, result):
+    # org.rpm.dnf.v0.Goal: 1 is a resolved transaction with diagnostics.
+    # An empty action denotes a skipped candidate, Replaced is the old RPM.
+    if int(result) not in (0, 1):
+        raise ResolutionError("DNF5 could not resolve the update.")
+    return [item for item in items if item[0] == "Package" and item[1] not in ("", "Replaced")]
+
+
+def goal_options(held):
+    options = dbus.Dictionary({}, signature="sv")
+    if held:
+        options["config"] = dbus.Dictionary(
+            {"excludepkgs": ",".join(sorted(held))}, signature="ss")
+    return options
+
+
+def solve_upgrades(session, drivers, timeout):
+    opts = dbus.Dictionary({"interactive": dbus.Boolean(False)}, signature="sv")
+    if drivers:
+        session.install(drivers, opts, dbus_interface="org.rpm.dnf.v0.rpm.Rpm", timeout=timeout)
+    session.upgrade(["*"], opts, dbus_interface="org.rpm.dnf.v0.rpm.Rpm", timeout=timeout)
+    opts["allow_erasing"] = dbus.Boolean(False)
+    items, result = session.resolve(opts, dbus_interface="org.rpm.dnf.v0.Goal", timeout=timeout)
+    return goal_packages(items, result)
+
+
+def candidate_key(item):
+    repository = item.get("repo_id") or item.get("repository")
+    if not repository:
+        raise ResolutionError("Incomplete package source for compatibility check.")
+    return (str(item["name"]), str(item["arch"]), str(item["evr"]), str(repository))
+
+
+def mark_unscheduled(rows, plan):
+    selected = {candidate_key(item[4]) for item in plan if item[1] in ("Upgrade", "Install")}
+    for row in rows:
+        if candidate_key(row) not in selected:
+            row["solver_hold"] = True
+
+
+def compatibility_plan(held=None, drivers=()):
+    """The same read-only pinned solve for automated and desktop checks."""
+    if held is None:
+        from .dms_compatibility import constraints
+        held = constraints()
+    bus = dbus.SystemBus()
+    root = bus.get_object("org.rpm.dnf.v0", "/org/rpm/dnf/v0")
+    manager = "org.rpm.dnf.v0.SessionManager"
+    path = root.open_session(goal_options(held), dbus_interface=manager, timeout=COMMAND_TIMEOUT)
+    try:
+        goal = bus.get_object("org.rpm.dnf.v0", path)
+        return solve_upgrades(goal, drivers, COMMAND_TIMEOUT)
+    finally:
+        root.close_session(path, dbus_interface=manager, timeout=COMMAND_TIMEOUT)
+
+
 def dnf5_daemon_upgrades():
     if dbus is None:
         raise RuntimeError("python-dbus is unavailable")
@@ -141,7 +283,8 @@ def dnf5_daemon_upgrades():
         )
         options = dbus.Dictionary({"scope": dbus.String("upgrades"), "package_attrs": attrs}, signature="sv")
         packages = session.list(options, dbus_interface="org.rpm.dnf.v0.rpm.Rpm", timeout=COMMAND_TIMEOUT)
-        return [{str(key): value for key, value in item.items()} for item in packages]
+        rows = [{str(key): value for key, value in item.items()} for item in packages]
+        return rows
     finally:
         try:
             root.close_session(session_path, dbus_interface="org.rpm.dnf.v0.SessionManager", timeout=COMMAND_TIMEOUT)
@@ -154,8 +297,8 @@ def installed_rpm_versions():
     text, error = run_text([
         "rpm", "-qa", "--qf", "%{NAME}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}.%{ARCH}\\n",
     ])
-    if error:
-        return {}
+    if error or not text.strip():
+        return None
     versions = {}
     for line in text.splitlines():
         name, separator, version_arch = line.partition("\t")
@@ -168,7 +311,7 @@ def installed_rpm_versions():
 
 def _read_sysfs(path):
     try:
-        return path.read_text(encoding="utf-8").strip()
+        return path.read_text(encoding="utf-8", errors="replace").strip()
     except OSError:
         return None
 
@@ -249,18 +392,25 @@ def essential_driver_records(installed=None):
     installed_names = {name for name, _arch in (installed or {}).keys()}
     records = []
     lookup_errors = []
+    if installed is None:
+        return [], ["Installed RPM inventory unavailable. Driver suggestions withheld."]
+    lookups = {}
     for device in essential_pci_devices():
         modalias = device.get("modalias")
-        candidates, error = dnf5_driver_candidates(modalias)
+        # Multiple functions and ports can share the same kernel alias.
+        if modalias not in lookups:
+            lookups[modalias] = dnf5_driver_candidates(modalias)
+        candidates, error = lookups[modalias]
         if error:
             lookup_errors.append(error)
+            candidates = []
         candidate = next((item for item in candidates
                           if item.get("name") not in installed_names
                           and not any(token in item.get("name", "").lower()
                                       for token in ("debug", "debuginfo", "debugsource"))), None)
         package = candidate["name"] if candidate else None
         resolution = "AVAILABLE" if package else "UNRESOLVED"
-        reason = "A configured repository provides a matching driver package." if package else (
+        reason = "Driver lookup failed. Check again." if error else "A configured repository provides a matching driver package." if package else (
             "No suitable driver package was found in configured repositories."
             if not candidates else
             "A matching package is already installed; the unbound device may need review."
@@ -297,13 +447,55 @@ def essential_driver_records(installed=None):
     return records, lookup_errors
 
 
-def essential_driver_package_names():
-    records, _errors = essential_driver_records(installed_rpm_versions())
-    return [
+def essential_driver_package_names(records=None):
+    if records is None:
+        records, _errors = essential_driver_records(installed_rpm_versions())
+    return list(dict.fromkeys(
         item["metadata"]["package_name"]
         for item in records
-        if item.get("update_available") is True and item.get("metadata", {}).get("package_name")
-    ][:DRIVER_PACKAGE_LIMIT]
+        if item.get("update_available") is True and item.get("category") == "system"
+        and item.get("metadata", {}).get("driver_support") is True and item["metadata"].get("package_name")
+    ))[:DRIVER_PACKAGE_LIMIT]
+
+def _evr(text):
+    epoch, _, version = str(text).rpartition(":")
+    version, _, release = version.rpartition("-")
+    return (epoch or "0", version, release)
+
+
+def _upgrade_candidates(rows):
+    # The daemon can list several builds for one package. A lower version
+    # actually selected by the solver takes precedence over a held newer one.
+    selected = {}
+    for row in rows:
+        key = (row.get("name"), row.get("arch"))
+        old = selected.get(key)
+        if old is not None:
+            if bool(old.get("solver_hold")) != bool(row.get("solver_hold")):
+                if row.get("solver_hold"):
+                    continue
+            else:
+                import rpm
+                if rpm.labelCompare(_evr(row.get("evr")), _evr(old.get("evr"))) <= 0:
+                    continue
+        selected[key] = row
+    return list(selected.values())
+
+
+def _applicable_advisories(advisories, current, target):
+    # A later enhancement can supersede an earlier security advisory.
+    # DNF5 uses the range (installed, candidate] for the same name and arch.
+    result = []
+    for version, advisory in advisories:
+        if version == target:
+            result.append(advisory)
+        elif current and target and advisory.get("type") == "security":
+            import rpm
+            if (rpm.labelCompare(_evr(current), _evr(version)) < 0
+                    and rpm.labelCompare(_evr(version), _evr(target)) <= 0):
+                result.append(advisory)
+    return result
+
 
 def dnf5():
     """Collect normal Fedora system updates through DNF5, read-only."""
@@ -315,25 +507,49 @@ def dnf5():
         return provider_state('DEGRADED', 'Desktop compatibility policy unavailable: ' + str(error), observed), []
     if shutil.which("dnf5") is None:
         return provider_state("UNAVAILABLE", "dnf5 command is unavailable", observed), []
+    installed = installed_rpm_versions()
+    driver_records, driver_lookup_errors = essential_driver_records(installed)
+    installed = installed or {}
     try:
         upgrades = dnf5_daemon_upgrades()
     except Exception:
         # Only consult metadata. Accept keys from root-configured repositories
         # noninteractively, as the native provider does; GPG checks remain on.
-        payload, error = run_json(["dnf5", "--assumeyes", "check-upgrade", "--json"], accepted_returncodes=(0, 100))
+        upgrades, error = run_json(["dnf5", "--assumeyes", "check-upgrade", "--json"],
+                                   accepted_returncodes=(0, 100), decode=dnf_upgrade_rows)
         if error:
             return provider_state("DEGRADED", error, observed), []
-        upgrades = payload.get("upgrades") if isinstance(payload, dict) else None
     if not isinstance(upgrades, list):
         return provider_state("DEGRADED", "DNF5 returned no upgrade list", observed), []
+    if upgrades and desktop_constraints:
+        # check-upgrade lists candidates without resolving the desktop pins.
+        # Never turn a failed solve into an offer to install the same packages.
+        try:
+            plan = compatibility_plan(desktop_constraints, essential_driver_package_names(driver_records))
+            mark_unscheduled(upgrades, plan)
+        except ResolutionError as error:
+            return provider_state("DEGRADED", str(error), observed), []
+        except Exception:
+            return provider_state("DEGRADED", "DNF5 desktop compatibility check unavailable", observed), []
     advisories_payload, advisories_error = run_json(["dnf5", "--assumeyes", "updateinfo", "list", "--json"])
-    advisories = advisories_payload if isinstance(advisories_payload, list) else []
-    history_payload, history_error = run_json(["dnf5", "history", "list", "--json"])
-    transactions = history_payload if isinstance(history_payload, list) else []
-    installed = installed_rpm_versions()
-    driver_records, driver_lookup_errors = essential_driver_records(installed)
+    by_package = {}
+    if isinstance(advisories_payload, list):
+        for advisory in advisories_payload:
+            if isinstance(advisory, dict) and isinstance(advisory.get("nevra"), str):
+                try:
+                    nvr, arch = advisory["nevra"].rsplit(".", 1)
+                    name, version, release = nvr.rsplit("-", 2)
+                except ValueError:
+                    advisories_error = "Invalid advisory identity"
+                    continue
+                by_package.setdefault((name, arch), []).append((version + "-" + release, advisory))
+            else:
+                advisories_error = "Invalid advisory"
+    else:
+        advisories_error = "Invalid advisory list"
     health = provider_state("AVAILABLE", "DNF5 update metadata collected", observed, observed)
     records = []
+    upgrades = _upgrade_candidates(upgrades)
     for item in upgrades[:512]:
         name = item.get("name") or "System package"
         arch = item.get("arch") or "unknown"
@@ -342,14 +558,12 @@ def dnf5():
             # The same exclusion is enforced by the fixed update helper.
             # Retain a visible explanation instead of advertising an action
             # that the transaction will intentionally skip.
-            item = dict(item)
-            held = available != desktop_constraints[name]
+            held = True
         else:
-            held = False
-        package_advisories = [
-            advisory for advisory in advisories
-            if advisory.get("nevra", "").endswith(f"-{available}.{arch}")
-        ]
+            held = item.get("solver_hold") is True
+        # A release and architecture can be shared by unrelated packages.
+        package_advisories = _applicable_advisories(
+            by_package.get((name, arch), ()), installed.get((name, arch)), available)
         security = "SECURITY_FIX" if any(a.get("type") == "security" for a in package_advisories) else "UNKNOWN"
         current = installed.get((name, arch))
         records.append(record(
@@ -369,12 +583,10 @@ def dnf5():
             {
                 "arch": arch,
                 "compatibility_hold": held,
-                "compatibility_reason": ('Requires a tested GREYWARD desktop tuple' if held else None),
+                "compatibility_reason": ('Held by the desktop compatibility policy' if name in desktop_constraints else 'Not selected by the dependency solver') if held else None,
                 "download_size": int(item.get("download_size") or 0),
                 "install_size": int(item.get("install_size") or 0),
                 "advisories": package_advisories,
-                "history_count": len(transactions),
-                "last_transaction": transactions[0] if transactions else None,
             },
         ))
     if not records:
@@ -383,15 +595,20 @@ def dnf5():
             "system.dnf5", "system", "Fedora system", "DNF5", None,
             current,
             None, False, "UNKNOWN", "UNKNOWN", "UNKNOWN", "UNKNOWN", health,
-            {"history_count": len(transactions)},
+            {},
         ))
     records.extend(driver_records)
     held_count = sum(bool(item.get('metadata', {}).get('compatibility_hold')) for item in records)
     if held_count:
-        health = provider_state('AVAILABLE', f'DNF5 metadata collected; {held_count} desktop dependencies held for a tested GREYWARD tuple', observed, observed)
-    if driver_lookup_errors and health["state"] == "AVAILABLE":
-        health = provider_state("DEGRADED", "; ".join(sorted(set(driver_lookup_errors)))[:240], observed, observed)
-    for item in records + driver_records:
+        health = provider_state('AVAILABLE', f'DNF5 metadata collected; {held_count} packages held for compatibility', observed, observed)
+    issues = sorted(set(driver_lookup_errors))
+    if advisories_error:
+        issues.append("Security advisory data incomplete")
+    if len(upgrades) > 512:
+        issues.append("Only the first 512 upgrades are shown")
+    if issues:
+        health = provider_state("DEGRADED", "; ".join(issues)[:240], observed, observed)
+    for item in records:
         item["provider_health"] = health
     return health, records
 
@@ -459,37 +676,70 @@ def flatpak():
     observed = now()
     if shutil.which("flatpak") is None:
         return provider_state("UNAVAILABLE", "flatpak command is unavailable", observed), []
-    apps = []
+    apps = {}
     updates = {}
     errors = []
-    columns = "application,name,version,origin,arch,branch,runtime"
+    # Query only origins which actually supply an installed ref. A configured
+    # but unused OCI remote may require an active local seat to read metadata.
+    # Include runtimes, translations and codecs because update acts on all refs.
+    columns = "application,name,version,origin,arch,branch,runtime,"
     for scope in ("user", "system"):
         scope_flag = f"--{scope}"
-        listing_text, listing_error = run_text(["flatpak", "list", "--app", scope_flag, f"--columns={columns}"])
-        if listing_error:
-            errors.append(f"{scope}: {listing_error}")
-        else:
-            apps.extend(parse_flatpak_lines(listing_text, scope))
-        update_text, update_error = run_text(["flatpak", "remote-ls", "--updates", "--app", scope_flag, f"--columns={columns}"], accepted_returncodes=(0,))
-        if update_error:
-            errors.append(f"{scope} updates: {update_error}")
-        else:
-            for item in parse_flatpak_lines(update_text, scope):
-                updates[(scope, item["app_id"])] = item
-    if not apps and errors:
-        return provider_state("DEGRADED", "; ".join(errors)[:240], observed), []
+        listing, error = run_text(["flatpak", "list", "--all", scope_flag,
+                                   f"--columns={columns}active"], accepted_returncodes=(0,))
+        if error:
+            errors.append(f"{scope} list: {error}")
+            continue
+        origins = set()
+        try:
+            for item in parse_flatpak_lines(listing, scope):
+                ref = (scope, item["app_id"], item["arch"], item["branch"])
+                if ref in apps:
+                    raise ValueError("Duplicate Flatpak reference")
+                apps[ref] = item
+                origins.add(item["origin"])
+        except ValueError as error:
+            errors.append(f"{scope} list: {error}")
+            continue
+        # Keep the original per-scope remote query budget even with many origins.
+        deadline = time.monotonic() + COMMAND_TIMEOUT
+        for origin in sorted(origins):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                errors.append(f"{scope} Flatpak remote check timed out")
+                break
+            rows, error = run_text(["flatpak", "remote-ls", "--updates", "--all", scope_flag,
+                                    f"--columns={columns}commit", "--", origin], accepted_returncodes=(0,),
+                                   timeout=remaining)
+            if error:
+                errors.append(f"{scope} {origin}: {error}")
+                continue
+            try:
+                for item in parse_flatpak_lines(rows, scope):
+                    ref = (scope, item["app_id"], item["arch"], item["branch"])
+                    installed = apps.get(ref)
+                    if (not installed or item["origin"] != origin or installed["origin"] != origin
+                            or ref in updates or installed["commit"] == item["commit"]):
+                        raise ValueError("Flatpak update does not match the installed reference")
+                    updates[ref] = item
+            except ValueError as error:
+                errors.append(f"{scope} {origin}: {error}")
+    if len(apps) > 512:
+        errors.append("Only the first 512 installed applications are shown")
     records = []
-    health = provider_state("DEGRADED" if errors else "AVAILABLE", "; ".join(errors)[:240] if errors else "Flatpak application state collected", observed, observed)
-    for item in apps[:512]:
-        update = updates.get((item["scope"], item["app_id"]))
+    health = provider_state("DEGRADED" if errors else "AVAILABLE",
+                            "; ".join(errors)[:240] if errors else "Flatpak applications and runtimes checked",
+                            observed, None if errors else observed)
+    for ref, item in list(apps.items())[:512]:
+        update = updates.get(ref)
         records.append(record(
-            f"application.flatpak.{item['scope']}.{item['app_id']}",
+            f"application.flatpak.{item['scope']}.{item['app_id']}/{item['arch']}/{item['branch']}",
             "application",
             item["name"],
             "Flatpak",
             item.get("origin"),
-            item.get("version"),
-            update.get("version") if update else None,
+            flatpak_version(item),
+            flatpak_version(update) if update else None,
             update is not None,
             "UNKNOWN",
             "UNKNOWN",
@@ -498,6 +748,8 @@ def flatpak():
             health,
             {
                 "app_id": item["app_id"],
+                "active_commit": item["commit"],
+                "target_commit": update["commit"] if update else None,
                 "scope": item["scope"],
                 "arch": item.get("arch"),
                 "branch": item.get("branch"),
@@ -508,38 +760,47 @@ def flatpak():
         ))
     return health, records
 
-def run_text(argv, accepted_returncodes=(0, 1)):
+def run_text(argv, accepted_returncodes=(0,), *, timeout=COMMAND_TIMEOUT):
     if shutil.which(argv[0]) is None:
         return "", "provider command is unavailable"
     env = os.environ.copy()
     env["LC_ALL"] = "C"
     env["LANG"] = "C"
     try:
-        result = subprocess.run(argv, capture_output=True, text=True, timeout=COMMAND_TIMEOUT, check=False, env=env)
-    except (OSError, subprocess.SubprocessError) as error:
+        result = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False, env=env)
+    except (OSError, subprocess.SubprocessError, UnicodeError) as error:
         return "", type(error).__name__
     if result.returncode not in accepted_returncodes:
         return "", (result.stderr.strip() or "provider failed")[:240]
     return result.stdout, None
 
 
+def flatpak_version(item):
+    # Rebuilds can carry an unchanged app version. CLI commit prefixes are
+    # display and change evidence only. Flatpak verifies the actual content.
+    return f"{item['version'] or item['branch']} · {item['commit']}"
+
+
 def parse_flatpak_lines(text, scope):
-    values = []
-    for line in text.splitlines()[:512]:
-        fields = line.split("\t")
-        if len(fields) < 3 or not fields[0].strip():
-            continue
-        values.append({
-            "app_id": fields[0].strip(),
-            "name": fields[1].strip() or fields[0].strip(),
-            "version": fields[2].strip() or None,
-            "origin": fields[3].strip() if len(fields) > 3 and fields[3].strip() else None,
-            "arch": fields[4].strip() if len(fields) > 4 and fields[4].strip() else None,
-            "branch": fields[5].strip() if len(fields) > 5 and fields[5].strip() else None,
-            "runtime": fields[6].strip() if len(fields) > 6 and fields[6].strip() else None,
+    for index, line in enumerate(text.splitlines()):
+        if index >= 512:
+            raise ValueError("Flatpak query exceeded the 512 row limit")
+        fields = [field.strip() for field in line.split("\t")]
+        if (len(fields) != 8 or not all(fields[i] for i in (0, 4, 5))
+                or not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,254}", fields[3])
+                or not re.fullmatch(r"[a-f0-9]{12,64}", fields[7])):
+            raise ValueError("Incomplete Flatpak reference")
+        yield {
+            "app_id": fields[0],
+            "name": fields[1] or fields[0],
+            "version": fields[2] or None,
+            "origin": fields[3],
+            "arch": fields[4],
+            "branch": fields[5],
+            "runtime": fields[6] or None,
+            "commit": fields[7],
             "scope": scope,
-        })
-    return values
+        }
 
 
 def fwupd():
@@ -635,12 +896,15 @@ def freshclam():
         return provider_state("DEGRADED", f"ClamAV status failed: {type(error).__name__}", observed), []
     if value.get("status") == "UNAVAILABLE":
         health = provider_state("UNAVAILABLE", value.get("detail") or value.get("update_failure_state") or "ClamAV database unavailable", observed)
-    elif value.get("status") in {"INITIALIZING", "UPDATING", "OUTDATED"}:
+    elif value.get("status") != "CURRENT":
         health = provider_state("DEGRADED", value.get("detail") or "ClamAV definitions are not ready", observed)
     elif value.get("update_failure_state"):
         health = provider_state("DEGRADED", value["update_failure_state"][:240], observed)
     else:
-        health = provider_state("AVAILABLE", "ClamAV database status collected", observed, observed)
+        active = value.get("update_service_state") == "ACTIVE"
+        verified = active and value.get("update_result") == "DAILY_CURRENT"
+        health = (provider_state("AVAILABLE", "ClamAV database status collected", observed, observed)
+                  if verified else provider_state("DEGRADED", "Definitions are current. Automatic updates could not be verified.", observed))
     item = record(
         "security.clamav-database", "security", "ClamAV signature database", "freshclam/ClamAV",
         None, value.get("database_version"), None, None, "NOT_REQUIRED", "UNKNOWN",
@@ -684,11 +948,62 @@ def load_previous_records():
     except (OSError, json.JSONDecodeError):
         return []
 
-def update_history(previous, records):
-    history = load_history()
-    old = {item.get("id"): item for item in previous}
+def _dnf_changes():
+    # Upgraded packages normally disappear from check-upgrade. Use native
+    # history for those rows, never disappearance as proof of installation.
+    rows, error = run_json(["dnf5", "history", "info", "last", "--json"])
+    if error or not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+        return
+    tx = rows[0]
+    if (tx.get("status") != "Ok" or type(tx.get("user_id")) is not int or tx["user_id"] != 0
+            or type(tx.get("id")) is not int or tx["id"] <= 0
+            or type(tx.get("end_time")) is not int or not 0 < tx["end_time"] < 253402300800
+            or not isinstance(tx.get("packages"), list)):
+        return
+    finished = stamp(dt.datetime.fromtimestamp(tx["end_time"], dt.timezone.utc))
+    pairs = {}
+    for item in tx["packages"]:
+        if not isinstance(item, dict) or item.get("action") not in ("Upgrade", "Replaced"):
+            continue
+        nevra = item.get("nevra")
+        if not isinstance(nevra, str) or len(nevra) > 512:
+            continue
+        try:
+            nvr, arch = nevra.rsplit(".", 1)
+            name, version, release = nvr.rsplit("-", 2)
+        except ValueError:
+            continue
+        if not all((name, version, release, arch)):
+            continue
+        key = (name, arch)
+        pairs.setdefault(key, {}).setdefault(item["action"], []).append(version + "-" + release)
+    for (name, arch), pair in pairs.items():
+        if len(pair.get("Upgrade", [])) != 1 or len(pair.get("Replaced", [])) != 1:
+            continue
+        yield {"record_id": f"system.dnf5.{name}.{arch}", "identity": name, "category": "system",
+               "name": name, "provider": "DNF5", "previous_version": pair["Replaced"][0],
+               "new_version": pair["Upgrade"][0], "timestamp": finished,
+               "source": f"DNF5 #{tx['id']} · {arch}", "result": "SUCCESS"}
+
+
+def update_history(previous, records, native=()):
+    history = [item for item in load_history() if isinstance(item, dict)]
+    old = {item.get("id"): item for item in previous if isinstance(item, dict)
+           and isinstance(item.get("id"), str)}
+    native = list(native)[-MAX_HISTORY:]
+    observed = {item["record_id"] for item in native}
+    for change in native:
+        if change not in history:
+            history.append(change)
     for item in records:
+        if item["id"] in observed:
+            continue
         before = old.get(item["id"])
+        if (before and item.get("provider") == "Flatpak"
+                and (item.get("metadata") or {}).get("active_commit")
+                and not (before.get("metadata") or {}).get("active_commit")):
+            # First commit-aware inventory is a baseline, not an update.
+            continue
         architecture = (item.get("metadata") or {}).get("arch") or (item.get("metadata") or {}).get("architecture")
         previous_version = normalize_history_version(before.get("current_version"), architecture) if before else None
         new_version = normalize_history_version(item.get("current_version"), architecture)
@@ -713,9 +1028,9 @@ def update_history(previous, records):
         })
     history = history[-MAX_HISTORY:]
     try:
-        path = history_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(history, sort_keys=True, separators=(",", ":")), encoding="utf-8")
+        from greyward_security_context.durable import publish_json
+        if history != load_history():
+            publish_json(history_path(), history)
     except OSError:
         pass
     return history
@@ -730,11 +1045,17 @@ def snapshot():
         state, items = collector()
         health[name] = state
         records.extend(items)
-    history = update_history(previous, records)
+    history = update_history(previous, records, _dnf_changes() if system_name == "DNF5" else ())
     try:
-        previous_records_path().parent.mkdir(parents=True, exist_ok=True)
-        previous_records_path().write_text(json.dumps(records, sort_keys=True, separators=(",", ":")), encoding="utf-8")
+        from greyward_security_context.durable import publish_json
+        publish_json(previous_records_path(), records)
     except OSError:
         pass
     generated = now()
-    return {"schema": SCHEMA, "generated_at": stamp(generated), "providers": health, "records": records, "history": history}
+    data = {"schema": SCHEMA, "generated_at": stamp(generated), "providers": health,
+            "records": records, "history": history}
+    if system_name == "DNF5" and any(r.get("provider") == "DNF5" and (
+            r.get("update_available") or r.get("metadata", {}).get("compatibility_hold")) for r in records):
+        from .update_window import window
+        data["update_window"] = window()
+    return data

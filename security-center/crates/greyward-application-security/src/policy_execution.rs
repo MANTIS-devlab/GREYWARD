@@ -261,11 +261,9 @@ impl DevelopmentKernelProvider {
             &program,
             deadline.min(Instant::now() + std::time::Duration::from_secs(30)),
         )?;
-        let receipt = registration.apply_labels(store, actor, &program, &kernel)?;
-        store
-            .live_resources
-            .insert(receipt.resource_ref().clone(), receipt.retain()?);
-        Ok(receipt)
+        registration
+            .apply_labels(store, actor, &program, &kernel)
+            .map_err(Into::into)
     }
 
     /// # Errors

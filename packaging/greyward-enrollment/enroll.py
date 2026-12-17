@@ -66,6 +66,9 @@ def atomic_write(path, data, mode=0o600):
     with os.fdopen(fd, 'wb') as stream:
         stream.write(data)
         stream.flush()
+        # The migration runs with umask 077. Publish public systemd and bus
+        # configuration in its declared mode. Receipts stay private.
+        os.fchmod(stream.fileno(), mode)
         os.fsync(stream.fileno())
     os.replace(temporary, path)
     fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
@@ -240,9 +243,8 @@ def check():
     for account in accounts:
         if mapping(account['name']) != {'seuser': 'greyward_guard_u', 'range': 's0'}:
             raise RuntimeError('Enrolled mapping readback failed')
-    for path, digest in receipt['inputs'].items():
-        if hashlib.sha256(trusted(Path(path))).hexdigest() != digest:
-            raise RuntimeError('Enrollment inputs changed; explicit upgrade required')
+    if receipt.get('inputs') != prepared_inputs():
+        raise RuntimeError('Enrollment inputs changed; explicit upgrade required')
     run('/usr/bin/systemctl', 'is-active', 'greyward-application-security-workflows.service')
     print('Installer enrollment prepared; live session coverage is verified at login.')
 
@@ -311,8 +313,8 @@ def prepare_inputs(accounts, receipt, resume=False):
     ordinary = STATE / 'greyward_ordinary.cil'
     ordinary.write_text('(typeattribute greyward_as_ordinary)\n')
     policies = sorted((INPUT / 'policy').glob('*.pp'))
-    if len(policies) != 8:
-        raise RuntimeError('Matched eight-module policy closure missing')
+    if len(policies) != 10:
+        raise RuntimeError('Matched ten-module policy closure missing')
     for path in policies:
         trusted(path)
     run('/usr/sbin/semodule', '-i', str(ordinary), *(str(p) for p in policies))
@@ -323,31 +325,7 @@ def prepare_inputs(accounts, receipt, resume=False):
     for path in overlays:
         trusted(path)
     run('/usr/sbin/semodule', '-i', str(ordinary), *(str(p) for p in overlays))
-    service_paths = (
-        "/usr/libexec/greyward-application-security-workflows",
-        "/usr/libexec/greyward-clamav-scan",
-        "/usr/libexec/greyward-scan-parser",
-        "/var/lib/greyward/application-security",
-        "/var/lib/greyward/telemetry",
-        "/var/lib/greyward/quarantine",
-        "/var/lib/greyward/file-security",
-        "/run/greyward-application-security",
-        "/run/greyward-file-security",
-    )
-    for item in service_paths:
-        if Path(item).exists():
-            run('/usr/sbin/restorecon', '-R', item)
-            run('/usr/sbin/matchpathcon', '-V', item)
-    bus_contexts = INPUT / 'policy' / 'dbus-service-contexts.conf'
-    trusted(bus_contexts)
-    destination = Path('/etc/dbus-1/system.d/greyward-service-contexts.conf')
-    atomic_write(destination, bus_contexts.read_bytes())
-    destination.chmod(0o644)
-    run('/usr/sbin/restorecon', str(destination))
-    run('/usr/bin/systemctl', 'reload', 'dbus.service')
-    # Provisioning can have started the scanner before enrollment loaded policy.
-    run('/usr/bin/systemctl', 'try-restart', 'greyward-clamav-scan.service',
-        'greyward-application-security-workflows.service')
+    activate_service_labels()
     # The taskbar and auth-session USBGuard helpers are installed before
     # first-boot enrollment loads their dedicated SELinux domain. Validate
     # both immutable executables, then apply and verify their file contexts.
@@ -414,6 +392,130 @@ def prepare_inputs(accounts, receipt, resume=False):
     finish_preparation(accounts, receipt)
 
 
+def restore_service_path(item):
+    # materialize.py owns auth-UID labels. The shared parent also contains
+    # per-seat caches. Never walk into either during a service refresh.
+    flags = () if item == "/run/greyward-application-security" else ("-R",)
+    run('/usr/sbin/restorecon', *flags, item)
+    run('/usr/sbin/matchpathcon', '-V', item)
+
+
+def activate_service_labels():
+    service_paths = (
+        "/usr/libexec/greyward-folders",
+        "/var/lib/greyward-locked-folders",
+        "/usr/libexec/greyward-application-security-workflows",
+        "/usr/libexec/greyward-clamav-scan",
+        "/usr/libexec/greyward-history-evidence",
+        "/usr/libexec/greyward-intelligence-provider",
+        "/usr/lib/greyward-security-context/greyward-network-flows",
+        "/usr/lib/greyward-security-context/greyward-inbound-network",
+        "/run/greyward-inbound-network",
+        "/run/greyward-inbound-evidence",
+        "/run/greyward-flow-evidence",
+        "/usr/libexec/greyward-intelligence/tetragon",
+        "/usr/libexec/greyward-secure-dns",
+        "/usr/libexec/greyward-opensnitch-policy",
+        "/usr/libexec/greyward-opensnitch-control-plane",
+        "/var/lib/greyward/secure-dns",
+        "/var/lib/greyward/dns-continuity",
+        "/var/lib/greyward/opensnitch",
+        "/var/lib/greyward/geoip",
+        "/var/lib/greyward/network-continuity",
+        "/run/greyward-opensnitch",
+        "/run/greyward-security-context",
+        "/run/greyward-secure-dns",
+        "/run/tetragon",
+        "/run/systemd/resolved.conf.d/60-greyward-secure-dns.conf",
+        "/etc/greyward/opensnitch-policy.json",
+        "/etc/greyward/opensnitch-policy.last-good.json",
+        "/etc/greyward/opensnitch-policy.json.lock",
+        "/var/lib/greyward/intelligence",
+        "/usr/libexec/greyward-scan-parser",
+        "/var/lib/greyward/application-security",
+        "/var/lib/greyward/telemetry",
+        "/var/lib/greyward/quarantine",
+        "/var/lib/greyward/file-security",
+        "/run/greyward-application-security",
+        "/run/greyward-file-security",
+    )
+    for item in service_paths:
+        if Path(item).exists():
+            restore_service_path(item)
+    bus_contexts = INPUT / 'policy' / 'dbus-service-contexts.conf'
+    trusted(bus_contexts)
+    destination = Path('/etc/dbus-1/system.d/greyward-service-contexts.conf')
+    atomic_write(destination, bus_contexts.read_bytes(), 0o644)
+    run('/usr/sbin/restorecon', str(destination))
+    run('/usr/bin/systemctl', 'reload', 'dbus.service')
+    # Activate only once the domain and bus association are installed.
+    # This also upgrades older sensor RPMs without rebuilding Tetragon.
+    launcher = Path('/usr/libexec/greyward-intelligence-provider')
+    trusted(launcher)
+    def override(service, data):
+        directory = Path('/etc/systemd/system') / f'greyward-{service}.service.d'
+        directory.mkdir(mode=0o755, exist_ok=True)
+        if directory.resolve() != directory or directory.stat().st_uid or directory.stat().st_mode & 0o022:
+            raise RuntimeError('Unsafe service override directory')
+        atomic_write(directory / '60-greyward-domain.conf', data.encode(), 0o644)
+        run('/usr/sbin/restorecon', '-R', str(directory))
+
+    override('intelligence-provider',
+             f'[Service]\nExecStart=\nExecStart={launcher}\n'
+             'ReadOnlyPaths=/var/lib/greyward/intelligence/sensor\n'
+             'TemporaryFileSystem=/var/log:ro\nBindReadOnlyPaths=-/var/log/journal\n')
+    override('intelligence-sensor',
+             '[Service]\nRuntimeDirectory=tetragon\nRuntimeDirectoryMode=0700\n'
+             'CapabilityBoundingSet=~CAP_SYS_ADMIN CAP_SYS_PTRACE\n')
+    run('/usr/bin/systemctl', 'daemon-reload')
+    # Stopping the decision service can also stop its dependent. Include
+    # both in one job transaction, preserving an intentionally stopped engine.
+    run('/usr/bin/systemctl', 'try-restart', 'greyward-network-flows.service', 'greyward-clamav-scan.service',
+        'greyward-history-evidence.service', 'greyward-intelligence-sensor.service',
+        'greyward-intelligence-provider.service', 'greyward-opensnitch-policy.service',
+        'greyward-opensnitch-control-plane.service', 'opensnitch.service',
+        'greyward-secure-dns.service', 'greyward-application-security-workflows.service')
+
+
+def refresh_services():
+    """Update only the installed broker labels and bus ownership policy."""
+    accounts = installer_accounts()
+    quiescent(accounts)
+    if run('/usr/sbin/getenforce') != 'Enforcing':
+        raise RuntimeError('SELinux enforcing required')
+    policy = INPUT / 'policy' / 'greyward_application_services.pp'
+    intelligence = INPUT / 'policy' / 'greyward_intelligence.pp'
+    trusted(policy)
+    network = INPUT / 'policy' / 'greyward_network.pp'
+    trusted(network)
+    trusted(intelligence)
+    trusted(INPUT / 'policy' / 'dbus-service-contexts.conf')
+    # Existing seats must acquire the same exclusions as a fresh install.
+    # Publish producers and the constraints that refer to them atomically.
+    boundary = INPUT / 'policy' / 'runtime-boundary.cil'
+    trusted(boundary)
+    run('/usr/sbin/semodule', '-i', str(policy), str(intelligence), str(network), str(boundary))
+    activate_service_labels()
+    for service, domain in (('application-security-workflows', 'greyward_workflows_t'),
+                            ('clamav-scan', 'greyward_scan_t'),
+                            ('history-evidence', 'greyward_history_t'),
+                            ('intelligence-provider', 'greyward_intelligence_t'),
+                            ('intelligence-sensor', 'greyward_sensor_t'),
+                            ('opensnitch-policy', 'greyward_policy_t'),
+                            ('opensnitch-control-plane', 'greyward_plane_t'),
+                            ('secure-dns', 'greyward_dns_t')):
+        unit = 'greyward-' + service + '.service'
+        run('/usr/bin/systemctl', 'start', unit)
+        def pid():
+            return run('/usr/bin/systemctl', 'show', '-p', 'MainPID', '--value', unit)
+        owner = pid()
+        if not owner.isdecimal() or int(owner) < 2:
+            raise RuntimeError('Missing service process for ' + unit)
+        label = Path('/proc', owner, 'attr/current').read_text().split(':')
+        if len(label) < 4 or label[2] != domain or pid() != owner:
+            raise RuntimeError('Service domain could not be verified for ' + unit)
+
+
 def prepared_inputs():
     return {str(path): hashlib.sha256(trusted(path)).hexdigest()
             for path in [DESKTOP / 'desktop.json', ADMIN / 'manifest.json', INPUT / 'inputs.json']}
@@ -472,6 +574,12 @@ def rollback():
         raise RuntimeError('Use the authenticated offline maintenance console')
     receipt = json.loads(trusted(STATE / 'transaction.json'))
     quiescent(receipt['accounts'])
+    ledger = Path('/var/lib/greyward-locked-folders/ledger.sqlite')
+    if ledger.exists():
+        with sqlite3.connect('file:' + str(ledger) + '?mode=ro', uri=True) as connection:
+            if connection.execute('PRAGMA quick_check').fetchall() != [('ok',)] or connection.execute(
+                    'SELECT 1 FROM locked_v1 LIMIT 1').fetchone():
+                raise RuntimeError('Folder locks need review. Unlock all folders before removing the protected session.')
     db = Path('/var/lib/greyward/application-security/policy.sqlite3')
     if db.exists():
         with sqlite3.connect('file:' + str(db) + '?mode=ro', uri=True) as connection:
@@ -493,14 +601,14 @@ def rollback():
 
 if __name__ == '__main__':
     try:
-        if os.getuid() or os.geteuid() or sys.argv[1:] not in [['prepare'], ['check'], ['rollback-initial']]:
-            raise RuntimeError('Usage: root greyward-enrollment prepare|check|rollback-initial')
+        if os.getuid() or os.geteuid() or sys.argv[1:] not in [['prepare'], ['check'], ['rollback-initial'], ['refresh-services']]:
+            raise RuntimeError('Usage: root greyward-enrollment prepare|check|rollback-initial|refresh-services')
         os.umask(0o077)
         # Serialize fixed lifecycle operations; no session bus/API can select
         # arbitrary paths, commands, mappings or policy text.
         lock = os.open('/run/greyward-enrollment.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        {'prepare': prepare, 'check': check, 'rollback-initial': rollback}[sys.argv[1]]()
+        {'prepare': prepare, 'check': check, 'rollback-initial': rollback, 'refresh-services': refresh_services}[sys.argv[1]]()
     except Exception as error:
         print('GREYWARD enrollment failed; login remains gated: ' + str(error), file=sys.stderr)
         sys.exit(1)

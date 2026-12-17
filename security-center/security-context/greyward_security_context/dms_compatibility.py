@@ -8,9 +8,21 @@ VERIFIER = Path('/usr/libexec/greyward-dms-verify')
 NAMES = frozenset(('quickshell', 'labwc', 'uwsm', 'dms-greeter'))
 
 
+SELECTOR = Path('/etc/greyward/dms-release')
+ENROLLED = Path('/etc/greyward-production-complete')
+
+
 def constraints():
-    if not Path('/etc/greyward/dms-release').exists():
-        return {}  # Security Center also runs outside a GREYWARD desktop.
+    # Standalone installations have none of the desktop artifacts. A missing
+    # or unreadable selector on an installed desktop must never lift the hold.
+    for indicator in (SELECTOR, VERIFIER, ENROLLED):
+        try:
+            indicator.lstat()
+        except FileNotFoundError:
+            continue
+        break
+    else:
+        return {}
     result = subprocess.run([str(VERIFIER), '--constraints'], check=True,
                             capture_output=True, text=True, timeout=15)
     values = json.loads(result.stdout)

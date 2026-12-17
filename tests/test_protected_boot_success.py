@@ -58,8 +58,38 @@ class BootSuccess(unittest.TestCase):
               patch.object(boot.Path, 'glob', return_value=[Path('seat-1000.json')]),
               patch.object(boot, 'eligible', return_value=False),
               patch.object(boot.subprocess, 'run') as command):
-            boot.main()
+            self.assertEqual(boot.condition(), 1)
             command.assert_not_called()
+
+    def test_confirmed_boot_stops_retry_without_retaining_a_process(self):
+        unit = (SRC / "greyward-boot-success.service").read_text()
+        self.assertIn("RemainAfterExit=yes", unit)
+        self.assertIn("ExecCondition=/usr/bin/python3 -I -B", unit)
+        self.assertIn(f"ExecStart=/usr/bin/test -f {boot.DONE}", unit)
+        with (patch.object(boot.Path, "exists", side_effect=[False, True]),
+              patch.object(boot.Path, "read_text", return_value="1"),
+              patch.object(boot.Path, "glob", return_value=[Path("seat-1000.json")]),
+              patch.object(boot, "eligible", return_value=True),
+              patch.object(boot.subprocess, "run") as call,
+              patch.object(boot.subprocess, "check_output", return_value="boot_success=1\n"),
+              patch.object(boot.Path, "touch") as mark):
+            self.assertEqual(boot.condition(), 0)
+            self.assertEqual(boot.condition(), 0)
+            call.assert_called_once()
+            mark.assert_called_once()
+
+    def test_bad_readback_cannot_count_as_success_or_waiting(self):
+        with (patch.object(boot.Path, "exists", return_value=False),
+              patch.object(boot.Path, "read_text", return_value="1"),
+              patch.object(boot.Path, "glob", return_value=[Path("seat-1000.json")]),
+              patch.object(boot, "eligible", return_value=True),
+              patch.object(boot.subprocess, "run"),
+              patch.object(boot.subprocess, "check_output", return_value="boot_success=0\n"),
+              patch.object(boot.traceback, "print_exc") as diagnostic,
+              patch.object(boot.Path, "touch") as mark):
+            self.assertEqual(boot.condition(), 255)
+            diagnostic.assert_called_once()
+            mark.assert_not_called()
 
     def test_dms_discovery_scope(self):
         script = (SRC / 'desktop/authentication.py').read_text()

@@ -1,0 +1,16 @@
+[Unit]
+Description=Reconcile the enrolled GREYWARD desktop after an RPM upgrade
+ConditionPathExists=/etc/greyward-production-complete
+ConditionPathExists=/var/lib/greyward/application-security/installation/.seat-upgrade.json
+ConditionPathExists=!/system-update
+After=local-fs.target systemd-logind.service dbus.service greyward-application-security-workflows.service
+Wants=greyward-application-security-workflows.service
+Before=greetd.service greyward-sync-auth-dbus.service
+OnFailure=greyward-login-recovery.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/greyward-migrate-protected-dms-shell --pending-upgrade
+Environment=LC_ALL=C
+UMask=0077
+TimeoutStartSec=420

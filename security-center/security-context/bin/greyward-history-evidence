@@ -1,6 +1,11 @@
 #!/usr/bin/python3 -I
 from sys import path
 
+# Never acquire the service name before the dedicated policy is active.
+with open("/proc/self/attr/current", encoding="ascii") as context:
+    if context.read().split(":")[2:3] != ["greyward_history_t"]:
+        raise SystemExit("History requires its dedicated SELinux domain")
+
 path.insert(0, "/usr/lib/greyward-security-context")
 
 from greyward_security_context.history_evidence import serve

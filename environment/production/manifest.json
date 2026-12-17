@@ -2,8 +2,8 @@
   "schema": "greyward.production-system/v1",
   "status": "active-development",
   "release": {
-    "version": "0.5.8",
-    "codename": "Sophon"
+    "version": "0.6.0",
+    "codename": "Cicada"
   },
   "runtime": {
     "compositor": "labwc",

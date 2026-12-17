@@ -30,7 +30,8 @@ esac
 
 readonly runtime="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 readonly request="$runtime/greyward-security-center-navigation"
-mkdir -p "$runtime"
+[[ "$runtime" == /* && -d "$runtime" && ! -L "$runtime" && -O "$runtime" ]] || exit 73
+[[ $(stat -c %a -- "$runtime") == 700 ]] || exit 73
 tmp=$(mktemp "$request.XXXXXX")
 trap 'rm -f "$tmp"' EXIT
 if [[ ( "$page" == "threats" || "$page" == "history" || "$page" == "activity" ) && -n "$event_id" ]]; then
@@ -44,6 +45,5 @@ chmod 0600 "$tmp"
 mv -f "$tmp" "$request"
 trap - EXIT
 
-if ! pgrep -u "$(id -u)" -x greyward-security-center >/dev/null 2>&1; then
-    nohup /usr/bin/greyward-security-center-launch >/tmp/greyward-security-center-launch.log 2>&1 </dev/null &
-fi
+# A live instance consumes the request. The kernel lock resolves racing launches.
+nohup /usr/bin/greyward-security-center-launch >/dev/null 2>&1 </dev/null &

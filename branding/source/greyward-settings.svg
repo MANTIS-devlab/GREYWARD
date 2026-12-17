@@ -1,8 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
- <title>GREYWARD Settings</title>
- <defs><linearGradient id="body" x2=".8" y2="1"><stop stop-color="#303C47"/><stop offset="1" stop-color="#0B0D10"/></linearGradient><linearGradient id="silver" x2=".8" y2="1"><stop stop-color="#EDF1F4"/><stop offset="1" stop-color="#8D9EAC"/></linearGradient></defs>
- <rect x="13" y="13" width="102" height="102" rx="24" fill="url(#body)" stroke="#768A99" stroke-width="1.5"/>
- <path d="m57 27 14 0 3 11 8 5 11-3 7 12-8 8v9l8 8-7 12-11-3-8 5-3 11H57l-3-11-8-5-11 3-7-12 8-8v-9l-8-8 7-12 11 3 8-5Z" fill="url(#silver)"/>
- <circle cx="64" cy="64" r="18" fill="#111A22" stroke="#718A9C" stroke-width="2"/>
- <circle cx="64" cy="64" r="8" fill="#95AFC2"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 128 128">
+  <title>GREYWARD Settings</title>
+  <defs>
+    <linearGradient id="silver" x2="0" y2="1"><stop offset="0" stop-color="#f8fafb"/><stop offset="0.5" stop-color="#c1cdd4"/><stop offset="1" stop-color="#8799a6"/></linearGradient>
+    <linearGradient id="steel" x2="0" y2="1"><stop offset="0" stop-color="#506673"/><stop offset="0.5" stop-color="#2b3c4a"/><stop offset="1" stop-color="#162531"/></linearGradient>
+    <linearGradient id="machined" x2=".6" y2="1"><stop offset="0" stop-color="#aebdc6"/><stop offset="0.25" stop-color="#e9edee"/><stop offset="0.5" stop-color="#b4c3ce"/><stop offset="0.75" stop-color="#728695"/><stop offset="1" stop-color="#c4cfd4"/></linearGradient>
+  </defs>
+  <path fill-rule="evenodd" d="M50.4 22.2 56.4 20.7 57.3 9.4 70.7 9.4 71.6 20.7 77.6 22.2 83.3 24.5 90.7 15.9 101.5 23.8 95.7 33.4 99.6 38.1 102.8 43.3 113.8 40.8 118 53.5 107.6 57.9 108 64 107.6 70.1 118 74.5 113.8 87.2 102.8 84.7 99.6 89.9 95.7 94.6 101.5 104.2 90.7 112.1 83.3 103.5 77.6 105.8 71.6 107.3 70.7 118.6 57.3 118.6 56.4 107.3 50.4 105.8 44.7 103.5 37.3 112.1 26.5 104.2 32.3 94.6 28.4 89.9 25.2 84.7 14.2 87.2 10 74.5 20.4 70.1 20 64 20.4 57.9 10 53.5 14.2 40.8 25.2 43.3 28.4 38.1 32.3 33.4 26.5 23.8 37.3 15.9 44.7 24.5Z M64 30A34 34 0 1 0 64 98A34 34 0 1 0 64 30Z" stroke="#465b69" stroke-width="2" stroke-linejoin="round" fill="url(#machined)"/>
+  <circle cx="64" cy="64" r="29" fill="none" stroke="url(#steel)" stroke-width="12"/>
+  <circle cx="64" cy="64" r="20" fill="none" stroke="url(#silver)" stroke-width="10"/>
 </svg>

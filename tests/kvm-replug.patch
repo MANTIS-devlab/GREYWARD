@@ -1,0 +1,47 @@
+--- a/src/main.c
++++ b/src/main.c
+@@ -17,4 +17,20 @@
+ #include "translate.h"
+ #include "menu/menu.h"
++#include "output-virtual.h"
++
++/* Disposable headless test only. Simulate connector removal, not DPMS. */
++static int
++test_hotplug(int signo, void *data)
++{
++	int index = signo - SIGRTMIN;
++	const char *name = (index % 2) ? "HEADLESS-2" : "HEADLESS-1";
++
++	if (index < 2) {
++		output_virtual_remove(name);
++	} else {
++		output_virtual_add(name, NULL);
++	}
++	return 0;
++}
+ 
+ /*
+@@ -170,2 +186,9 @@
+ {
++	sigset_t mask;
++	sigemptyset(&mask);
++	for (int sig = SIGRTMIN; sig < SIGRTMIN + 4; ++sig) {
++		sigaddset(&mask, sig);
++	}
++	if (sigprocmask(SIG_BLOCK, &mask, NULL))
++		return 1;
+ 	char *startup_cmd = NULL;
+@@ -294,1 +317,5 @@
++	for (int sig = SIGRTMIN; sig < SIGRTMIN + 4; ++sig) {
++		wl_event_loop_add_signal(server.wl_event_loop, sig, test_hotplug, NULL);
++	}
++
+ 	wl_display_run(server.wl_display);
+--- a/src/output-virtual.c
++++ b/src/output-virtual.c
+@@ -54,2 +54,3 @@
++	bool large = output_name && !strcmp(output_name, "HEADLESS-1");
+-	struct wlr_output *wlr_output = wlr_headless_add_output(
++	struct wlr_output *wlr_output = wlr_headless_add_output(
+-		server.headless.backend, 1920, 1080);
++		server.headless.backend, large ? 2560 : 1920, large ? 1440 : 1080);

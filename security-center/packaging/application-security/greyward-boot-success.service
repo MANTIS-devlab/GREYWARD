@@ -2,12 +2,15 @@
 Description=Confirm a protected GREYWARD desktop before recording GRUB boot success
 ConditionVirtualization=!container
 ConditionPathExists=/boot/grub2/grubenv
-ConditionPathExists=!/run/greyward-boot-success/done
 After=systemd-logind.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/python3 -I -B /usr/share/greyward-application-security/desktop/boot_success.py
+# A skipped condition leaves the timer armed. Retain the successful
+# job (without a process) to stop OnUnitInactiveSec for this boot.
+RemainAfterExit=yes
+ExecCondition=/usr/bin/python3 -I -B /usr/share/greyward-application-security/desktop/boot_success.py
+ExecStart=/usr/bin/test -f /run/greyward-boot-success/done
 RuntimeDirectory=greyward-boot-success
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes

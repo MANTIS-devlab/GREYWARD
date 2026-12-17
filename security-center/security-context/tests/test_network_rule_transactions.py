@@ -34,6 +34,15 @@ class RuleTransactionsTests(unittest.TestCase):
         self.assertEqual(result['revision'], 1)
         self.assertEqual(self.store.read()['rules'][0]['uid'], 1000)
 
+    def test_review_does_not_follow_executable_replacement(self):
+        from unittest.mock import patch
+        self.manager.resolve_executable = lambda path:path
+        with patch('greyward_security_context.network_rule_transactions.grant_generation', return_value='a'*64):
+            preview = self.manager.prepare(1000,self.request(action='allow'))
+        with self.assertRaises(PolicyError):
+            self.manager.apply(1000,preview['transaction'],lambda *_:None)
+        self.assertFalse(self.store.read()['rules'])
+
     def test_authentication_failure_does_not_write(self):
         preview = self.manager.prepare(1000, self.request())
         def deny(*args):
@@ -49,6 +58,12 @@ class RuleTransactionsTests(unittest.TestCase):
         self.manager.apply(1000, preview['transaction'], lambda *args: None)
         with self.assertRaises(PolicyError):
             self.manager.apply(1000, preview['transaction'], lambda *args: None)
+
+    def test_cancelled_previews_release_capacity(self):
+        for _ in range(40):
+            preview = self.manager.prepare(1000, self.request())
+            self.manager.cancel(1000, preview['transaction'])
+        self.assertFalse(self.manager.pending)
 
     def test_expired_and_cancelled_reviews_refused(self):
         for expired in (True, False):
@@ -74,6 +89,18 @@ class RuleTransactionsTests(unittest.TestCase):
         with self.assertRaises(PolicyError):
             self.manager.apply(1000, preview['transaction'], concurrent_change)
         self.assertEqual(self.store.read()['rules'], [])
+
+    def test_same_revision_replacement_invalidates_review_and_undo(self):
+        saved = self.approve()
+        preview = self.manager.prepare(1000, self.request())
+        latest = self.store.read()
+        latest['default_action'] = 'deny'
+        self.store.path.write_text(json.dumps(latest))
+        with self.assertRaises(PolicyError):
+            self.manager.apply(1000, preview['transaction'], lambda *_:None)
+        with self.assertRaises(PolicyError):
+            self.manager.prepare(1000, dict(provider='application', revision=1, undo=saved['undo']))
+        self.assertEqual(self.store.read(), latest)
 
     def test_generic_import_cannot_create_dns_or_threat_exception(self):
         for additions in ({'tier': 'THREAT_EXCEPTION'}, {'ports': '53', 'action': 'allow', 'dns_exception': True}):

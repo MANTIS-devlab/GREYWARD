@@ -4,7 +4,7 @@ After=systemd-tmpfiles-setup.service network-pre.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/python3 -I -B /usr/lib/greyward-security-context/greyward-network-flows
+ExecStart=/usr/lib/greyward-security-context/greyward-network-flows
 Restart=on-failure
 RestartSec=4s
 User=root

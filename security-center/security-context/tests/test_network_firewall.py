@@ -145,6 +145,24 @@ class FirewallTransactionsTests(unittest.TestCase):
         self.assertTrue(mdns['runtime'] and not mdns['permanent'])
         self.assertFalse(any('8443' in r['value'] for r in rows))
 
+    def test_interrupted_revocation_does_not_reopen_access(self):
+        manager = self.manager()
+        self.firewall.replace([], [self.rule])
+        with manager.store.locked() as policy:
+            policy['rules'] = [self.rule]
+            policy['firewall_pending'] = {'native_before': self.firewall.capture([self.rule], [])}
+            manager.store.write(policy, 0)
+        self.firewall.replace([self.rule], [])
+        restarted = RuleManager(PolicyStore(manager.store.path), self.firewall)
+        restarted.recover()
+        restarted.recover()
+        self.assertEqual(self.firewall.runtime.rules, self.original_runtime)
+        self.assertEqual(self.permanent.rules, self.original_permanent)
+        with patch.object(self.firewall, 'external', return_value={}):
+            result = restarted.listing(1000, {'provider':'incoming'})
+        self.assertEqual(result['rules'][0]['state'], 'DISABLED')
+        self.assertIn('interrupted', result['detail'])
+
     def test_journal_recovers_an_interrupted_apply(self):
         manager = self.manager()
         native_before = self.firewall.capture([], [self.rule])

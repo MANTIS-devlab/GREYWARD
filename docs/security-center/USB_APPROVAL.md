@@ -6,6 +6,29 @@ kernel authorization, an on-disk USBGuard rule and matching-alert removal.
 Unapproved devices remained blocked and SELinux remained Enforcing. This is
 installed-system evidence, not clean-ISO, reboot or reconnect acceptance.
 
+The desktop helper requires a UTF-8 locale for the protected Qt dialog.
+Keep LC_ALL=C.UTF-8 in the fixed environment. A Qt locale diagnostic
+on the reply channel invalidates the response even after a successful
+authorization. Reject malformed replies and refresh live state. The client
+domain needs directory search on the workflow parent to reach the socket.
+
+## Security Center review
+
+Open **System & devices → Devices** and refresh after connecting a device.
+Check every function it advertises. For example, a drive that also presents
+a keyboard can send input. A device name can be copied. A saved rule is
+a match against descriptors, not proof of hardware origin.
+
+- **Allow once** requests access to this attachment only. **Always allow**
+  also requests a device rule and requires a device ID plus a serial or
+  device hash. The dialog shows the affected functions before authorization.
+- **Allowed now** describes observed access without a confirmed matching
+  allow rule. The other allowed labels distinguish a device rule from a
+  general rule. A blocked device remains blocked even when seen previously.
+- Local history may be unavailable while live connections are visible.
+  Reconnects, policy changes and service restarts can invalidate a review.
+  Refresh before retrying an uncertain result. History cannot grant access.
+
 ## Enforcement and corrections
 
 The ordinary taskbar invokes the fixed `greyward-usbguard-approval` client in

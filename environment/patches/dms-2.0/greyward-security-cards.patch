@@ -1,0 +1,49 @@
+--- a/quickshell/dms/Modules/Notifications/Popup/NotificationPopup.qml
++++ b/quickshell/dms/Modules/Notifications/Popup/NotificationPopup.qml
+@@ -207,9 +207,16 @@
+     WlrLayershell.exclusiveZone: -1
+     WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+     color: "transparent"
+-    readonly property real contentImplicitWidth: screen ? Math.min(NotificationMetrics.popupWidth, Math.max(NotificationMetrics.popupMinWidth, screen.width * NotificationMetrics.popupScreenRatio)) : NotificationMetrics.popupWidth
++    // Rendering extension only. The daemon joins a native delivery to the
++    // current Security Context projection. Never bind controls to hints.
++    readonly property var securityClient: PluginService.pluginDaemonInstances?.greywardSecure ?? null
++    readonly property var securityEvent: SettingsData.notificationPopupPrivacyMode || !securityClient?.noticeFor
++        ? null : securityClient.noticeFor(notificationData)
++    readonly property bool customNotice: securityEvent !== null && securityLoader.status === Loader.Ready
++    readonly property real noticeHeight: customNotice ? securityLoader.implicitHeight : notificationCard.targetHeight
++    readonly property real contentImplicitWidth: customNotice ? Math.max(1, Math.min(506, (screen?.width ?? 540) - 32)) : screen ? Math.min(NotificationMetrics.popupWidth, Math.max(NotificationMetrics.popupMinWidth, screen.width * NotificationMetrics.popupScreenRatio)) : NotificationMetrics.popupWidth
+     readonly property real timeoutRailClearance: SettingsData.notificationShowTimeoutBar && notificationData?.timer?.interval > 0 ? Theme.spacingS : 0
+-    readonly property real contentImplicitHeight: Math.min(notificationCard.targetHeight + content.cardInset * 2 + timeoutRailClearance, (screen?.height ?? NotificationMetrics.centerMaxHeight) * NotificationMetrics.screenHeightRatio)
++    readonly property real contentImplicitHeight: Math.min(win.noticeHeight + content.cardInset * 2 + timeoutRailClearance, (screen?.height ?? NotificationMetrics.centerMaxHeight) * NotificationMetrics.screenHeightRatio)
+     readonly property real targetAlignedHeight: Theme.px(Math.max(0, contentImplicitHeight), dpr)
+     readonly property real renderedAlignedHeight: heightMotion.value
+     property real allocatedAlignedHeight: targetAlignedHeight
+@@ -710,11 +717,26 @@
+                 DFlickable {
+                     anchors.fill: parent
+                     anchors.bottomMargin: win.timeoutRailClearance
+-                    contentHeight: notificationCard.targetHeight
++                    contentHeight: win.noticeHeight
+                     clip: true
+ 
++                    Loader {
++                        id: securityLoader
++                        active: !!win.securityEvent && !!win.securityClient?.noticeSource
++                        source: active ? win.securityClient.noticeSource : ""
++                        width: parent.width
++                        visible: win.customNotice
++                        onLoaded: {
++                            item.popup = true;
++                            item.provider = Qt.binding(() => win.securityClient);
++                            item.entry = Qt.binding(() => win.securityEvent ?? ({}));
++                            item.fresh = Qt.binding(() => !win.exiting && !!win.securityClient?.freshnessLeaseValid);
++                            item.closeRequested.connect(win.dismissPopupReliably);
++                        }
++                    }
+                     NotificationCard {
+                         id: notificationCard
++                        visible: !win.customNotice
+                         surfaceColor: Theme.notificationFloatingSurface
+                         chipColor: Theme.notificationChipSurface
+                         width: parent.width

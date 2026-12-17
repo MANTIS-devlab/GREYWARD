@@ -142,11 +142,15 @@ behavior. The additional `dark-pastel.json`, `paraiso-dark.json`, `seti.json`,
 and `vibrant-ink.json` schemes are selectable but do not change the active
 theme. Fresh installs consume this exact dconf payload.
 
+Older media could install the bundled Git prompt helper without execute
+permission. Session 54 restores mode 0755 on upgrade only for the root-owned,
+single-link 0644 v1.5.4 Linux x86-64 binary matching the pinned upstream
+payload. It never downloads or starts code during migration. The offline
+builder verifies the upstream archive and fresh provisioning sets the mode.
+
 Black Box opens directly into the captured GREYWARD Oh My Zsh/Powerlevel10k
-state. The canonical shell files are `zsh/zshrc` (SHA-256
-`4db86514da187b6d55f15368c3fcc8baf1591fd884170a4b8ed30ab6c080ea5a`) and
-`zsh/p10k.zsh` (SHA-256
-`d832b4a9ef8d8babd9e2f35dc208222263d9312cf517982c1e37bd10dce106b3`). The
+state. The canonical shell files are [zsh/zshrc](zsh/zshrc) and
+[zsh/p10k.zsh](zsh/p10k.zsh). The
 prompt uses Oh My Zsh's `powerlevel10k/powerlevel10k` theme, the `git` plugin,
 Nerd Font glyph mode, the current directory on the left, the current user on
 the right, no icon padding, and no proactive directory shortening. Existing
@@ -167,21 +171,36 @@ update prompt. The production P10K file is the exact wizard-generated
 `nerdfont-complete` configuration captured from the reference terminal, and
 the image installs the matching Fedora Nerd Font package before first login.
 
-Each new Black Box interactive session also renders the GREYWARD
-terminal brief from `/usr/local/libexec/greyward-terminal-brief`. The renderer
-reads only cheap local files and system metadata. It shows the Fedora release,
-kernel, uptime, memory use, shell, and
-hostname. It does not display Security Center posture, network, DNS, profile,
-firewall, or update-provider details at shell startup. It never calls D-Bus,
-DNF, OpenSnitch, NetworkManager, Secure DNS, or another network/provider
-service during shell startup. The canonical
-desktop and Labwc/Hyprland launchers set `GREYWARD_TERMINAL_BRIEF=1`, so the
-first Black Box window does not depend on `TERM_PROGRAM` timing. Nested shells,
-non-interactive shells, and SSH sessions do not show the brief. Every new
-interactive terminal receives the full card, including terminals spawned from
-an existing terminal.
-Its startup card is an ASCII-safe GREYWARD wordmark and aligned local-system
-summary, so no image renderer or font-dependent glyph is needed at launch.
+### Terminal and Bazaar window controls
+
+The installer uses `blackbox/gtk.css` for the first account and new profiles.
+The host stylesheet targets only Black Box's main window. Bazaar gets the
+same Labwc colors in its private Flatpak profile at
+`.var/app/io.github.kolunmi.Bazaar/config/gtk-4.0/gtk.css`. Both files are
+optional defaults. The installer skips existing styles and symlinks independently.
+GTK draws the native icons and handles input. After an upgrade, quit both
+apps fully, reopen them and check the normal and maximized title bars.
+Other GTK apps should keep their own colors.
+
+### Terminal welcome
+
+Each interactive GREYWARD Zsh terminal shows the MANTIS SYSTEM signature
+and an ASCII rendering of the split GREYWARD mark before Powerlevel10k
+redirects output. A new tab or window gets its own banner. A nested shell on
+the same terminal, a command string and redirected output stay silent.
+The protected Administration shell has its own startup path.
+
+Provisioning retains the production manifest at
+`/usr/share/greyward/production.json`. Its release version and codename
+identify the installed GREYWARD image. Fedora's version comes from the
+running OS. Earlier installations without the manifest show `unknown`.
+
+The Security Center section is a snapshot at launch. It reads the session's
+`greyward-security-shell-summary.json` once for overall posture, network
+protection, DNS policy, malware status and USB decisions. Missing, invalid
+or expired data shows Unavailable or Stale. This user-owned summary is
+informational and never grants access. No provider starts or network requests
+are needed. Narrow terminals use compact artwork. Set `NO_COLOR` for plain text.
 
 The production desktop installs only the two supplied GREYWARD wallpapers from
 `branding/wallpaper/` into `/usr/share/backgrounds/greyward/`. DMS receives a

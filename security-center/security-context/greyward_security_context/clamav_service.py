@@ -25,6 +25,18 @@ class ClamAvScan(dbus.service.Object):
         self._read_workers = ThreadPoolExecutor(max_workers=3, thread_name_prefix='scan-read')
         self._read_slots = threading.BoundedSemaphore(8)
         self._legacy_slot = threading.BoundedSemaphore(1)
+        GLib.timeout_add_seconds(30, self.manager.cleanup_transfers)
+
+    @staticmethod
+    def _administrator(uid):
+        if uid == 0:
+            return True
+        try:
+            account = pwd.getpwuid(uid)
+            wheel = grp.getgrnam("wheel")
+            return account.pw_gid == wheel.gr_gid or account.pw_name in wheel.gr_mem
+        except (KeyError, OSError):
+            return False
 
     def _defer(self, work, reply, *, legacy=False):
         # At most one compatibility waiter; the other workers serve properties.
@@ -107,9 +119,7 @@ class ClamAvScan(dbus.service.Object):
             if mode != 'SYSTEM':
                 value = self.manager.start(mode, request.get('paths') or [], owner_uid=uid, background=request.get("background") is True)
             else:
-                account = pwd.getpwuid(uid)
-                wheel = grp.getgrnam('wheel')
-                if uid != 0 and account.pw_gid != wheel.gr_gid and account.pw_name not in wheel.gr_mem:
+                if not self._administrator(uid):
                     raise PermissionError("System scanning requires an administrator.")
                 value = self.manager.start(mode, [], owner_uid=uid, authorized_system=True)
             return value
@@ -151,20 +161,44 @@ class ClamAvScan(dbus.service.Object):
             return
         self._defer(lambda: {'state': 'AVAILABLE', 'items': self.manager.scan_infos(paths, owner_uid=uid)}, reply)
 
-    @dbus.service.method(BUS_NAME, in_signature='', out_signature='s', async_callbacks=('reply', 'failure'))
-    def GetClamAvStatus(self, reply, failure):
-        self._defer(clamav_status, reply)
+    @dbus.service.method(BUS_NAME, in_signature='', out_signature='s', sender_keyword='sender',
+                         async_callbacks=('reply', 'failure'))
+    def GetClamAvStatus(self, reply, failure, sender=None):
+        uid = self._uid(sender)
+        def status():
+            # Only engine evidence is shared by the cache.
+            value = dict(clamav_status())
+            try:
+                value["active_threats"] = self.manager.store.count_active_threats(uid)
+            except (OSError, TelemetryError):
+                value["active_threats"] = None
+            return value
+        self._defer(status, reply)
 
     @dbus.service.method(BUS_NAME, in_signature='', out_signature='s', sender_keyword='sender', async_callbacks=('reply', 'failure'))
     def GetFileSecuritySummary(self, reply, failure, sender=None):
         uid = self._uid(sender)
         self._defer(lambda: self._summary(uid), reply)
 
+    @dbus.service.method(BUS_NAME, in_signature='s', out_signature='s', sender_keyword='sender',
+                         async_callbacks=('reply', 'failure'))
+    def ReviewDetection(self, payload, reply, failure, sender=None):
+        uid = self._uid(sender)
+        if len(payload) > 512 or not self._administrator(uid):
+            reply(json.dumps({"state": "DENIED"}))
+            return
+        def review():
+            try:
+                return self.manager.review_detection(json.loads(payload), uid)
+            except (OSError, ValueError, TelemetryError) as error:
+                return {"state":"REFUSED", "detail":str(error)[:200]}
+        self._defer(review, reply)
+
     def _summary(self, uid):
         try:
             scans = self.manager.reconcile_interrupted_scans(32, owner_uid=uid)
             active = next((item for item in scans if item.get('state') in {'QUEUED', 'SCANNING', 'FINALIZING'}), None)
-            value = {'schema': 'greyward.file-security/v1', 'state': 'AVAILABLE', 'active_scan': active, 'latest_scan': scans[0] if scans else None, 'recent_scans': scans[:8], 'detections': self.manager.detections(limit=128, owner_uid=uid), 'detection_review_count': self.manager.store.count_file_detections_for_review(uid), 'activity': self.manager.activity(128, owner_uid=uid), 'clamav': clamav_status()}
+            value = {'schema': 'greyward.file-security/v1', 'state': 'AVAILABLE', 'administrator': self._administrator(uid), 'active_scan': active, 'latest_scan': scans[0] if scans else None, 'recent_scans': scans[:8], 'detections': self.manager.detections(limit=128, owner_uid=uid), 'detection_review_count': self.manager.store.count_file_detections_for_review(uid), 'activity': self.manager.activity(128, owner_uid=uid), 'clamav': clamav_status()}
         except (OSError, TelemetryError) as error:
             value = {'schema': 'greyward.file-security/v1', 'state': 'UNAVAILABLE', 'active_scan': None, 'latest_scan': None, 'detections': [], 'activity': [], 'detail': str(error)[:240]}
         return value

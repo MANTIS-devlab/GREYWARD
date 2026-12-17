@@ -57,7 +57,8 @@ function card(section, presentation, fresh, available) {
         const review = pending.length > 0 || ["WARNING", "ACTION"].includes(severity) || token(presentation.posture) === "REVIEW_NEEDED";
         result.signal = critical ? "critical" : review ? "warning" : result.tone === "positive" ? "positive" : "unknown";
         result.value = presentation.label || "Status unavailable";
-        const newFinding = result.tone === "positive" && result.signal !== "positive";
+        const newFinding = result.signal !== "positive"
+            && ["SECURE", "PROTECTED"].includes(token(result.value));
         if (newFinding) result.value = critical ? "Threat needs attention" : "Review needed";
         result.detail = newFinding
             ? pending.find(item => item.severity === (critical ? "CRITICAL" : "ACTION"))?.detail
@@ -67,7 +68,7 @@ function card(section, presentation, fresh, available) {
         if (devices) result.rows.push({label:"USB protection", value:devices.value, tone:detailTone(devices)});
         result.rows.push({label:"Attention", value:pending.length ? String(pending.length) + " to review" : "No pending items", tone:pending.length ? "warning" : "info"});
         const activity = (presentation.activity || []).filter(function(item) { return ["camera", "microphone", "screen"].includes(item.kind); });
-        result.rows.push({label:"Privacy activity", value:activity.length ? String(activity.length) + " active indicators" : "No active indicators", tone:"info"});
+        result.rows.push({label:"Privacy activity", value:activity.length ? String(activity.length) + (activity.length === 1 ? " active indicator" : " active indicators") : "No active indicators", tone:"info"});
     } else if (section === "network") {
         const firewall = detail(presentation, "Firewall"), apps = detail(presentation, "Network protection"), dns = detail(presentation, "Secure DNS");
         const dnsState = token(dns && Object.prototype.hasOwnProperty.call(dns, "state") ? dns.state : dns?.value);
@@ -97,7 +98,7 @@ function card(section, presentation, fresh, available) {
         result.tone = failure ? "critical" : "warning";
         result.signal = failure ? "critical" : restart ? "warning" : operation ? "busy" : available ? "warning" : "unknown";
         result.value = current?.id === "updates-security" ? "Updates available" : current?.title || "Check updates";
-        result.detail = current?.detail || "Open Update Center for available updates and the last check.";
+        result.detail = current?.detail || "See available updates and when GREYWARD last checked.";
         result.rows = [{label:"Update status", value:operation ? operation.title : failure ? "Could not finish" : "Review in Update Center", tone:failure ? "critical" : "info"}];
         // The summary has no idle update count/last-check result. Do not invent
         // a number, progress bar or an Up to date state from overall posture.

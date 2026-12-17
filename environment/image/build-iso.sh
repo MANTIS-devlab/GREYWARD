@@ -12,7 +12,7 @@ usage() {
 Usage: environment/image/build-iso.sh --base-iso FILE --output FILE \
   --branding-rpm FILE --dms-rpm FILE --session-rpm FILE --files-rpm FILE --swappy-rpm FILE --intelligence-rpm FILE --security-rpm FILE --security-rpm FILE \
   --security-build-manifest FILE --security-source-root DIRECTORY --production-rpm FILE... \
-  --enrollment-rpm FILE --enrollment-rpm FILE \
+  --enrollment-rpm FILE --enrollment-rpm FILE [--office-source-root VERIFIED-REPO] --office-rpm FILE... \
   --baseline FILE --base-sha256 SHA256 [--dms-candidate] \
   [--mailcraft-repo DIRECTORY --mailcraft-key-sha256 SHA256]
 
@@ -34,6 +34,7 @@ security_rpms=()
 production_rpms=()
 enrollment_rpms=()
 office_rpms=()
+office_root="$repo_root"
 mailcraft_args=()
 branding_rpm=''
 dms_rpm=''
@@ -62,6 +63,7 @@ while (($#)); do
   case "$1" in
     --mailcraft-repo|--mailcraft-key-sha256) (($# >= 2)) || exit 2; mailcraft_args+=("$1" "$2"); shift 2 ;;
     --dms-candidate) dms_candidate=true; shift ;;
+    --office-source-root) (($# >= 2)) || exit 2; office_root=$(realpath -e "$2"); shift 2 ;;
     --office-rpm) (($# >= 2)) || exit 2; office_rpms+=("$(realpath -e "$2")"); shift 2 ;;
     --enrollment-rpm) (($# >= 2)) || exit 2; enrollment_rpms+=("$(realpath -e "$2")"); shift 2 ;;
     --baseline) (($# >= 2)) || exit 2; baseline=$(realpath -e "$2"); shift 2 ;;
@@ -231,6 +233,7 @@ cleanup() { rm -rf "$stage" "$iso_tree" "$branding_root" "$publication"; }
 trap cleanup EXIT
 
 staging_args=(
+  --office-source-root "$office_root"
   --output "$stage/production"
   --branding-rpm "$branding_rpm"
   --dms-rpm "$dms_rpm"
@@ -327,7 +330,7 @@ bash "$stage_validator" "$stage/production"
 python3 "$repo_root/environment/image/verify-software-inputs.py" \
   --repo "$repo_root" --stage "$stage/production"
 python3 "$repo_root/packaging/greyward-office/verify-inputs.py" \
-  --repo "$repo_root" --stage "$stage/production"
+  --repo "$office_root" --stage "$stage/production"
 python3 "$repo_root/packaging/greyward-office/stage-channel.py" \
   --repo "$repo_root" --offline "$stage/production/offline" --verify --require-published
 
@@ -393,7 +396,7 @@ bash "$stage_validator" "$publication/production"
 python3 "$repo_root/environment/image/verify-software-inputs.py" \
   --repo "$repo_root" --stage "$publication/production"
 python3 "$repo_root/packaging/greyward-office/verify-inputs.py" \
-  --repo "$repo_root" --stage "$publication/production"
+  --repo "$office_root" --stage "$publication/production"
 python3 "$repo_root/packaging/greyward-office/stage-channel.py" \
   --repo "$repo_root" --offline "$publication/production/offline" --verify --require-published
 # Exercise the same recursive copy boundary used by Anaconda. This catches a

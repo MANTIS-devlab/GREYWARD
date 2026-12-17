@@ -16,6 +16,8 @@ import json
 import os
 import re
 import sqlite3
+import stat
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -44,7 +46,7 @@ DEFAULT_DB_PATH = Path("/var/lib/greyward/telemetry/events.sqlite3")
 DEFAULT_USER_DB_ROOT = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "greyward" / "telemetry"
 DEFAULT_USER_DB_PATH = DEFAULT_USER_DB_ROOT / "events.sqlite3"
 DEFAULT_ROOT_SPOOL_PATH = Path("/run/greyward-security-context/telemetry-events.jsonl")
-INBOUND_SPOOL_PATH = DEFAULT_ROOT_SPOOL_PATH.with_name("inbound-network.jsonl")
+INBOUND_SPOOL_PATH = Path("/run/greyward-inbound-evidence/inbound-network.jsonl")
 FLOW_SPOOL_PATH = Path("/run/greyward-flow-evidence/flows.jsonl")
 FLOW_STATUS_PATH = FLOW_SPOOL_PATH.with_suffix(".status.json")
 
@@ -337,19 +339,118 @@ def import_root_spool(store: "TelemetryStore" | None = None, path: Path | str | 
     return {"state": "AVAILABLE", "imported": imported, "invalid": invalid}
 
 
+def _review_boot():
+    # Older readers must never honor a lease without its independent proof.
+    boot = boot_id()
+    return "witness-v1:" + boot if boot else None
+
+
+def _review_now():
+    try:
+        return time.clock_gettime(time.CLOCK_BOOTTIME)
+    except (AttributeError, OSError):
+        return None
+
+
+def _lease_token(fields):
+    return hashlib.sha256(json.dumps(list(fields), separators=(",", ":")).encode()).hexdigest()
+
+
+class _ReviewAuthority:
+    """Boot-local evidence independent of restorable telemetry. No paths or labels stored."""
+
+    def __init__(self, path):
+        self.root = Path("/run/greyward-file-security") if path == DEFAULT_DB_PATH else path.parent
+
+    def _path(self, uid):
+        if type(uid) is not int or not 0 <= uid < 2**32 - 1:
+            raise ValueError("Invalid review owner.")
+        return self.root / f".reviews-{uid}"
+
+    def _read(self, uid):
+        try:
+            fd = os.open(self._path(uid), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as stream:
+                info = os.fstat(fd)
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                        or info.st_mode & 0o077 or info.st_nlink != 1):
+                    return set()
+                data = stream.read(32 * 65 + 1)
+                if re.fullmatch(rb"(?:[a-f0-9]{64}\n){1,32}", data):
+                    return set(data.decode("ascii").splitlines())
+        except (OSError, ValueError):
+            pass
+        return set()
+
+    def confirms(self, *fields):
+        try:
+            return _lease_token(fields) in self._read(fields[1])
+        except (TypeError, ValueError):
+            return False
+
+    def reconcile(self, db, uid, *, issued=None):
+        # Caller holds BEGIN IMMEDIATE. Replace before SQLite commit. A crash
+        # can lose an exception but cannot reactivate one from an old snapshot.
+        target = self._path(uid)
+        previous = self._read(uid)
+        live = set()
+        for row in db.execute("SELECT * FROM file_review_leases WHERE owner_uid=?", (uid,)):
+            token = _lease_token(row)
+            if row["detection_id"] == issued or token in previous:
+                live.add(token)
+        if len(live) > 32:
+            raise ValueError("Review existing exceptions first.")
+        if not live:
+            target.unlink(missing_ok=True)
+        else:
+            fd, tmp = tempfile.mkstemp(dir=self.root, prefix=".review-")
+            try:
+                with os.fdopen(fd, "w", encoding="ascii") as stream:
+                    stream.writelines(token + "\n" for token in sorted(live))
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(tmp, target)
+            finally:
+                Path(tmp).unlink(missing_ok=True)
+        fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+_LEASE_CONFIRMED = """review_confirmed(detection_id,owner_uid,digest,signature,path,issued,expires,boot,started)"""
+CURRENT_REVIEWS = f"""(
+            SELECT d.*, g.expires AS allowed_until
+            FROM file_detections d LEFT JOIN (SELECT * FROM file_review_leases WHERE {_LEASE_CONFIRMED}) g ON
+                g.detection_id=d.detection_id AND g.owner_uid=d.owner_uid
+                AND g.boot=review_boot() AND g.started<=review_now()
+                AND review_now()<g.started+86400
+                AND g.digest=d.file_hash AND g.signature=d.detection_name AND g.path=d.original_path
+                AND d.state='DETECTED' AND d.quarantine_id IS NULL
+                AND datetime('now') BETWEEN datetime(g.issued) AND datetime(g.expires,'-1 second')
+                AND datetime(g.expires)<=datetime(g.issued,'+24 hours'))"""
+
+
 class TelemetryStore:
     """SQLite history with bounded writes and deterministic reads."""
 
     def __init__(self, path: Path | str | None = None, *, max_bytes: int = MAX_DB_BYTES):
         self.path = _database_path(path)
+        self._reviews = _ReviewAuthority(self.path)
         self.max_bytes = max(1024, int(max_bytes))
+        self._schema_ready = False
 
     def _connect(self) -> sqlite3.Connection:
+        connection = None
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             new_database = not self.path.exists()
             connection = sqlite3.connect(self.path, timeout=2)
             connection.row_factory = sqlite3.Row
+            connection.create_function("review_boot", 0, _review_boot, deterministic=True)
+            connection.create_function("review_confirmed", 9, self._reviews.confirms)
+            connection.create_function("review_now", 0, _review_now, deterministic=True)
             if new_database:
                 # Keep the fixed schema overhead small enough for tests and
                 # constrained installations to honor a reduced explicit
@@ -362,6 +463,7 @@ class TelemetryStore:
             connection.execute("PRAGMA synchronous=NORMAL")
             connection.execute("PRAGMA busy_timeout=2000")
             self._schema(connection)
+            self._schema_ready = True
             try:
                 os.chmod(self.path.parent, 0o750)
                 os.chmod(self.path, 0o640)
@@ -369,6 +471,8 @@ class TelemetryStore:
                 pass
             return connection
         except (OSError, sqlite3.Error) as error:
+            if connection is not None:
+                connection.close()
             raise TelemetryError(f"Telemetry storage is unavailable: {type(error).__name__}") from error
 
     def _connect_readonly(self) -> sqlite3.Connection:
@@ -377,6 +481,9 @@ class TelemetryStore:
         try:
             connection = sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)
             connection.row_factory = sqlite3.Row
+            connection.create_function("review_boot", 0, _review_boot, deterministic=True)
+            connection.create_function("review_confirmed", 9, self._reviews.confirms)
+            connection.create_function("review_now", 0, _review_now, deterministic=True)
             connection.execute("PRAGMA query_only=ON")
             connection.execute("PRAGMA busy_timeout=2000")
             return connection
@@ -499,6 +606,18 @@ class TelemetryStore:
                 last_error TEXT,
                 updated_at TEXT NOT NULL
             );
+            CREATE INDEX IF NOT EXISTS detection_lookup ON file_detections(file_hash, file_ref);
+            CREATE TABLE IF NOT EXISTS file_scan_matches (
+                operation_id TEXT NOT NULL, detection_id TEXT NOT NULL,
+                PRIMARY KEY(operation_id, detection_id)
+            ) WITHOUT ROWID;
+            CREATE TRIGGER IF NOT EXISTS prune_scan_matches AFTER DELETE ON file_scan_operations
+            BEGIN DELETE FROM file_scan_matches WHERE operation_id=OLD.operation_id; END;
+            CREATE TABLE IF NOT EXISTS file_review_leases (
+                detection_id TEXT PRIMARY KEY, owner_uid INTEGER NOT NULL,
+                digest TEXT NOT NULL, signature TEXT NOT NULL, path TEXT NOT NULL,
+                issued TEXT NOT NULL, expires TEXT NOT NULL, boot TEXT NOT NULL, started REAL NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS file_detection_actions (
                 action_id INTEGER PRIMARY KEY AUTOINCREMENT,
                 detection_id TEXT NOT NULL,
@@ -563,6 +682,16 @@ class TelemetryStore:
                     SELECT 1 FROM file_scan_operations AS o WHERE o.operation_id = d.operation_id AND o.owner_uid >= 0
                 )""")
                 connection.execute("CREATE INDEX IF NOT EXISTS file_detection_owner_time ON file_detections(owner_uid, updated_at DESC)")
+        # Retire unbounded legacy suppressions. Keep their audit history.
+        if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='file_review_grants'").fetchone():
+            with connection:
+                connection.execute("DROP TRIGGER IF EXISTS revoke_file_review")
+                connection.execute("DROP TABLE IF EXISTS file_review_grants")
+        connection.execute("""CREATE TRIGGER IF NOT EXISTS revoke_file_review_lease AFTER UPDATE ON file_detections
+            WHEN NEW.state != 'DETECTED' OR NEW.quarantine_id IS NOT NULL
+              OR NEW.owner_uid IS NOT OLD.owner_uid OR NEW.original_path IS NOT OLD.original_path
+              OR NEW.file_hash IS NOT OLD.file_hash OR NEW.detection_name IS NOT OLD.detection_name
+            BEGIN DELETE FROM file_review_leases WHERE detection_id=NEW.detection_id; END;""")
         connection.execute("CREATE INDEX IF NOT EXISTS events_session_time ON events(session_id, occurred_at DESC)")
         connection.execute("CREATE INDEX IF NOT EXISTS events_operation ON events(operation_id, occurred_at DESC)")
         connection.execute("CREATE INDEX IF NOT EXISTS events_transaction ON events(transaction_id, occurred_at DESC)")
@@ -792,8 +921,9 @@ class TelemetryStore:
                 # quarantine records until the object is explicitly handled;
                 # old completed history is safe to age out.
                 cutoff = connection.execute("SELECT datetime(?, '-30 days')", (now or stamp(),)).fetchone()[0]
+                connection.execute("DELETE FROM file_review_leases WHERE boot IS NOT review_boot() OR review_now()>=started+86400 OR datetime(expires)<=datetime('now')")
                 connection.execute("DELETE FROM file_detection_actions WHERE datetime(occurred_at) < datetime(?)", (cutoff,))
-                connection.execute("DELETE FROM file_detections WHERE state IN ('RESTORED','DELETED') AND datetime(updated_at) < datetime(?)", (cutoff,))
+                connection.execute("DELETE FROM file_detections WHERE state = 'DELETED' AND datetime(updated_at) < datetime(?)", (cutoff,))
                 connection.execute("DELETE FROM file_scan_operations WHERE ended_at IS NOT NULL AND datetime(ended_at) < datetime(?)", (cutoff,))
                 connection.execute(
                     """DELETE FROM file_detection_actions WHERE action_id NOT IN
@@ -806,7 +936,7 @@ class TelemetryStore:
                 )
                 connection.execute(
                     """DELETE FROM file_detections WHERE detection_id NOT IN
-                    (SELECT detection_id FROM file_detections WHERE state IN ('RESTORED','DELETED') ORDER BY updated_at DESC LIMIT ?) AND state IN ('RESTORED','DELETED')""",
+                    (SELECT detection_id FROM file_detections WHERE state = 'DELETED' ORDER BY updated_at DESC LIMIT ?) AND state = 'DELETED'""",
                     (MAX_FILE_DETECTIONS,),
                 )
             while self._size_bytes() > self.max_bytes:
@@ -815,7 +945,7 @@ class TelemetryStore:
                 ).fetchall()
                 if not row:
                     file_rows = connection.execute(
-                        "SELECT detection_id FROM file_detections WHERE state IN ('RESTORED','DELETED') ORDER BY updated_at ASC, detection_id ASC LIMIT 64"
+                        "SELECT detection_id FROM file_detections WHERE state = 'DELETED' ORDER BY updated_at ASC, detection_id ASC LIMIT 64"
                     ).fetchall()
                     if file_rows:
                         with connection:
@@ -1178,7 +1308,48 @@ class TelemetryStore:
         finally:
             connection.close()
 
-    def upsert_file_detection(self, value: Mapping[str, Any], *, owner_uid: int | None = None) -> dict[str, Any]:
+    def begin_file_delete(self, record):
+        """Commit intent before unlink so an interrupted delete can be resumed."""
+        db = self._connect()
+        try:
+            db.execute("PRAGMA synchronous=FULL")
+            with db:
+                changed = db.execute("""UPDATE file_detections SET state='DELETE_PENDING', updated_at=?
+                    WHERE detection_id=? AND quarantine_id=? AND owner_uid IS ? AND state=?""",
+                    (stamp(), record["detection_id"], record["quarantine_id"], record.get("owner_uid"), record["state"]))
+                if changed.rowcount != 1:
+                    raise TelemetryError("The quarantine state changed. Refresh and retry.")
+        except sqlite3.Error as error:
+            raise TelemetryError("Could not save the deletion request.") from error
+        finally:
+            db.close()
+
+    @staticmethod
+    def _match_scan(db, operation_id, uid, value):
+        # Only a scanner observation can reuse a finding. Never deduplicate
+        # remediation transitions or infer an owner from the pathname.
+        if not db.execute("SELECT 1 FROM file_scan_operations WHERE operation_id=? AND owner_uid IS ?",
+                          (operation_id, uid)).fetchone():
+            raise TelemetryError("The original scan is no longer available.")
+        digest, signature = value.get("file_hash"), value.get("detection_name")
+        if not digest or not signature or _text(signature, 160) != signature:
+            return None
+        row = db.execute("""SELECT d.detection_id FROM file_detections d
+            WHERE d.owner_uid IS ? AND d.original_path=?
+              AND d.file_hash=? AND d.detection_name=? AND d.state IN ('DETECTED','QUARANTINE_FAILED')
+            ORDER BY d.updated_at DESC, d.detection_id LIMIT 1""",
+            (uid, value.get("original_path"), digest, signature)).fetchone()
+        if row:
+            # Bound links to the maximum operation detail page. The full
+            # counter and the original findings remain independent.
+            db.execute("""INSERT OR IGNORE INTO file_scan_matches
+                SELECT ?,? WHERE (SELECT COUNT(*) FROM file_scan_matches WHERE operation_id=?) < 256""",
+                (operation_id, row[0], operation_id))
+            return row[0]
+        return None
+
+    def upsert_file_detection(self, value: Mapping[str, Any], *, owner_uid: int | None = None,
+                              observation: bool = False) -> dict[str, Any]:
         detection_id = _text(value.get("detection_id"), 128)
         if not detection_id:
             raise TelemetryError("Detection ID is required")
@@ -1186,12 +1357,21 @@ class TelemetryStore:
         connection = self._connect()
         try:
             with connection:
+                connection.execute("BEGIN IMMEDIATE")
+                if observation:
+                    match = self._match_scan(connection, operation_id, owner_uid, value)
+                    if match:
+                        return self._detection_detail(connection, match)
+                lease = connection.execute("SELECT owner_uid FROM file_review_leases WHERE detection_id=?",
+                                           (detection_id,)).fetchone()
                 connection.execute(
                     """INSERT INTO file_detections
                     (detection_id,operation_id,owner_uid,original_path,file_ref,detection_name,detected_at,scanner_version,
                      database_version,file_size,file_hash,state,quarantine_id,restore_staging_path,last_error,updated_at)
                     VALUES(?,?,COALESCE((SELECT owner_uid FROM file_scan_operations WHERE operation_id = ? AND owner_uid >= 0), ?),?,?,?,?,?,?,?,?,?,?,?,?,?)
                     ON CONFLICT(detection_id) DO UPDATE SET state=excluded.state,quarantine_id=excluded.quarantine_id,
+                    file_hash=COALESCE(file_detections.file_hash,excluded.file_hash),
+                    file_size=COALESCE(file_detections.file_size,excluded.file_size),
                     restore_staging_path=excluded.restore_staging_path,last_error=excluded.last_error,updated_at=excluded.updated_at""",
                     (detection_id, operation_id, operation_id, owner_uid, _text(value.get("original_path"), 4096),
                      _text(value.get("file_ref"), 96), _text(value.get("detection_name"), 160) or "Known threat",
@@ -1201,19 +1381,67 @@ class TelemetryStore:
                      _text(value.get("restore_staging_path"), 4096) or None, _text(value.get("last_error"), 320) or None,
                      _text(value.get("updated_at"), 64) or stamp()),
                 )
+                if lease:
+                    self._reviews.reconcile(connection, lease["owner_uid"])
             return self.get_file_detection(detection_id) or {}
+        except OSError as error:
+            raise TelemetryError("Could not reconcile the file review.") from error
         finally:
             connection.close()
+
+    def review_file(self, record, uid, allow):
+        """One durable decision and audit entry, scoped to an immutable detection."""
+        db = self._connect()
+        try:
+            db.execute("PRAGMA synchronous=FULL")
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                key = record["detection_id"]
+                row = db.execute(f"SELECT * FROM {CURRENT_REVIEWS} WHERE detection_id=? AND owner_uid=?",
+                                 (key, uid)).fetchone()
+                if not row or row["state"] != "DETECTED" or row["quarantine_id"] or any(
+                        row[k] != record[k] for k in ("file_hash","original_path","detection_name")):
+                    raise ValueError("The detection changed. Refresh and review it again.")
+                db.execute("DELETE FROM file_review_leases WHERE boot IS NOT review_boot() OR review_now()>=started+86400 OR datetime(expires)<=datetime('now') OR datetime(issued)>datetime('now')")
+                db.execute(f"DELETE FROM file_review_leases WHERE owner_uid=? AND NOT {_LEASE_CONFIRMED}", (uid,))
+                if allow:
+                    if not boot_id() or _review_now() is None:
+                        raise ValueError("The boot identity could not be verified.")
+                    if row["allowed_until"]:
+                        raise ValueError("An active exception cannot be extended.")
+                    if db.execute("SELECT count(*) FROM file_review_leases WHERE owner_uid=?", (uid,)).fetchone()[0] >= 32:
+                        raise ValueError("Review existing exceptions first.")
+                    db.execute("""INSERT INTO file_review_leases VALUES(?,?,?,?,?,
+                        strftime('%Y-%m-%dT%H:%M:%SZ','now'),strftime('%Y-%m-%dT%H:%M:%SZ','now','+1 day'),review_boot(),review_now())""",
+                        (key, uid, row["file_hash"], row["detection_name"], row["original_path"]))
+                else:
+                    db.execute("DELETE FROM file_review_leases WHERE detection_id=? AND owner_uid=?", (key, uid))
+                self._reviews.reconcile(db, uid, issued=key if allow else None)
+                until = db.execute(f"SELECT allowed_until FROM {CURRENT_REVIEWS} WHERE detection_id=?", (key,)).fetchone()[0]
+                if bool(until) != allow:
+                    raise ValueError("Could not verify the review decision.")
+                action = "ALLOW_24H" if allow else "REVOKE"
+                db.execute("INSERT INTO file_detection_actions(detection_id,action,outcome,occurred_at,detail) VALUES(?,?,?,?,?)",
+                           (key, action, "SUCCESS", stamp(), until or "Review required"))
+                return {"state":"ALLOWED" if allow else "DETECTED", "allowed_until":until, "detection_id":key}
+        except (sqlite3.Error, OSError) as error:
+            raise TelemetryError("Could not save the file review.") from error
+        finally:
+            db.close()
+
+    @staticmethod
+    def _detection_detail(connection, detection_id):
+        row = connection.execute(f"SELECT * FROM {CURRENT_REVIEWS} WHERE detection_id = ?", (_text(detection_id, 128),)).fetchone()
+        if not row: return None
+        value = dict(row)
+        actions = connection.execute("SELECT action,outcome,occurred_at,detail FROM file_detection_actions WHERE detection_id = ? ORDER BY occurred_at DESC", (_text(detection_id, 128),)).fetchall()
+        value["actions"] = [dict(action) for action in actions]
+        return value
 
     def get_file_detection(self, detection_id: str) -> dict[str, Any] | None:
         connection = self._connect()
         try:
-            row = connection.execute("SELECT * FROM file_detections WHERE detection_id = ?", (_text(detection_id, 128),)).fetchone()
-            if not row: return None
-            value = dict(row)
-            actions = connection.execute("SELECT action,outcome,occurred_at,detail FROM file_detection_actions WHERE detection_id = ? ORDER BY occurred_at DESC", (_text(detection_id, 128),)).fetchall()
-            value["actions"] = [dict(action) for action in actions]
-            return value
+            return self._detection_detail(connection, detection_id)
         finally:
             connection.close()
 
@@ -1224,21 +1452,45 @@ class TelemetryStore:
             if owner_uid is not None:
                 clauses.append("d.owner_uid = ?")
                 params.append(int(owner_uid))
-            for column, value in (("d.state", state), ("d.operation_id", operation_id)):
-                if value:
-                    clauses.append(column + " = ?")
-                    params.append(_text(value, 96))
+            if state:
+                clauses.append("d.state = ?")
+                params.append(_text(state, 96))
+            if operation_id:
+                clauses.append("""(d.operation_id=? OR d.detection_id IN
+                    (SELECT detection_id FROM file_scan_matches WHERE operation_id=?))""")
+                params.extend([_text(operation_id, 96)] * 2)
             where = " WHERE " + " AND ".join(clauses) if clauses else ""
-            rows = connection.execute("SELECT d.detection_id FROM file_detections d" + where + " ORDER BY CASE WHEN d.state IN ('QUARANTINED','DELETED') THEN 1 ELSE 0 END, d.updated_at DESC, d.detection_id DESC LIMIT ?", (*params, max(1, min(256, int(limit))))).fetchall()
-            return [value for row in rows if (value := self.get_file_detection(row["detection_id"]))]
+            rows = connection.execute(f"SELECT d.* FROM {CURRENT_REVIEWS} d" + where + " ORDER BY CASE WHEN d.allowed_until IS NOT NULL THEN 0 WHEN d.state='DELETED' THEN 3 WHEN d.state='QUARANTINED' THEN 2 ELSE 1 END, d.updated_at DESC, d.detection_id DESC LIMIT ?", (*params, max(1, min(256, int(limit))))).fetchall()
+            # A single bounded page should not reopen SQLite and migrate its schema per row.
+            items = {row["detection_id"]: dict(row, actions=[]) for row in rows}
+            if items:
+                placeholders = ",".join("?" for _ in items)
+                for action in connection.execute(
+                        f"SELECT * FROM file_detection_actions WHERE detection_id IN ({placeholders}) ORDER BY action_id DESC LIMIT 2048",
+                        tuple(items)):
+                    items[action["detection_id"]]["actions"].append(
+                        {k: action[k] for k in ("action","outcome","occurred_at","detail")})
+            return list(items.values())
         finally:
             connection.close()
+
+    def count_active_threats(self, uid: int) -> int:
+        """Owner-specific live state. Never derive open findings from historical events."""
+        db = self._connect_readonly() if self._schema_ready else self._connect()
+        try:
+            return db.execute(f"""SELECT count(*) FROM {CURRENT_REVIEWS}
+                WHERE owner_uid=? AND allowed_until IS NULL AND
+                state IN ('DETECTED','QUARANTINE_PENDING','QUARANTINE_FAILED')""", (uid,)).fetchone()[0]
+        except sqlite3.Error as error:
+            raise TelemetryError("Detection state unavailable.") from error
+        finally:
+            db.close()
 
     def count_file_detections_for_review(self, owner_uid: int) -> int:
         connection = self._connect()
         try:
             return connection.execute(
-                "SELECT count(*) FROM file_detections WHERE owner_uid = ? AND state NOT IN ('QUARANTINED','DELETED')",
+                f"SELECT count(*) FROM {CURRENT_REVIEWS} WHERE owner_uid = ? AND allowed_until IS NULL AND state NOT IN ('QUARANTINED','DELETED')",
                 (int(owner_uid),),
             ).fetchone()[0]
         finally:

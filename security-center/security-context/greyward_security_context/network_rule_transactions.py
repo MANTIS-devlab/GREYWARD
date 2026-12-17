@@ -1,12 +1,14 @@
 """Reviewed transactions for the existing privileged network-policy service."""
 import copy
+from . import incident_response
+from .process_identity import grant_generation, shared_runtime
 import hashlib
 import json
 import secrets
 import threading
 import time
 
-from greyward_security_context.network_rules import MAX_RULES, PolicyError, lifecycle, normalize
+from greyward_security_context.network_rules import MAX_RULES, PolicyError, lifecycle, normalize, policy_digest, boot_id, grant_lease
 
 
 class RuleManager:
@@ -22,10 +24,16 @@ class RuleManager:
         with self.store.locked() as policy:
             pending = policy.get('firewall_pending')
             if pending:
+                if self.store.error:
+                    raise PolicyError('Cannot replay a recovery copy against firewalld.')
                 if self.firewall is None:
                     raise PolicyError('Incoming recovery is pending while firewalld is unavailable.')
-                self.firewall.restore(pending['native_before'])
                 restored = copy.deepcopy(policy)
+                enabled = {r['id'] for r in policy['rules'] if r.get('enabled')}
+                self.firewall.reconcile_interruption(pending['native_before'], restored['rules'])
+                paused = [r['id'] for r in restored['rules'] if r['id'] in enabled and not r['enabled']]
+                if paused:
+                    restored['paused_after_interruption'] = sorted(set(paused + policy.get('paused_after_interruption', [])))
                 restored.pop('firewall_pending')
                 return self.store.write(restored, policy['revision'])
         return policy
@@ -61,6 +69,8 @@ class RuleManager:
             if health:
                 rule['state'] = 'UNAVAILABLE'
             rule['owner'] = 'GREYWARD'
+        paused = provider == 'incoming' and any(r['id'] in policy.get('paused_after_interruption', [])
+                                                 and not r.get('enabled', True) for r in rules)
         if search:
             rules = [r for r in rules if search in json.dumps(r, sort_keys=True).casefold()]
         if query.get('state') == 'ACTIVE':
@@ -68,11 +78,13 @@ class RuleManager:
         if query.get('state') in ('SAVED', 'LOADED', 'DISABLED', 'EXPIRED', 'UNAVAILABLE'):
             rules = [r for r in rules if r['state'] == query['state']]
         return {'ok': True, 'schema': 'greyward.network.rules/v2', 'revision': policy['revision'],
+                '_digest': policy_digest(policy),
                 'rules': rules[offset:offset + 100], 'total': len(rules), 'offset': offset,
                 'next_offset': offset + 100 if offset + 100 < len(rules) else None,
                 'actor_uid': actor_uid, 'provider': provider, 'catalog': catalog, 'external': external,
-                'detail': health or self.store.error or self.store.backup_error,
-                'capabilities': {'edit': can_view_all and not bool(health), 'flatpak_identity': False,
+                'detail': health or self.store.error or self.store.backup_error or (
+                    'Incoming access was disabled after an interrupted change. Review disabled rules before enabling.' if paused else None),
+                'capabilities': {'edit': can_view_all and not bool(health or self.store.error), 'flatpak_identity': False,
                                  'script_identity': False, 'interactive_prompts': False,
                                  'max_rules': MAX_RULES},
                 'default_action': policy.get('default_action', 'allow')}
@@ -85,11 +97,13 @@ class RuleManager:
             raise PolicyError('Incoming-access recovery must finish before editing rules.')
         if isinstance(request.get('revision'), bool) or not isinstance(request.get('revision'), int) or request['revision'] != policy['revision']:
             raise PolicyError('Policy changed. Reload and review your edits.')
+        if self.store.error:
+            raise PolicyError('A recovery copy is in use. Repair the primary before editing.')
         restore = None
         if request.get('undo'):
             with self.lock:
                 restore = self.undo.get(request['undo'])
-                if not restore or restore['actor_uid'] != actor_uid or restore['provider'] != request['provider'] or restore['revision'] != policy['revision'] or restore['deadline'] <= time.monotonic():
+                if not restore or restore['actor_uid'] != actor_uid or restore['provider'] != request['provider'] or restore['revision'] != policy['revision'] or restore['digest'] != policy_digest(policy) or restore['deadline'] <= time.monotonic():
                     raise PolicyError('Undo expired or the policy changed. No changes were restored.')
             commands = [{'operation': '_restore'}]
         else:
@@ -101,6 +115,22 @@ class RuleManager:
         provider = request['provider']
         if provider == 'incoming' and self.firewall is None:
             raise PolicyError('firewalld is unavailable.')
+        response = None
+        if isinstance(commands[0], dict) and commands[0].get('operation') == 'contain':
+            if provider != 'application' or len(commands) != 1 or set(commands[0]) != {'operation', 'event_id'}:
+                raise PolicyError('Review one application incident at a time.')
+            response = incident_response.resolve(actor_uid, commands[0]['event_id'])
+            commands = [{'operation': 'upsert', 'rule': {
+                'name': 'Incident ' + response['incident_id'][9:21],
+                'description': response['event_id'], 'path': response['binary'],
+                'scope': 'user', 'action': 'deny', 'lifetime': '15m', 'protocols': ['any']}}]
+            endpoint = incident_response.endpoint(response)
+            if endpoint:
+                commands[0]['rule'].update(destinations=[{'kind': 'ip', 'value': endpoint['ip']}],
+                                           ports=[endpoint['port']])
+                warnings.append('Only this IP and port for this account and executable. Other scripts using the same executable may also be affected. Existing connections may stay open.')
+            else:
+                warnings.append('First custom rule for this account. Blocks new outbound decisions for every instance at this path for 15 minutes from review. Existing connections may stay open.')
         for command in commands:
             if not isinstance(command, dict):
                 raise PolicyError('Invalid rule operation.')
@@ -143,12 +173,18 @@ class RuleManager:
                 port = value.get('port')
                 if not isinstance(path, str) or not path.startswith('/') or path.startswith('/app/') or isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
                     raise PolicyError('A threat exception requires a host executable and exact IP/port.')
+                fingerprint = grant_generation(path)
+                if not fingerprint or not 1000 <= actor_uid < 65534:
+                    raise PolicyError('This exception requires a verified host executable and a desktop user.')
+                issued = time.time()
                 rule = {'id': 'greyward-' + uuid.uuid4().hex[:20], 'tier': 'THREAT_EXCEPTION',
+                        'lease': grant_lease(900, boot_id(), issued), 'expires_at': issued + 900,
+                        'lifetime': '15m', 'host_generation': fingerprint,
                         'path': path, 'ip': address, 'port': port, 'uid': actor_uid, 'action': 'allow',
-                        'duration': 'always', 'name': 'GREYWARD Feodo false-positive exception'}
+                        'duration': 'once', 'name': 'GREYWARD Feodo false-positive exception'}
                 candidate['rules'].append(rule)
                 changes.append({'operation': 'create exception', 'rule': rule})
-                warnings.append('This exact application/IP/port is exempted from Feodo threat blocking.')
+                warnings.append('Only this account, executable generation, IP and port bypass Feodo for up to 15 minutes from review. Reboot ends the exception.')
                 continue
             if operation in ('upsert', 'dns_exception'):
                 value = command.get('rule')
@@ -169,10 +205,18 @@ class RuleManager:
                 else:
                     value.pop('id', None)
                 rule = normalize(value, actor_uid, existing=existing)
+                if rule.get('lease'):
+                    warnings.append('This temporary permission ends at reboot or expiry, whichever comes first.')
                 if provider == 'application':
                     if self.resolve_executable and rule['path'] != '*':
                         rule['path'] = self.resolve_executable(rule['path'])
-                    if rule['path'] != '*':
+                    if rule['path'] != '*' and self.resolve_executable and rule['action'] == 'allow':
+                        fingerprint = grant_generation(rule['path'])
+                        if not fingerprint:
+                            raise PolicyError('Choose a root-owned native application. Shared interpreters and scripts cannot receive an application grant.')
+                        rule['host_generation'] = fingerprint
+                        warnings.append('Replacing this executable suspends the exception. Review it again after updates.')
+                    elif rule['path'] != '*':
                         warnings.append('Executable-path scope follows replacement of that file and includes its helpers only when they use the same executable. It is not a code-generation grant.')
                     if rule['path'] == '*':
                         warnings.append('This IP rule affects all applications in its selected user scope. It shares outgoing order with application rules; earlier matching rules take precedence.')
@@ -182,10 +226,14 @@ class RuleManager:
                         warnings.append('An Allow rule does not block other destinations when the default is Allow.')
                     if any(d['kind'] in ('host', 'domain') for d in rule['destinations']):
                         warnings.append('Hostname matching uses observed hostnames; it does not inspect URLs or encrypted content.')
-                    if rule['path'].rsplit('/', 1)[-1].startswith(('python', 'bash', 'sh', 'node', 'ruby', 'perl', 'java')):
+                    if shared_runtime(rule['path']):
                         warnings.append('This executable scope includes other scripts or code running in the same interpreter.')
                 if existing:
                     candidate['rules'][candidate['rules'].index(existing)] = rule
+                elif response:
+                    if rule['path'] != response['binary']:
+                        raise PolicyError('Executable resolution changed. Review again.')
+                    candidate['rules'].insert(0, rule)
                 else:
                     candidate['rules'].append(rule)
                 changes.append({'operation': 'update' if existing else 'create', 'rule': rule})
@@ -236,7 +284,7 @@ class RuleManager:
             token = secrets.token_urlsafe(32)
             self.pending[token] = {'actor_uid': actor_uid, 'provider': provider, 'before': policy,
                                    'after': candidate, 'deadline': now + 180, 'cancelled': False,
-                                   'changes': copy.deepcopy(changes),
+                                   'changes': copy.deepcopy(changes), 'response': response,
                                    'native_before': self.firewall.capture(policy['rules'], candidate['rules']) if provider == 'incoming' else None}
         return {'ok': True, 'state': 'REVIEW', 'transaction': token, 'revision': policy['revision'],
                 'changes': changes, 'warnings': list(dict.fromkeys(warnings)), 'expires_in': 180,
@@ -246,7 +294,10 @@ class RuleManager:
         with self.lock:
             transaction = self.pending.get(token)
             if transaction and transaction['actor_uid'] == actor_uid:
+                if transaction.get('committing'):
+                    raise PolicyError('Commit already started. Refresh the rules before retrying.')
                 transaction['cancelled'] = True
+                self.pending.pop(token, None)
                 return {'ok': True, 'state': 'CANCELLED'}
         raise PolicyError('Review not found.')
 
@@ -260,12 +311,27 @@ class RuleManager:
             transaction['applying'] = True
         try:
             authorize(token, transaction)
+            response = transaction['response']
+            if response and incident_response.resolve(actor_uid, response['event_id']) != response:
+                raise PolicyError('Incident changed during review. Nothing was applied.')
             with self.store.locked() as policy:
                 if transaction['cancelled'] or transaction['deadline'] <= time.monotonic():
                     raise PolicyError('The review was cancelled or expired during authentication.')
-                if policy['revision'] != transaction['before']['revision']:
+                if self.store.error:
+                    raise PolicyError('Primary policy unavailable during review.')
+                if policy != transaction['before']:
                     raise PolicyError('Policy changed during review. Nothing was applied.')
+                if response:
+                    incident_response.verify(response, actor_uid)
                 before, after = transaction['before'], transaction['after']
+                original = {rule['id']: rule for rule in before['rules']}
+                for grant in after['rules']:
+                    if (grant.get('tier') == 'THREAT_EXCEPTION' or grant.get('lease') or grant.get('host_generation')) and original.get(grant['id']) != grant:
+                        if lifecycle(grant) not in ('SAVED', 'DISABLED'):
+                            raise PolicyError('Temporary permission expired or changed. Review it again.')
+                if 'paused_after_interruption' in after:
+                    after['paused_after_interruption'] = [r['id'] for r in after['rules']
+                        if not r.get('enabled') and r.get('id') in after['paused_after_interruption']]
                 native_before = None
                 if transaction['provider'] == 'incoming':
                     native_before = self.firewall.capture(before['rules'], after['rules'])
@@ -273,6 +339,11 @@ class RuleManager:
                         raise PolicyError('firewalld changed during review. Nothing was applied.')
                     journal = copy.deepcopy(policy)
                     journal['firewall_pending'] = {'native_before': native_before}
+                with self.lock:
+                    if transaction['cancelled'] or transaction['deadline'] <= time.monotonic():
+                        raise PolicyError('Review cancelled or expired before commit.')
+                    transaction['committing'] = True
+                if native_before is not None:
                     policy = self.store.write(journal, policy['revision'])
                 try:
                     if native_before is not None:
@@ -292,7 +363,7 @@ class RuleManager:
                 if len(self.undo) >= 32:
                     self.undo.pop(next(iter(self.undo)))
                 self.undo[undo_token] = {'actor_uid': actor_uid, 'provider': transaction['provider'],
-                                         'before': transaction['before'], 'revision': saved['revision'],
+                                         'before': transaction['before'], 'revision': saved['revision'], 'digest': policy_digest(saved),
                                          'deadline': time.monotonic() + 180}
             return {'ok': True, 'state': 'SAVED', 'revision': saved['revision'], 'undo': undo_token,
                     'detail': 'Policy saved. Application changes affect future decisions; this is not proof that a connection matched.'}

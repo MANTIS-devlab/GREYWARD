@@ -5,16 +5,29 @@ test "$(id -u)" != 0
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 input=$(realpath -e "$1")
 output=$(realpath -m "$2")
-manifest=${3:-$repo/environment/production/dms-release.json}
+manifest=${3:-}
+if [[ -z "$manifest" ]]; then
+  case "$(rpm -E '%fedora')" in
+    44) manifest="$repo/environment/production/dms-release.json" ;;
+    45) manifest="$repo/environment/production/dms-fedora45-release.json" ;;
+    *) echo "Unsupported Fedora builder. Supply a verified DMS receipt." >&2; exit 1 ;;
+  esac
+fi
 # Candidate dependency selection is explicit; default image builds retain the
 # production selector. Never derive a package constraint from untrusted argv.
-dms_dependency=$(python3 - "$manifest" <<'PYDEP'
-import json,re,sys
+dms_dependency=$(python3 -I - "$manifest" "$repo" <<'PYDEP'
+import json,re,runpy,sys
 from pathlib import Path
 manifest=json.loads(Path(sys.argv[1]).read_text())
 release=manifest.get('releaseId','')
 if manifest.get('schema')!='greyward.dms-release/v1' or not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+-[1-9][0-9]*',release):
     raise SystemExit('Invalid DMS package dependency receipt')
+# Reject an unsupported login pair before building the compositor or shipping RPMs.
+runtime = Path(sys.argv[2]) / 'security-center/packaging/application-security/desktop/materialize.py'
+profile = runpy.run_path(str(runtime))['preflight'](release, {})
+schema = manifest['dms'].get('settingsConfigVersion')
+if (schema is not None or profile['configVersion'] != 18) and schema != profile['configVersion']:
+    raise SystemExit('Protected login settings schema does not match the DMS receipt')
 version,generation=release[1:].rsplit('-',1)
 package_revision=manifest.get('build',{}).get('rpmRelease',generation)
 if not isinstance(package_revision,str) or not re.fullmatch(re.escape(generation)+r'(?:\.[1-9][0-9]*)?',package_revision):

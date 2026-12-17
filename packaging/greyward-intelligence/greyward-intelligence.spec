@@ -1,6 +1,6 @@
 Name: greyward-intelligence
 Version: 1.7.1
-Release: 6%{?dist}
+Release: 7%{?dist}
 Summary: Local GREYWARD behavioral sensor and read-only evidence provider
 License: Apache-2.0 AND GPL-2.0-only AND BSD-2-Clause AND GPL-3.0-only
 ExclusiveArch: x86_64
@@ -70,6 +70,9 @@ install -d -m0700 /var/lib/greyward/intelligence /var/lib/greyward/intelligence/
 %{_unitdir}/greyward-intelligence-provider.service
 %config(noreplace) %{_sysconfdir}/dbus-1/system.d/systems.mantis.greyward.Intelligence1.conf
 %changelog
+* Wed Dec 16 2026 MANTIS SYSTEMS - 1.7.1-7
+- Bound export delay for incomplete process ancestry.
+
 * Mon Nov 02 2026 MANTIS SYSTEMS - 1.7.1-6
 - Keep generator receipts outside the sensor's policy parser directory.
 

@@ -1,6 +1,6 @@
 Name:           greyward-branding
 Version:        0.1.0
-Release:        26%{?dist}
+Release:        32%{?dist}
 Summary:        GREYWARD-owned shell, Anaconda, wallpaper, and Plymouth branding assets
 License:        GPL-3.0-only AND LicenseRef-GREYWARD-Branding
 BuildArch:      noarch
@@ -28,7 +28,14 @@ Source13:       software-runtime.desktop
 Source14:       greyward-screenshot.svg
 Source15:       verify-boot-theme.py
 Source16:       greyward-plymouth-module.sh
-Source17:       greyward-signal.svg
+Source18:       greyward-dot.svg
+Source19:       greyward-entry.svg
+Source21:       greyward-terminal.svg
+Source22:       greyward-mailcraft.svg
+Source23:       greyward-sheets.svg
+Source24:       greyward-writer.svg
+Source25:       greyward-slides.svg
+Source26:       greyward-pdf.svg
 
 %description
 Canonical GREYWARD presentation assets. This package does not replace Fedora
@@ -38,9 +45,10 @@ rebuilds initramfs; removal restores the prior theme when one was recorded.
 %prep
 
 %build
-rsvg-convert %{SOURCE17} -o greyward-signal.png
-for item in software image-viewer settings screenshot; do
-  case "$item" in software) source=%{SOURCE9} ;; image-viewer) source=%{SOURCE10} ;; settings) source=%{SOURCE11} ;; screenshot) source=%{SOURCE14} ;; esac
+rsvg-convert %{SOURCE18} -o greyward-dot.png
+rsvg-convert %{SOURCE19} -o greyward-entry.png
+for item in software image-viewer settings screenshot terminal; do
+  case "$item" in software) source=%{SOURCE9} ;; image-viewer) source=%{SOURCE10} ;; settings) source=%{SOURCE11} ;; screenshot) source=%{SOURCE14} ;; terminal) source=%{SOURCE21} ;; esac
   for size in 24 32 48 64 128 256; do
     rsvg-convert -w "$size" -h "$size" "$source" -o "$item-$size.png"
   done
@@ -56,7 +64,7 @@ install -d %{buildroot}%{_unitdir}/system-update.target.wants
 install -m 0644 %{SOURCE0} %{buildroot}%{_datadir}/plymouth/themes/greyward/greyward.plymouth
 install -m 0644 %{SOURCE1} %{buildroot}%{_datadir}/plymouth/themes/greyward/greyward.script
 install -m 0644 %{SOURCE2} %{buildroot}%{_datadir}/plymouth/themes/greyward/greyward-symbol-256.png
-install -m 0644 greyward-signal.png %{buildroot}%{_datadir}/plymouth/themes/greyward/greyward-signal.png
+install -m 0644 greyward-dot.png greyward-entry.png %{buildroot}%{_datadir}/plymouth/themes/greyward/
 install -m 0644 %{SOURCE2} %{buildroot}%{_datadir}/greyward/branding/greyward-symbol-256.png
 install -m 0644 %{SOURCE3} %{buildroot}%{_unitdir}/greyward-update-status.service
 install -Dm0755 %{SOURCE15} %{buildroot}%{_libexecdir}/greyward/verify-boot-theme
@@ -69,8 +77,8 @@ install -m 0644 %{SOURCE6} %{buildroot}%{_sysconfdir}/cockpit/branding/greyward-
 install -D -m 0644 %{SOURCE8} %{buildroot}%{_licensedir}/%{name}/GREYWARD-Branding-NOTICE
 install -Dm0644 %{SOURCE12} %{buildroot}/usr/local/share/applications/org.gnome.Loupe.desktop
 install -Dm0644 %{SOURCE13} %{buildroot}/usr/local/share/applications/io.github.kolunmi.Bazaar.desktop
-for item in software image-viewer settings screenshot; do
-  case "$item" in software) source=%{SOURCE9}; alias=io.github.kolunmi.Bazaar ;; image-viewer) source=%{SOURCE10}; alias=org.gnome.Loupe ;; settings) source=%{SOURCE11}; alias=dms_settings ;; screenshot) source=%{SOURCE14}; alias=me.jtheoof.swappy ;; esac
+for item in software image-viewer settings screenshot terminal; do
+  case "$item" in software) source=%{SOURCE9}; alias=io.github.kolunmi.Bazaar ;; image-viewer) source=%{SOURCE10}; alias=org.gnome.Loupe ;; settings) source=%{SOURCE11}; alias=dms_settings ;; screenshot) source=%{SOURCE14}; alias=me.jtheoof.swappy ;; terminal) source=%{SOURCE21}; alias=com.raggesilver.BlackBox ;; esac
   install -Dm0644 "$source" %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/greyward-$item.svg
   install -Dm0644 "$source" %{buildroot}%{_datadir}/icons/Greyward/scalable/apps/$alias.svg
   for size in 24 32 48 64 128 256; do
@@ -78,6 +86,13 @@ for item in software image-viewer settings screenshot; do
   done
 done
 ln -s ../greyward-update-status.service %{buildroot}%{_unitdir}/system-update.target.wants/greyward-update-status.service
+
+# Theme only. Office and MailCraft retain independent upstream channels.
+install -Dm0644 %{SOURCE22} %{buildroot}%{_datadir}/icons/Greyward/scalable/apps/io.github.billsecond.mailcraft.svg
+install -Dm0644 %{SOURCE23} %{buildroot}%{_datadir}/icons/Greyward/scalable/apps/systems.mantis.greyward.Sheets.svg
+install -Dm0644 %{SOURCE24} %{buildroot}%{_datadir}/icons/Greyward/scalable/apps/systems.mantis.greyward.Writer.svg
+install -Dm0644 %{SOURCE25} %{buildroot}%{_datadir}/icons/Greyward/scalable/apps/systems.mantis.greyward.Slides.svg
+install -Dm0644 %{SOURCE26} %{buildroot}%{_datadir}/icons/Greyward/scalable/apps/systems.mantis.greyward.PDF.svg
 
 %check
 # Presence/grep checks cannot detect a script rejected by Plymouth (e.g. CRLF).
@@ -111,6 +126,25 @@ fi
 %license %{_licensedir}/%{name}/GREYWARD-Branding-NOTICE
 
 %changelog
+* Thu Dec 17 2026 MANTIS SYSTEMS - 0.1.0-32
+- Give the four Office launchers matching graphite faces and coloured sheets.
+
+* Wed Dec 16 2026 MANTIS SYSTEMS - 0.1.0-31
+- Restore the original Office application icons in the Greyward theme.
+
+* Wed Dec 16 2026 MANTIS SYSTEMS - 0.1.0-30
+- Use object silhouettes for desktop launchers and Office applications
+
+* Wed Dec 16 2026 MANTIS SYSTEMS - 0.1.0-29
+- Redraw launcher artwork and simplify Plymouth entry and hexadecimal motion
+
+* Wed Dec 16 2026 MANTIS SYSTEMS - 0.1.0-28
+- Refresh launcher marks and add scalable Office and MailCraft theme entries.
+
+* Tue Dec 15 2026 MANTIS SYSTEMS - 0.1.0-27
+- Render the unlock field, return key and mask without font fallback.
+- Coordinate Terminal, Screenshot, Software and Image Viewer launcher artwork.
+
 * Sat Dec 12 2026 MANTIS SYSTEMS - 0.1.0-26
 - Preserve Sophon boot branding with Fedora 45 keyboard selection.
 

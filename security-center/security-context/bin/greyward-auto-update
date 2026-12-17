@@ -8,11 +8,20 @@ shell text, accepts user arguments, or installs a passwordless Polkit rule.
 """
 
 import fcntl
+import json
+import sys
 import os
 import pwd
+import re
+import time
 import subprocess
 import uuid
 from pathlib import Path
+
+
+sys.path.insert(0, "/usr/lib/greyward-security-context")
+from greyward_security_context.update_center import ResolutionError, boot_claimed, compatibility_plan, dnf_upgrade_rows, offline_marker_identity
+from greyward_security_context.dms_compatibility import dnf_options
 
 
 DNF = "/usr/bin/dnf5"
@@ -21,8 +30,8 @@ NOTIFY_SEND = "/usr/bin/notify-send"
 RUNUSER = "/usr/sbin/runuser"
 LOCK = Path("/run/lock/greyward-auto-update.lock")
 SYSTEM_UPDATE = Path("/system-update")
-CHECK_TIMEOUT = 20 * 60
-APPLY_TIMEOUT = 45 * 60
+CHECK_TIMEOUT = 120
+APPLY_TIMEOUT = 111 * 60  # Allow the 110-minute worker and its socket timeout to finish.
 
 
 def run(argv, timeout):
@@ -67,6 +76,15 @@ def active_users():
 
 
 def notify(title, body):
+    print(f"{title}: {body}", flush=True)
+    try:
+        return deliver(title, body)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        print(f"Desktop notification unavailable: {error}", flush=True)
+        return False
+
+
+def deliver(title, body):
     delivered = False
     for account, runtime in active_users():
         environment = {
@@ -91,32 +109,91 @@ def notify(title, body):
     return delivered
 
 
+def defer_once(handle):
+    handle.write(str(int(time.monotonic())))
+    handle.flush()
+    print("Update source unreachable. Retrying once in 15 minutes.", flush=True)
+    return 75
+
+
 def main():
     if os.geteuid() != 0:
         print("greyward-auto-update must run as root", flush=True)
         return 2
     LOCK.parent.mkdir(mode=0o755, exist_ok=True)
-    with LOCK.open("w", encoding="ascii") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if SYSTEM_UPDATE.is_symlink():
-            notify("System restart required", "A previously prepared GREYWARD system update is waiting for restart.")
+    with LOCK.open("a+", encoding="ascii") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("Check deferred while another update is running.", flush=True)
+            return 0
+        # One deferred recheck per outage, in the existing volatile lock.
+        # The marker is consumed only by the lock owner. Closing the service
+        # while it waits leaves no process, lock, network or wakeup loop.
+        handle.seek(0)
+        retry_at = handle.read(32).strip()
+        retry = retry_at.isdecimal() and 0 <= time.monotonic() - int(retry_at) < 7200
+        handle.truncate(0)
+        if boot_claimed(SYSTEM_UPDATE):
+            if offline_marker_identity(SYSTEM_UPDATE) is None:
+                notify("Automatic update blocked", "An unknown offline update marker exists. Review Update Center.")
+                return 1
+            notify("System restart required", "An offline update is scheduled. Review it before restarting.")
             return 0
 
         try:
-            check = run([DNF, "--assumeyes", "check-upgrade", "--json"], CHECK_TIMEOUT)
+            options = dnf_options()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            notify("Automatic update blocked", "Could not verify the desktop compatibility policy.")
+            return 1
+        try:
+            check = run([DNF, "--assumeyes", "check-upgrade", "--json", *options], CHECK_TIMEOUT)
         except subprocess.TimeoutExpired:
-            detail = "The DNF5 update check exceeded 20 minutes."
+            if not retry:
+                return defer_once(handle)
+            detail = "The DNF5 update check could not finish within two minutes. Check the network or VPN."
             print(detail, flush=True)
             notify("Automatic update check timed out", detail)
             return 1
-        if check.returncode == 0:
-            return 0
-        if check.returncode != 100:
+        except OSError:
+            notify("Automatic update failed", "DNF5 could not be started.")
+            return 1
+        # DNF5 can return 0 for a populated JSON result even when the
+        # corresponding text-mode query returns 100. Inspect both payloads.
+        if check.returncode not in (0, 100):
+            if not retry and re.search(r"\bCurl error \((?:5|6|7|28)\)", check.stderr or ""):
+                return defer_once(handle)
             detail = (check.stderr or check.stdout).strip().splitlines()[-1:] or ["DNF5 update check failed."]
             print(detail[0][:240], flush=True)
             notify("Automatic update failed", detail[0][:240])
-            return check.returncode or 1
+            return 1
 
+        try:
+            upgrades = dnf_upgrade_rows(json.loads(check.stdout), check.returncode)
+        except (ValueError, TypeError):
+            notify("Automatic update blocked", "DNF5 did not return a valid list of upgrades.")
+            return 1
+
+        if not upgrades:
+            return 0
+
+        # check-upgrade lists candidates that cannot coexist with the
+        # selected desktop. Never prepare or announce an empty transaction.
+        if options:
+            try:
+                if not compatibility_plan():
+                    print("All candidates are held for compatibility.", flush=True)
+                    return 0
+            except ResolutionError as error:
+                notify("Automatic update blocked", str(error))
+                return 1
+            except Exception:
+                # The CLI still performs a full dependency solve with the
+                # same exclusions when dnf5daemon is not available.
+                print("DNF daemon unavailable. Using the native CLI solver.", flush=True)
+
+        # The socket worker takes both locks and rechecks the marker before mutation.
+        fcntl.flock(handle, fcntl.LOCK_UN)
         operation_id = f"dnf5-{uuid.uuid4().int}"
         try:
             apply_result = run(
@@ -124,15 +201,30 @@ def main():
                 APPLY_TIMEOUT,
             )
         except subprocess.TimeoutExpired:
-            detail = "Preparing the offline update exceeded 45 minutes. Check Update Center for its current state."
+            detail = "Preparing the offline update exceeded 111 minutes. Check Update Center for its current state."
             print(detail, flush=True)
             notify("Automatic update preparation timed out", detail)
             return 1
-        if apply_result.returncode != 0 or not SYSTEM_UPDATE.is_symlink():
-            detail = (apply_result.stderr or apply_result.stdout).strip().splitlines()[-1:] or ["The system update could not be prepared."]
+        except OSError:
+            notify("Automatic update failed", "The update helper could not be started.")
+            return 1
+        marker = offline_marker_identity(SYSTEM_UPDATE)
+        try:
+            last = json.loads(apply_result.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            last = None
+        if (apply_result.returncode != 0 or not marker or not isinstance(last, dict)
+                or last.get("greyward_update_event") != "complete" or last.get("restart_marker") != marker):
+            problems = last.get("provider_results") if isinstance(last, dict) else None
+            if isinstance(problems, list) and not marker:
+                for problem in problems:
+                    if isinstance(problem, dict) and problem.get("provider") == "DNF5" and problem.get("state") == "DEGRADED":
+                        notify("Automatic update deferred", str(problem.get("reason"))[:240])
+                        return 1
+            detail = (apply_result.stderr or "Could not confirm the prepared update. Check Update Center before restarting.").strip().splitlines()[-1:] or ["The system update could not be prepared."]
             print(detail[0][:240], flush=True)
             notify("Automatic update failed", detail[0][:240])
-            return apply_result.returncode or 1
+            return 1
 
         notify("System update ready", "GREYWARD prepared the system update. Restart required to finish.")
         return 0

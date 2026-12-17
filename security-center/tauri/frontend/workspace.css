@@ -96,3 +96,16 @@
 }
 
 #tpm-guide-title, .history-events { scroll-margin-top: calc(var(--window-chrome-height, 0px) + 12px); }
+
+/* Protected Data · one row per owner-approved folder */
+.folder-locks{border:1px solid var(--border,#414a51);border-radius:18px;padding:22px 24px;margin:0 0 20px;background:linear-gradient(112deg,rgba(94,159,182,.13),rgba(70,101,110,.045) 61%,transparent)}
+.folder-locks header,.lock-row{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+.folder-locks header div,.lock-row div{flex:1 1 190px;overflow-wrap:anywhere;min-width:0}
+.folder-locks h2{margin:0;font-size:19px;letter-spacing:-.4px}
+.folder-locks p,.folder-locks details,.folder-locks [role=status]{font-size:13px;line-height:1.55;color:var(--muted,#bdcbd5)}
+.folder-locks header p,.lock-row p{margin:4px 0 0}
+.lock-row,.folder-locks details{margin-top:16px;padding-top:16px;border-top:1px solid rgba(151,168,181,.21)}
+.lock-row strong{font-size:14px;font-weight:600}
+.folder-locks summary{cursor:pointer;width:fit-content}
+.folder-locks [role=status]:not(:empty){margin-top:14px;color:var(--text)}
+.folder-locks .lock-warning,.overview-protection .lock-warning{color:#eab572}

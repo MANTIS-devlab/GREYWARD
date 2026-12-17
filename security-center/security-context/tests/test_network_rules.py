@@ -1,6 +1,8 @@
 """Real model/persistence tests; no D-Bus, root or network required."""
 import copy
 import json
+import os
+from unittest.mock import patch
 from pathlib import Path
 from types import SimpleNamespace
 import tempfile
@@ -18,6 +20,12 @@ class NetworkRulesTests(unittest.TestCase):
     def connection(self, **changes):
         return SimpleNamespace(**dict(dict(process_path='/usr/bin/example', user_id=1000,
                                            protocol='tcp', dst_ip='203.0.113.2', dst_host='docs.example.org', dst_port=443), **changes))
+
+    def test_malformed_provider_configuration_refused(self):
+        for malformed in ({"threat_intel":[]}, {"threat_intel":{"enabled":"yes"}},
+                          {"default_duration":"always"}, {"paused_after_interruption":1}):
+            with self.assertRaises(PolicyError):
+                migrate(dict(rules=[], **malformed))
 
     def test_uid_executable_protocol_and_port_are_conjunctive(self):
         rule = self.rule(protocols=['tcp'], ports='443,8000-8010')
@@ -51,6 +59,17 @@ class NetworkRulesTests(unittest.TestCase):
         self.assertEqual(lifecycle(boot, current_boot='boot-b'), 'EXPIRED')
         boot['enabled'] = False
         self.assertEqual(lifecycle(boot), 'DISABLED')
+
+    def test_grant_expiry_survives_wall_clock_rewind(self):
+        with patch('greyward_security_context.network_rules.time.clock_gettime',return_value=10):
+            rule = self.rule(lifetime='15m', action='allow')
+            self.assertEqual(lifecycle(rule,current_time=102,current_boot='boot-a'),'SAVED')
+            self.assertEqual(lifecycle(rule,current_time=102,current_boot='boot-b'),'EXPIRED')
+            self.assertEqual(lifecycle(rule,current_time=99,current_boot='boot-a'),'EXPIRED')
+        with patch('greyward_security_context.network_rules.time.clock_gettime',return_value=911):
+            self.assertEqual(lifecycle(rule,current_time=102,current_boot='boot-a'),'EXPIRED')
+        del rule['lease']
+        self.assertEqual(lifecycle(rule,current_time=102,current_boot='boot-a'),'REVIEW_REQUIRED')
 
     def test_edit_does_not_renew_a_timed_rule(self):
         old = self.rule(lifetime='1h')
@@ -103,6 +122,76 @@ class NetworkRulesTests(unittest.TestCase):
             normalize(dict(rule, service='ssh'), 1000)
         with self.assertRaises(PolicyError):
             normalize({'provider': 'incoming', 'zone': 'public', 'service': 'ssh', 'protocols': ['udp']}, 1000)
+
+    def test_policy_generation_is_stable_and_future_schemas_are_not_legacy(self):
+        policy = {'rules': [{'path': '/usr/bin/example', 'action': 'deny'}]}
+        self.assertEqual(migrate(policy), migrate(policy))
+        with self.assertRaises(PolicyError):
+            migrate(dict(policy, schema='greyward.network.rules/v3'))
+
+    @unittest.skipUnless(getattr(os, 'getuid', lambda: -1)()==0, 'root-owned policy boundary')
+    def test_independent_checkpoint_rejects_restored_grants_and_repairs_primary(self):
+        with tempfile.TemporaryDirectory(dir='/root') as directory:
+            path = Path(directory)/'policy.json'
+            path.write_text('{"rules":[]}')
+            anchor = Path(directory)/'current.json'
+            cold = lambda: PolicyStore(path, anchor=anchor)
+            store = cold()
+            self.assertTrue(store.seed_recovery())
+            value = store.read()
+            value['rules'] = [self.rule(action='allow')]
+            approved = store.write(value,0)
+            backup = path.with_suffix('.last-good.json')
+            old_primary, old_backup = path.read_bytes(), backup.read_bytes()
+            revoked = store.write(dict(approved,rules=[]),1)
+            self.assertNotIn('example',anchor.read_text())
+            path.write_bytes(old_primary)
+            with self.assertRaises(PolicyError):
+                store.seed_recovery()
+            self.assertEqual(path.read_bytes(),old_primary)
+            path.write_bytes(b'{damaged')
+            self.assertEqual(store.read(),revoked)
+            self.assertTrue(store.seed_recovery())
+            self.assertEqual(json.loads(path.read_bytes()),revoked)
+            path.write_bytes(old_primary)
+            backup.write_bytes(old_backup)
+            with self.assertRaises(PolicyError):
+                cold().read()
+            with self.assertRaises(PolicyError):
+                store.seed_recovery()
+            anchor.unlink()
+            with self.assertRaises(PolicyError):
+                cold().read()
+
+    @unittest.skipUnless(getattr(os, 'getuid', lambda: -1)()==0, 'root-owned policy boundary')
+    def test_interrupted_checkpoint_never_revalidates_earlier_allow(self):
+        with tempfile.TemporaryDirectory(dir='/root') as directory:
+            path = Path(directory)/'policy.json'
+            path.write_text('{"rules":[]}')
+            anchor = Path(directory)/'current.json'
+            cold = lambda: PolicyStore(path, anchor=anchor)
+            store = cold()
+            with patch.object(store, '_anchor', side_effect=OSError('no space')):
+                self.assertFalse(store.seed_recovery())
+                self.assertTrue(store.backup_error)
+            approved = store.write(dict(store.read(),rules=[self.rule(action='allow')]),0)
+            previous = path.read_bytes()
+            persist = store._anchor
+            def interrupted(policy, pending=None):
+                if pending is None:
+                    raise OSError('interrupted after primary rename')
+                persist(policy, pending)
+            with patch.object(store, '_anchor', side_effect=interrupted):
+                revoked = store.write(dict(approved,rules=[]),1)
+            self.assertTrue(store.backup_error)
+            current = path.read_bytes()
+            path.write_bytes(previous)
+            with self.assertRaises(PolicyError):
+                cold().seed_recovery()
+            path.write_bytes(current)
+            self.assertTrue(cold().seed_recovery())
+            self.assertEqual(cold().read(), revoked)
+            self.assertIsNone(json.loads(anchor.read_text())['pending'])
 
     def test_persistence_revision_and_last_known_good(self):
         with tempfile.TemporaryDirectory() as directory:

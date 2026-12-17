@@ -3,6 +3,7 @@ import html
 import json
 import os
 import re
+import secrets
 import subprocess
 import time
 from pathlib import Path
@@ -27,8 +28,12 @@ class NotificationRouter:
         self.path = state_path or Path(os.environ.get('XDG_RUNTIME_DIR', '/tmp')) / 'greyward-security-notification-delivery.json'
         self.records, self.owner, self.proxy = {}, '', None
         self.completed_scans = {}
+        # Ephemeral correlation, never reconstructed from desktop hints or disk.
+        self.live = {}
+        self.pending = False
         self._closing = set()
         self._warning_since = {}
+        self._bursts = {}
         self.reminder_path = Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state')) / 'greyward/notification-reminders.json' if state_path is None else self.path.with_name('reminders.json')
         try:
             self.reminders = json.loads(self.reminder_path.read_text())
@@ -36,7 +41,15 @@ class NotificationRouter:
         except (OSError, ValueError): self.reminders = {}
         try:
             value = json.loads(self.path.read_text())
-            self.records = value.get('records', {})
+            saved_records = value.get('records', {}) if isinstance(value, dict) else {}
+            if not isinstance(saved_records, dict):
+                saved_records = {}
+            self.records = {k: v for k, v in saved_records.items()
+                            if isinstance(v, dict) and isinstance(v.get('item'), dict)
+                            and type(v.get('notification_id')) is int
+                            and 0 <= v['notification_id'] < 2**32}
+            if not isinstance(value, dict):
+                value = {}
             saved = value.get('completed_scans', {})
             if isinstance(saved, dict):
                 self.completed_scans = dict(sorted(((k,v) for k,v in saved.items() if isinstance(k,str) and len(k)<128 and isinstance(v,(int,float)) and 0 <= time.time()-v < 86400), key=lambda pair:pair[1])[-128:])
@@ -68,17 +81,24 @@ class NotificationRouter:
             owner = str(self.bus.get_name_owner('org.freedesktop.Notifications'))
             if self.proxy is None or owner != self.owner:
                 if owner != self.owner:
+                    self.live.clear()
+                    self._closing.clear()
                     for record in self.records.values(): record['notification_id'] = 0
                 self.owner = owner
                 self.proxy = dbus.Interface(self.bus.get_object(owner, '/org/freedesktop/Notifications'), 'org.freedesktop.Notifications')
             return True
         except dbus.DBusException:
             self.proxy = None
+            self.live.clear()
             return False
 
     def _action(self, notification_id, action_id):
+        if not int(notification_id) or not self._connect():
+            return
         for key, record in tuple(self.records.items()):
             if record.get('notification_id') != int(notification_id): continue
+            if self.live.get(key, (0,))[0] != int(notification_id):
+                continue
             current = record.get('item', {})
             if str(action_id) == 'dismiss' and current.get('kind') == 'application-security':
                 record['acknowledged'] = True
@@ -86,29 +106,37 @@ class NotificationRouter:
                     try: self.proxy.CloseNotification(notification_id, timeout=3)
                     except Exception: pass
                 record['notification_id'] = 0
+                self.live.pop(key, None)
                 self._save()
                 break
-            # USB approval requires a Polkit prompt associated with the active
-            # protected DMS session. A notification callback runs in the
-            # long-lived user service, so it must never invoke a stale trust
-            # action from that sessionless process.
-            allowed = {'open', 'default'}
-            if current.get('kind') != 'usb':
-                allowed.update(x['id'] for x in current.get('actions', []))
-            if str(action_id) in allowed:
-                self.dispatch(current, 'open' if str(action_id) == 'default' else str(action_id))
+            # Native action signals are not an authorization channel. Only
+            # navigation and dismissal survive outside the protected desktop.
+            if str(action_id) in {'open', 'default'}:
+                self.dispatch(current, 'open')
             break
 
     def _closed(self, notification_id, reason):
         notification_id = int(notification_id)
+        if not notification_id:
+            return
         if notification_id in self._closing:
             self._closing.discard(notification_id)
             return
-        for record in self.records.values():
+        for key, record in self.records.items():
             if record.get('notification_id') == notification_id:
+                self.live.pop(key, None)
                 record['notification_id'] = 0
                 if int(reason) in (1, 2): record['acknowledged'] = True
         self._save()
+
+    def bindings(self, items):
+        """Join only this publisher's current deliveries to the live projection."""
+        result = {}
+        for item in items:
+            delivery = self.live.get(item['id'])
+            if delivery and delivery[0] and delivery[2] == json.dumps(item, sort_keys=True):
+                result[delivery[1]] = {'number': delivery[0], 'id': item['id']}
+        return result
 
     def eligible_items(self, items):
         """Return the one alert projection shared by the shell and desktop."""
@@ -134,9 +162,12 @@ class NotificationRouter:
 
     def reconcile(self, items):
         import dbus
-        if not self._connect(): return
+        self.pending = False
+        if not self._connect():
+            return
         observed = {x['id']: x for x in items}
         for key in set(self.records) - set(observed):
+            self.live.pop(key, None)
             record = self.records.pop(key)
             notification_id = record.get('notification_id', 0)
             if notification_id:
@@ -144,11 +175,16 @@ class NotificationRouter:
                     self._closing.add(notification_id)
                     self.proxy.CloseNotification(dbus.UInt32(notification_id), timeout=3)
                 except dbus.DBusException: pass
+        sent = 0
+        now = time.monotonic()
+        # Pending decisions can stay open for days. Only newly announced
+        # deliveries compete for the same short popup/sound budget.
+        self._bursts = {k: v for k, v in self._bursts.items() if now - v[0] < 8}
         for key, current in observed.items():
-            record = self.records.get(key, {})
+            family = (current.get("kind"), current.get("severity"), current.get("sensor"))
+            record = self.records.get(key, {}).copy()
             old = record.get('item', {})
             record['item'] = current
-            self.records[key] = record
             if current.get('kind') == 'scan-result' and key in self.completed_scans:
                 continue
             reminder = key in {'updates-security', 'updates-restart'} and current.get('reminder_seconds') == 86400
@@ -157,23 +193,34 @@ class NotificationRouter:
             # A new login/provider flap cannot bypass the daily reminder limit.
             if reminder and isinstance(delivered, (int, float)) and time.time() - delivered < 86400:
                 continue
-            if not reminder and record.get('acknowledged') and not (current.get('severity') == 'CRITICAL' and old.get('severity') != 'CRITICAL'): continue
+            escalated = current.get('severity') == 'CRITICAL' and old.get('severity') != 'CRITICAL'
+            actionable = (current.get('kind') == 'malware' and current.get('responses')
+                          and not old.get('responses') and not current.get('stale'))
+            if not reminder and record.get('acknowledged') and not (escalated or actionable): continue
             signature = json.dumps(current, sort_keys=True)
             if not reminder and record.get('signature') == signature and record.get('notification_id'): continue
-            escalated = current.get('severity') == 'CRITICAL' and old.get('severity') != 'CRITICAL'
-            quiet = bool(record.get('signature')) and not escalated and not reminder
+            if sent >= 4:
+                self.pending = True
+                break
+            sent += 1
+            start, count = self._bursts.get(family, (now, 0))
+            quiet = bool(current.get('stale') or count >= 2 or
+                         (record.get('signature') and not (escalated or actionable or reminder)))
             actions = []
-            if current.get('kind') == 'usb':
-                # The taskbar widget owns the active-session trust action.
-                # Notifications can only open the device review page.
+            for action in current.get('actions', []):
+                if action.get('id') in {'open', 'dismiss'}:
+                    actions.extend([action['id'], action['label']])
+            if not actions:
                 actions = ['open', 'Review']
-            else:
-                for action in current.get('actions', []): actions.extend([action['id'], action['label']])
-            if not actions: actions = ['open', 'Review']
+            ticket = secrets.token_hex(16)
             hints = {'desktop-entry': dbus.String(APP_ID), 'urgency': dbus.Byte(2 if current['severity'] == 'CRITICAL' else 1),
                      'category': dbus.String('device' if current['kind'] == 'usb' else 'system'),
                      'suppress-sound': dbus.Boolean(quiet), 'x-greyward-quiet': dbus.Boolean(quiet),
                      'x-greyward-severity': dbus.String(current['severity'])}
+            hints['x-greyward-ticket'] = dbus.String(ticket)
+            if not quiet and (current['severity'] in {'CRITICAL', 'ACTION', 'WARNING'} or
+                              current['kind'] in {'sensor-start', 'network', 'application-security'}):
+                hints['sound-name'] = dbus.String('dialog-warning' if current['severity'] == 'CRITICAL' else 'message-new-instant')
             if current.get('kind') == 'behavioral':
                 hints['x-greyward-threat-score'] = dbus.Int32(current.get('behavioral_score',0))
                 hints['x-greyward-threat-class'] = dbus.String(current.get('behavioral_class','UNKNOWN'))
@@ -190,6 +237,13 @@ class NotificationRouter:
                     scan_icon if styled_scan else ICON,
                     current.get('notification_title', current['title']), body, dbus.Array(actions, signature='s'),
                     dbus.Dictionary(hints, signature='sv'), dbus.Int32(current.get('timeout_ms', 10000)), timeout=4)
+                if not int(returned):
+                    self.live.pop(key, None)
+                    break
+                if not quiet:
+                    self._bursts[family] = (start, count + 1)
+                self.records[key] = record
+                self.live[key] = (int(returned), ticket, signature)
                 record.update(notification_id=int(returned), signature=signature, acknowledged=False)
                 if current.get('kind') == 'scan-result':
                     self.completed_scans[key] = time.time()
@@ -199,6 +253,7 @@ class NotificationRouter:
                     self._save_reminders()
             except dbus.DBusException:
                 self.proxy = None
+                self.live.pop(key, None)
                 break
         self._save()
 

@@ -10,6 +10,7 @@ import datetime as dt
 import ipaddress
 import json
 import logging
+import secrets
 import os
 import socket
 import sys
@@ -21,11 +22,13 @@ import dbus
 import dbus.mainloop.glib
 import dbus.service
 from gi.repository import GLib
+from greyward_security_context.desktop_authority import DesktopAuthority, PolicyError
+from greyward_security_context.durable import publish_json as _write
 
 BUS_NAME = "systems.mantis.greyward.SecureDns1"
 OBJECT_PATH = "/systems/mantis/greyward/SecureDns1"
 POLICY_PATH = Path("/var/lib/greyward/secure-dns/policy.json")
-STATE_PATH = Path("/run/greyward-secure-dns/state.json")
+CHECKPOINT = Path("/var/lib/greyward/dns-continuity/current.json")
 SNAPSHOT_PATH = Path("/run/greyward-secure-dns/managed-link.json")
 READ_ONLY_MARKER = Path("/etc/greyward/secure-dns-read-only")
 MODES = {"Automatic", "Privacy", "NetworkDefault"}
@@ -64,26 +67,71 @@ def _read(path, fallback):
         return fallback
 
 
-def _write(path, value, mode):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(value, sort_keys=True, separators=(",", ":")), encoding="utf-8")
-    os.chmod(temporary, mode)
-    os.replace(temporary, path)
+def _read_policy(path):
+    if path.is_symlink():
+        raise ValueError("Invalid DNS policy path")
+    with path.open("rb") as source:
+        raw = source.read(16385)
+    if len(raw) > 16384:
+        raise ValueError("Oversized DNS policy")
+    value = json.loads(raw.decode("utf-8"))
+    if not isinstance(value, dict) or value.get("desired_policy") not in tuple(MODES):
+        raise ValueError("Invalid resolver policy")
+    order = value.get("provider_order", list(PROVIDER_ORDER))
+    provider = value.get("provider", "quad9")
+    if (not isinstance(order, list) or not all(isinstance(item, str) and item in PROVIDERS for item in order)
+            or len(set(order)) != len(order) or provider not in PROVIDER_ORDER):
+        raise ValueError("Invalid DNS provider")
+    value["provider_order"] = [provider] + [item for item in dict.fromkeys(order + list(PROVIDER_ORDER)) if item != provider]
+    value["provider"] = provider
+    return value
 
 
 def _policy():
-    value = _read(POLICY_PATH, {"desired_policy": "Automatic", "provider": "quad9", "provider_order": list(PROVIDER_ORDER), "custom": None})
-    value["desired_policy"] = value.get("desired_policy") if value.get("desired_policy") in MODES else "Automatic"
-    order = value.get("provider_order")
-    if not isinstance(order, list):
-        order = list(PROVIDER_ORDER)
-    value["provider_order"] = [item for item in order if item in PROVIDERS]
-    for item in PROVIDER_ORDER:
-        if item not in value["provider_order"]:
-            value["provider_order"].append(item)
-    value["provider"] = value.get("provider") if value.get("provider") in PROVIDERS else value["provider_order"][0]
-    return value
+    # The independent record is the single commit point. Never adopt a
+    # tagged replica if the authoritative copy disappeared.
+    try:
+        try:
+            current = _read_policy(CHECKPOINT)
+            if current.get("continuity") != "dns-v1":
+                return None
+            return current
+        except FileNotFoundError:
+            pass
+        try:
+            legacy = _read_policy(POLICY_PATH)
+            return legacy if "continuity" not in legacy else None
+        except FileNotFoundError:
+            return {"desired_policy": "Automatic", "provider": "quad9",
+                    "provider_order": list(PROVIDER_ORDER), "custom": None}
+    except (OSError, ValueError, RecursionError):
+        return None
+
+
+def _reconcile_copy(policy):
+    if not policy or not _mutation_enabled():
+        return "UNKNOWN"
+    try:
+        if "continuity" not in policy:
+            # First enrollment. Require durable commit before tagging the mirror.
+            tagged = {**policy, "continuity": "dns-v1"}
+            _write(CHECKPOINT, tagged)
+            policy.update(tagged)
+        if _read_policy(CHECKPOINT) != policy:
+            return "DEGRADED"
+        try:
+            if _read_policy(POLICY_PATH) == policy:
+                return "CURRENT"
+        except (FileNotFoundError, ValueError, RecursionError):
+            pass
+        _write(POLICY_PATH, policy, 0o640)
+        if _read_policy(POLICY_PATH) != policy:
+            return "DEGRADED"
+        logging.info("Restored DNS policy mirror from current checkpoint")
+        return "REPAIRED"
+    except (ValueError, RecursionError, OSError):
+        logging.exception("Cannot verify DNS policy continuity")
+        return "DEGRADED"
 
 
 def _props(bus, service, path, interface):
@@ -100,8 +148,10 @@ def _active_devices(bus):
         interface = str(props.get("Interface", ""))
         if not interface or interface == "lo":
             continue
+        # NetworkManager NMDeviceType.TUN and WIREGUARD. A chosen name is
+        # neither necessary nor sufficient evidence that a link is a tunnel.
         device_type = int(props.get("DeviceType", 0))
-        devices.append({"interface": interface, "ifindex": socket.if_nametoindex(interface), "vpn": device_type == 53 or interface.startswith(("tun", "tap", "wg", "ppp"))})
+        devices.append({"interface": interface, "ifindex": socket.if_nametoindex(interface), "vpn": device_type in (16, 29)})
     return devices
 
 
@@ -226,7 +276,8 @@ def _matches_provider(props, provider):
     server = _server(props)
     if not server:
         return False
-    return server["name"] == provider["sni"] or server["address"] in provider["addresses"]
+    return (_managed(props, provider) and server["name"] == provider["sni"]
+            and server["address"] in provider["addresses"] and server["port"] in (0, 853))
 
 
 def _probe(bus, ifindex):
@@ -251,11 +302,46 @@ def _probe(bus, ifindex):
         return encrypted, validated, str(error.get_dbus_name() or error)[:160]
 
 
-def _state(bus=None, policy=None):
+def _vpn_route_observed(bus, index, props):
+    """Exclude competing root routes, including links outside NetworkManager."""
+    try:
+        table = _props(bus, "org.freedesktop.resolve1", "/org/freedesktop/resolve1",
+                       "org.freedesktop.resolve1.Manager")
+        servers = {int(row[0]) for row in table["DNSEx"]}
+        roots = {int(i) for i, domain, _ in table["Domains"] if str(domain) == "."}
+        if index not in servers:
+            return False
+        if "." in _domains(props):
+            return roots == {index}
+        # Without a root route, other default-route servers can also receive
+        # public queries. A single tunnel is not sufficient proof of ownership.
+        return bool(props.get("DefaultRoute")) and not roots and servers == {index}
+    except (dbus.DBusException, TypeError, KeyError, ValueError, IndexError, OSError):
+        return False
+
+
+def _probe_order(policy, previous, interface, props, scope=None):
+    """Probe a healthy fallback in place. Never use cached success as evidence."""
+    order = policy["provider_order"]
+    if not previous or previous.get("effective_policy") != "SecureProvider":
+        return order
+    key = previous.get("provider")
+    if (key not in order or previous.get("link") != interface
+            or previous.get("public_scope") != scope
+            or previous.get("configured_provider") != policy["provider"]
+            or previous.get("provider_order") != order
+            or not _managed(props, PROVIDERS[key])):
+        return order
+    return [key, *(item for item in order if item != key)]
+
+
+def _state(bus=None, policy=None, previous=None):
     if policy is None:
         policy = _policy()
+    if policy is None:
+        return _unavailable("PolicyUnreadable")
     desired = policy["desired_policy"]
-    base = {"schema": "greyward.secure-dns/v1", "generated_at": _stamp(), "desired_policy": desired, "effective_policy": "Disconnected", "effective_owner": "None", "effective_transport": "None", "provider": policy["provider"], "provider_order": policy["provider_order"], "dns_enforcement": "MANAGED_DNS_PORTS", "encryption": "Unknown", "validation": "Unknown", "degradation_reason": "NoActiveLink", "link": None, "vpn_links": [], "route_domains": [], "resolver": None, "last_successful_reconciliation": None, "runtime_mutation": "ENABLED" if _mutation_enabled() else "DISABLED_READ_ONLY"}
+    base = {"schema": "greyward.secure-dns/v1", "generated_at": _stamp(), "desired_policy": desired, "effective_policy": "Disconnected", "effective_owner": "None", "effective_transport": "None", "provider": None, "configured_provider": policy["provider"], "provider_order": policy["provider_order"], "dns_enforcement": "MANAGED_DNS_PORTS", "encryption": "Unknown", "validation": "Unknown", "degradation_reason": "NoActiveLink", "link": None, "vpn_links": [], "route_domains": [], "resolver": None, "last_successful_reconciliation": None, "runtime_mutation": "ENABLED" if _mutation_enabled() else "DISABLED_READ_ONLY"}
     if bus is None:
         bus = dbus.SystemBus()
     devices = _active_devices(bus)
@@ -278,24 +364,28 @@ def _state(bus=None, policy=None):
     base["route_domains"] = _domains(props)
     base["resolver"] = _server(props)
     if vpn:
-        # Interface/DNS ownership observations are not cryptographic proof.
+        # A VPN may carry private subnets only, have no DNS server or be
+        # one of several tunnels. Preserve it without assigning public DNS.
+        base.update(tunnel_detected=True, encryption_verification="UNKNOWN",
+                    kill_switch_verification="UNKNOWN", leak_protection_verification="UNKNOWN",
+                    dns_owner_observed="UNKNOWN")
+        if (len(vpn) != 1 or not base["resolver"] or
+                not _vpn_route_observed(bus, primary["ifindex"], props)):
+            base.update(effective_policy="Unavailable", degradation_reason="VpnDnsUnconfirmed")
+            return base
         base.update({
             "effective_policy": "VPNOwned", "effective_owner": "VPN",
             "effective_transport": "VPNTunnel", "encryption": "Unknown",
-            "validation": "Unknown", "tunnel_detected": True,
-            "configured_provider": policy["provider"], "provider": None,
-            "dns_owner_observed": "VPN" if base["resolver"] else "UNKNOWN",
+            "validation": "Unknown", "dns_owner_observed": "VPN",
             "routing_observed": {"link": primary["interface"],
                                  "route_domains": base["route_domains"],
                                  "default_route": bool(props.get("DefaultRoute", False))},
-            "encryption_verification": "UNKNOWN", "kill_switch_verification": "UNKNOWN",
-            "leak_protection_verification": "UNKNOWN", "degradation_reason": None,
+            "degradation_reason": None,
             "last_successful_reconciliation": _stamp(),
         })
         return base
     if _mutation_enabled() and desired in {"Automatic", "Privacy"} and split_eligible:
-        return split.reconcile(bus, primary, props, base, policy)
-    provider_order = policy["provider_order"]
+        return split.reconcile(bus, primary, props, base, policy, previous)
     provider = PROVIDERS[policy["provider"]]
     selected_provider = None
     snapshot = _read(SNAPSHOT_PATH, {})
@@ -313,7 +403,7 @@ def _state(bus=None, policy=None):
     if _mutation_enabled() and desired in {"Automatic", "Privacy"} and not base["route_domains"] and len(devices) == 1:
         if not _managed_provider(props) and not snapshot:
             _write(SNAPSHOT_PATH, _snapshot(primary["ifindex"], props), 0o600)
-        for provider_key in provider_order:
+        for provider_key in _probe_order(policy, previous, primary["interface"], props):
             candidate = PROVIDERS[provider_key]
             try:
                 if not _managed(props, candidate):
@@ -356,6 +446,8 @@ def _state(bus=None, policy=None):
         base.update({"effective_policy": "Unavailable", "effective_owner": "None", "effective_transport": "None", "encryption": "Unavailable", "validation": "Unavailable", "degradation_reason": "AllProvidersUnavailable"})
     elif mutation_error:
         base.update({"effective_policy": "Unavailable", "effective_owner": "None", "effective_transport": "None", "encryption": "Unavailable", "validation": "Unavailable", "degradation_reason": "ResolverUnreachable"})
+    elif desired == "NetworkDefault" and not base["resolver"]:
+        base.update(effective_policy="Unavailable", degradation_reason="ResolverUnreachable")
     elif desired == "NetworkDefault":
         base.update({"effective_policy": "NetworkDefault", "effective_owner": "Network", "effective_transport": _transport(props, False), "encryption": "Enabled" if encrypted else "Not guaranteed", "validation": "Enabled" if validated else "Not guaranteed", "degradation_reason": None if encrypted or validated else "NetworkDnsOnly", "last_successful_reconciliation": _stamp()})
     elif desired in {"Automatic", "Privacy"} and (len(devices) > 1 or base["route_domains"]):
@@ -375,9 +467,13 @@ def _unavailable(reason):
             "encryption": "Unknown", "validation": "Unknown", "degradation_reason": reason}
 
 
-class SecureDnsService(dbus.service.Object):
+class SecureDnsService(DesktopAuthority, dbus.service.Object):
     def __init__(self, bus):
         super().__init__(bus, OBJECT_PATH)
+        self.bus = bus
+        self.authorizations = {}
+        self.reviewing = False
+        self.continuity = "UNKNOWN"
         self._refresh_source = None
         self._refresh_running = False
         self._refresh_pending = False
@@ -413,15 +509,26 @@ class SecureDnsService(dbus.service.Object):
 
     def _scheduled_refresh(self):
         self._refresh_source = None
+        policy = _policy()
+        self.continuity = _reconcile_copy(policy)
+        if policy != self._current_policy:
+            self._policy_generation += 1
+            self.state = _unavailable("ReconciliationPending")
+            self._observed_at = None
+        self._current_policy = policy
+        if self._current_policy is None:
+            self._finish_refresh(self._policy_generation, _unavailable("PolicyUnreadable"))
+            return False
         self._refresh_running = True
-        threading.Thread(target=self._reconcile, args=(self._policy_generation, self._current_policy.copy()), daemon=True).start()
+        threading.Thread(target=self._reconcile, args=(self._policy_generation, self._current_policy.copy(),
+                                                       self.state.copy()), daemon=True).start()
         return False
 
-    def _reconcile(self, generation, policy):
+    def _reconcile(self, generation, policy, previous):
         try:
             bus = dbus.SystemBus(private=True, mainloop=dbus.mainloop.NULL_MAIN_LOOP)
             try:
-                value = _state(bus, policy)
+                value = _state(bus, policy, previous)
             finally:
                 bus.close()
         except (dbus.DBusException, OSError, ValueError, RuntimeError):
@@ -437,20 +544,19 @@ class SecureDnsService(dbus.service.Object):
             self.state = value
             self._runtime_mutation = value.get("runtime_mutation", self._runtime_mutation)
             self._observed_at = time.monotonic()
-            try:
-                _write(STATE_PATH, self._cached_state(), 0o644)
-            except OSError:
-                pass
         if self._refresh_pending:
             self._refresh_pending = False
             self._schedule_refresh()
         return False
 
     def _cached_state(self):
+        if self._current_policy is None:
+            return _unavailable("PolicyUnreadable")
         value = self.state
         if self._observed_at is not None and time.monotonic() - self._observed_at > 90:
             value = _unavailable("ObservationStale")
-        return {**value, **{key: self._current_policy[key] for key in ("desired_policy", "provider", "provider_order")},
+        return {**value, **{key: self._current_policy[key] for key in ("desired_policy", "provider_order")},
+                "configured_provider": self._current_policy["provider"], "continuity": self.continuity,
                 "runtime_mutation": self._runtime_mutation}
 
     @dbus.service.method(BUS_NAME, in_signature="", out_signature="s")
@@ -460,8 +566,25 @@ class SecureDnsService(dbus.service.Object):
     def _change_policy(self, key, selection):
         if not _mutation_enabled():
             return json.dumps({"ok": False, "state": "READ_ONLY", "detail": "Secure DNS configuration is read-only in this runtime; no change was saved.", "result": self._cached_state()}, sort_keys=True, separators=(",", ":"))
-        value = {**self._current_policy, key: selection}
-        _write(POLICY_PATH, value, 0o640)
+        current = _policy()
+        if current is None or current != self._current_policy:
+            self._schedule_refresh()
+            return json.dumps({"ok": False, "state": "UNAVAILABLE", "detail": "DNS policy changed or is unreadable. Refresh before retrying."})
+        value = {**current, key: selection}
+        try:
+            if key == "provider":
+                value["provider_order"] = [selection] + [item for item in current["provider_order"] if item != selection]
+            value["continuity"] = "dns-v1"
+            _write(CHECKPOINT, value)
+            if _policy() != value:
+                raise OSError("DNS checkpoint verification failed")
+            self.continuity = _reconcile_copy(value)
+        except OSError:
+            self._current_policy = _policy()
+            self._policy_generation += 1
+            self.state = _unavailable("PolicySyncFailed")
+            self._schedule_refresh()
+            return json.dumps({"ok": False, "state": "UNAVAILABLE", "detail": "Could not confirm the saved DNS policy. Refresh before retrying."})
         self._current_policy = value
         self._policy_generation += 1
         self.state = _unavailable("ReconciliationPending")
@@ -469,19 +592,59 @@ class SecureDnsService(dbus.service.Object):
         self._schedule_refresh()
         return json.dumps({"ok": True, "state": "SAVED", "result": self._cached_state()}, sort_keys=True, separators=(",", ":"))
 
-    @dbus.service.method(BUS_NAME, in_signature="s", out_signature="s")
-    def SetMode(self, mode):
-        mode = str(mode)
-        if mode not in MODES:
-            return json.dumps({"ok": False, "state": "INVALID", "detail": "Unsupported Secure DNS mode."}, separators=(",", ":"))
-        return self._change_policy("desired_policy", mode)
+    def _review(self, key, selection, sender, reply):
+        def refused(message):
+            reply(json.dumps({"ok": False, "state": "REFUSED", "detail": message}))
 
-    @dbus.service.method(BUS_NAME, in_signature="s", out_signature="s")
-    def SetProvider(self, provider):
-        provider = str(provider).lower()
-        if provider not in PROVIDERS:
-            return json.dumps({"ok": False, "state": "INVALID", "detail": "Unsupported Secure DNS provider."}, separators=(",", ":"))
-        return self._change_policy("provider", provider)
+        if selection not in (MODES if key == "desired_policy" else PROVIDERS):
+            return refused("Unsupported DNS setting.")
+        if self.reviewing or not self._current_policy or not _mutation_enabled():
+            return refused("DNS policy is busy or unavailable. Refresh before retrying.")
+        before = self._current_policy.copy()
+        generation = self._policy_generation
+        token = secrets.token_hex(16)
+        mode = selection if key == "desired_policy" else before["desired_policy"]
+        provider = selection if key == "provider" else before["provider"]
+        message = f"Change system DNS to {mode} (preferred resolver: {PROVIDERS[provider]['label']})?"
+        if mode == "NetworkDefault":
+            message += " The network may supply an unencrypted resolver."
+        self.reviewing = True
+
+        def finish(approved):
+            self.reviewing = False
+            if not approved:
+                return refused("Authentication was cancelled or refused.")
+            if generation != self._policy_generation or _policy() != before:
+                return refused("DNS policy changed during authentication. Review it again.")
+            reply(self._change_policy(key, selection))
+            return False
+
+        def work():
+            approved = False
+            try:
+                uid = self.peer(sender, True)
+                self.authenticate(sender, uid, token, "org.greyward.NetworkRules1.dns",
+                                  {"polkit.message": message, "greyward.transaction": token}, lambda: None)
+                approved = True
+            except (PolicyError, dbus.DBusException, KeyError, OSError):
+                pass
+            finally:
+                GLib.idle_add(finish, approved)
+        try:
+            threading.Thread(target=work, daemon=True).start()
+        except RuntimeError:
+            self.reviewing = False
+            refused("DNS review unavailable.")
+
+    @dbus.service.method(BUS_NAME, in_signature="s", out_signature="s",
+                         sender_keyword="sender", async_callbacks=("reply", "error"))
+    def SetMode(self, mode, reply, error, sender=None):
+        self._review("desired_policy", str(mode), sender, reply)
+
+    @dbus.service.method(BUS_NAME, in_signature="s", out_signature="s",
+                         sender_keyword="sender", async_callbacks=("reply", "error"))
+    def SetProvider(self, provider, reply, error, sender=None):
+        self._review("provider", str(provider).lower(), sender, reply)
 
     @dbus.service.method(BUS_NAME, in_signature="", out_signature="s")
     def RetrySecureDns(self):

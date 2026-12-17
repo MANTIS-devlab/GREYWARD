@@ -19,6 +19,30 @@ except ModuleNotFoundError as error:  # Fedora package dependencies are not pres
 
 @unittest.skipIf(NetworkState is None, "OpenSnitch runtime dependencies are unavailable on this host")
 class NetworkProtectionTests(unittest.TestCase):
+    def test_queue_owner_survives_provider_restart_and_refuses_undecided_traffic(self):
+        import runpy
+        root = Path(__file__).parents[1]
+        unit = (root / "systemd/10-greyward-control-plane.conf").read_text()
+        self.assertIn("Wants=greyward-opensnitch-control-plane.service", unit)
+        self.assertIn("ExecStart=/usr/bin/opensnitchd --workers 1 --config-file", unit)
+        self.assertNotRegex(unit, r"(?m)^(Requires|PartOf|BindsTo)=")
+        with tempfile.TemporaryDirectory() as work:
+            source, dest = Path(work)/"vendor.json", Path(work)/"live.json"
+            vendor = {"DefaultAction":"allow", "DefaultDuration":"always",
+                      "InterceptUnknown":False, "FwOptions":{"QueueBypass":True, "other":17}}
+            source.write_text(json.dumps(vendor))
+            real = Path
+            paths = {"/etc/opensnitchd/default-config.json":source,
+                     "/run/greyward-opensnitch/daemon-config.json":dest}
+            with patch("pathlib.Path", side_effect=lambda path: paths.get(path,real(path))):
+                runpy.run_path(str(root / "greyward_opensnitch_daemon_configure.py"))
+            self.assertEqual(json.loads(source.read_text()), vendor)
+            live = json.loads(dest.read_text())
+            self.assertEqual((live["DefaultAction"], live["DefaultDuration"]), ("deny","once"))
+            self.assertEqual(live["FwOptions"], {"QueueBypass":False, "other":17})
+            self.assertTrue(live["InterceptUnknown"])
+
+
     def test_policy_upgrade_preserves_rules_and_defers_coupled_engine_activation(self):
         spec = (Path(__file__).parents[2] / 'packaging/greyward-security-context.spec').read_text(encoding='utf-8')
         self.assertIn('%config(noreplace) %attr(0600,root,root) %{_sysconfdir}/greyward/opensnitch-policy.json', spec)
@@ -120,6 +144,8 @@ class NetworkProtectionTests(unittest.TestCase):
              patch("greyward_security_context.control_plane._active_network_default_dns_addresses", return_value=set()), \
              patch("greyward_security_context.control_plane.load_policy", return_value=policy):
             action, _duration, selected = select_policy_rule(connection)
+            connection.process_path = "/tmp/systemd-resolved"
+            self.assertEqual(select_policy_rule(connection)[0], "deny")
         self.assertEqual(action, "allow")
         self.assertEqual(selected["name"], "GREYWARD active VPN resolver upstream")
 
@@ -203,6 +229,11 @@ class NetworkProtectionTests(unittest.TestCase):
         run.assert_called_once()
 
     def test_ping_normalizes_application_destination_and_decision(self):
+        policy_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(policy_dir.cleanup)
+        policy = Path(policy_dir.name)/"policy.json"
+        policy.write_text('{"rules":[]}')
+        self.enterContext(patch("greyward_security_context.control_plane.POLICY_PATH", policy))
         connection = SimpleNamespace(
             process_path="/usr/bin/curl",
             dst_host="example.test",
@@ -233,7 +264,22 @@ class NetworkProtectionTests(unittest.TestCase):
         self.assertEqual(snapshot["activity"][0]["application"], "curl")
         self.assertEqual(snapshot["activity"][0]["destination"]["host"], "example.test")
 
+    def test_missing_policy_is_unavailable_even_with_heartbeat(self):
+        state = NetworkState()
+        state.connected = True
+        state.last_seen = datetime.now(timezone.utc)
+        with tempfile.TemporaryDirectory() as tmp, patch(
+                "greyward_security_context.control_plane.POLICY_PATH", Path(tmp)/"absent"):
+            snap = state.snapshot()
+            self.assertTrue(snap["policy_error"])
+            self.assertFalse(snap["opensnitch"]["health"]["healthy"])
+
     def test_idle_link_is_operating_without_activity(self):
+        policy_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(policy_dir.cleanup)
+        policy = Path(policy_dir.name)/"policy.json"
+        policy.write_text('{"rules":[]}')
+        self.enterContext(patch("greyward_security_context.control_plane.POLICY_PATH", policy))
         state = NetworkState()
         state.connected = True
         state.last_seen = datetime.now(timezone.utc)
@@ -242,7 +288,34 @@ class NetworkProtectionTests(unittest.TestCase):
         self.assertEqual(snapshot["opensnitch"]["health"]["state"], "IDLE")
         self.assertEqual(snapshot["opensnitch"]["health"]["event_stream"], "EMPTY")
 
+    def test_stream_liveness_does_not_invent_events_or_survive_loss(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            policy = Path(tmp) / 'policy.json'
+            policy.write_text('{"rules":[]}')
+            self.enterContext(patch("greyward_security_context.control_plane.POLICY_PATH", policy))
+            state = NetworkState()
+            first, second = object(), object()
+            state.connected = True
+            state.last_seen = datetime.now(timezone.utc) - timedelta(minutes=5)
+            self.assertTrue(state.stream_sample(first, opening=True))
+            self.assertEqual(state.snapshot()["opensnitch"]["health"]["state"], "IDLE")
+            state._stream_seen = state.last_seen
+            self.assertEqual(state.snapshot()["opensnitch"]["state"], "DEGRADED")
+            state.stream_sample(second, opening=True)
+            self.assertFalse(state.stream_closed(first))
+            self.assertFalse(state.stream_sample(first))
+            self.assertEqual(state.snapshot()["opensnitch"]["state"], "OPERATING")
+            self.assertTrue(state.stream_closed(second))
+            self.assertFalse(state.stream_sample(second))
+            self.assertEqual(state.snapshot()["opensnitch"]["state"], "UNAVAILABLE")
+            self.assertFalse(state.activity)
+
     def test_stale_heartbeat_is_degraded_not_secure(self):
+        policy_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(policy_dir.cleanup)
+        policy = Path(policy_dir.name)/"policy.json"
+        policy.write_text('{"rules":[]}')
+        self.enterContext(patch("greyward_security_context.control_plane.POLICY_PATH", policy))
         state = NetworkState()
         state.connected = True
         state.last_seen = datetime.now(timezone.utc) - timedelta(minutes=5)
@@ -438,6 +511,26 @@ class NetworkProtectionTests(unittest.TestCase):
         self.assertEqual(delta["events"][0]["decision"], "BLOCKED")
         self.assertEqual(delta["summary"]["blocked"], 1)
 
+    def test_parallel_flow_updates_preserve_cursor_and_indexes(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from greyward_security_context import control_plane as plane
+        state = NetworkState()
+        def add(i):
+            state._record(SimpleNamespace(process_path="/usr/bin/test", process_id=0,
+                          dst_host="unit.test", dst_ip="192.0.2.10", dst_port=i,
+                          protocol="tcp"), "deny")
+        with patch.object(plane, "record_event"), patch.object(plane, "MAX_NETWORK_ACTIVITY", 64):
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                list(pool.map(add, range(1, 101)))
+        self.assertEqual(len(state.activity), 64)
+        self.assertEqual(set(state._events), set(state.activity_retained_at))
+        self.assertEqual(set(state._events), set().union(*state._flows.values()))
+        page = state.activity_response(36, 10)
+        self.assertTrue(page["has_more"])
+        self.assertEqual(page["next_sequence"], 46)
+        self.assertEqual([e["sequence"] for e in page["events"]], list(range(46,36,-1)))
+        self.assertTrue(state.activity_response(101, 10)["gap"])
+
     def test_activity_retention_is_bounded(self):
         state = NetworkState()
         for index in range(4100):
@@ -453,15 +546,13 @@ class NetworkProtectionTests(unittest.TestCase):
         self.assertEqual(snapshot["activity_summary"]["total"], 4096)
         self.assertEqual(len(snapshot["activity_summary"]["buckets"]), 30)
 
-    def test_secure_dns_stopped_does_not_reuse_secure_cached_state(self):
-        secure_state = {"effective_policy": "SecureProvider", "effective_transport": "DoT", "encryption": "Enabled", "validation": "Enabled"}
-        with tempfile.TemporaryDirectory() as directory:
-            state_path = Path(directory) / "secure-dns.json"
-            state_path.write_text(json.dumps(secure_state), encoding="utf-8")
-            with patch.object(user_bus, "SECURE_DNS_STATE_PATH", state_path), patch.object(user_bus, "_secure_dns_call", return_value=None), patch.object(user_bus, "_service_active", return_value=False):
+    def test_secure_dns_no_reply_or_invalid_schema_never_reuses_cache(self):
+        for result in (None, {"effective_policy":"SecureProvider", "encryption":"Enabled"}):
+            with patch.object(user_bus, "_secure_dns_call", return_value=result):
                 snapshot = user_bus.secure_dns_state()
-        self.assertEqual(snapshot["effective_policy"], "Unavailable")
-        self.assertEqual(snapshot["degradation_reason"], "ServiceUnavailable")
+            self.assertEqual(snapshot["effective_policy"], "Unavailable")
+            self.assertEqual(snapshot["runtime_mutation"], "DISABLED_READ_ONLY")
+            self.assertEqual(snapshot["degradation_reason"], "ServiceUnavailable")
 
     def test_security_context_native_dbus_proxies_are_typed_and_bounded(self):
         source = (Path(__file__).parents[1] / "greyward_security_context" / "user_bus.py").read_text(encoding="utf-8")

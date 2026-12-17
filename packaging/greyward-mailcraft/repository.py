@@ -4,6 +4,10 @@
 import argparse
 import base64
 import hashlib
+import http.client
+import socket
+import time
+import urllib.error
 import os
 import re
 import subprocess
@@ -37,14 +41,41 @@ class GithubRedirects(urllib.request.HTTPRedirectHandler):
 
 
 def fetch(url, limit, output):
+    """Retry transient transport failures only, from byte zero of this artifact."""
+    start = output.tell()
+    deadline = time.monotonic() + 70
+    for delay in (2, 8, 0):
+        try:
+            return _download(url, limit, output)
+        except (urllib.error.URLError, ConnectionError, TimeoutError,
+                http.client.IncompleteRead, socket.gaierror) as error:
+            cause = getattr(error, "reason", error)
+            transient = (isinstance(cause, (ConnectionError, TimeoutError, http.client.IncompleteRead))
+                         or isinstance(cause, socket.gaierror) and cause.errno == socket.EAI_AGAIN)
+            if isinstance(error, urllib.error.HTTPError):
+                transient = error.code in (408, 502, 503, 504) and not (error.headers or {}).get("Retry-After")
+                error.close()
+            if not transient or not delay or time.monotonic() + delay >= deadline:
+                raise
+            output.seek(start)
+            output.truncate()
+            time.sleep(delay)
+
+
+def _download(url, limit, output):
     request = urllib.request.Request(url, headers={"User-Agent": "GREYWARD-MailCraft-Updates"})
     remaining = limit
     with urllib.request.build_opener(GithubRedirects()).open(request, timeout=30) as response:
+        expected = response.length
+        if expected is not None and expected > limit:
+            raise ValueError("MailCraft release file exceeds the size limit")
         while chunk := response.read(min(1024 * 1024, remaining + 1)):
             remaining -= len(chunk)
             if remaining < 0:
                 raise ValueError("MailCraft release file exceeds the size limit")
             output.write(chunk)
+        if expected is not None and limit - remaining != expected:
+            raise http.client.IncompleteRead(b"", expected - (limit - remaining))
 
 
 def version(text):

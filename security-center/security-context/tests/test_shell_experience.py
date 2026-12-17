@@ -4,6 +4,37 @@ from greyward_security_context.shell_experience import build_experience
 
 
 class ShellExperienceTests(unittest.TestCase):
+    def test_dns_idle_is_quiet_only_for_a_current_no_link_observation(self):
+        from greyward_security_context.privacy_capsule import dns_signal
+        idle = dict(schema='greyward.secure-dns/v1', desired_policy='Automatic', continuity='CURRENT',
+                    effective_policy='Disconnected', effective_owner='None', link=None, resolver=None,
+                    vpn_links=[], degradation_reason='NoActiveLink')
+        def warning(**overrides):
+            signal = dict(category='DEGRADED_PROTECTION', **dns_signal({**idle, **overrides}))
+            view = self.render(capsule={'signals': [signal]})
+            return any(row['id'] == 'secure-dns' for row in view['items'])
+        self.assertFalse(warning())
+        self.assertFalse(warning(continuity='REPAIRED', desired_policy='Privacy'))
+        for change in (dict(degradation_reason='ObservationStale'), dict(continuity='UNKNOWN'),
+                       dict(link='wlan0'), dict(vpn_links=['wg0']), dict(resolver={'port': 53}),
+                       dict(effective_policy='Unavailable'), dict(effective_policy='FutureMode'),
+                       dict(continuity='DEGRADED'), dict(tunnel_detected=True)):
+            with self.subTest(change=change):
+                self.assertTrue(warning(**change))
+        self.assertEqual(dns_signal({})['state'], 'DEGRADED')
+        self.assertTrue(warning(effective_policy='NetworkDefault', effective_owner='Network',
+                                link='eth0', degradation_reason='NetworkDnsOnly'))
+        self.assertFalse(warning(effective_policy='NetworkDefault', effective_owner='Network',
+                                 desired_policy='NetworkDefault', link='eth0', degradation_reason='NetworkDnsOnly'))
+        provider = dict(effective_policy='SecureProvider', effective_owner='Greyward', encryption='Enabled',
+                        validation='Enabled', link='wlan0', degradation_reason=None)
+        self.assertFalse(warning(**provider))
+        self.assertTrue(warning(**{**provider, 'validation': 'Unknown'}))
+        vpn = dict(effective_policy='VPNOwned', effective_owner='VPN', vpn_links=['wg0'], link='wg0',
+                   dns_owner_observed='VPN', degradation_reason=None)
+        self.assertFalse(warning(**vpn))
+        self.assertTrue(warning(**{**vpn, 'degradation_reason': 'VpnDnsUnconfirmed'}))
+
     def test_successful_background_scans_stay_silent_but_threats_remain_actionable(self):
         latest = {'operation_id': 'arrival', 'state': 'COMPLETED',
                   'ended_at': dt.datetime.now(dt.timezone.utc).isoformat(),
@@ -28,14 +59,18 @@ class ShellExperienceTests(unittest.TestCase):
         current = [self.device(connection_ref='hub', state='ALLOW', authorized=True, trusted=True), blocked[1]]
         value = self.render(devices=current, previous_items=previous)
         self.assertEqual([i['id'] for i in value['items'] if i['kind'] == 'usb'], ['usb:camera'])
-        self.assertTrue(any(i['id'] == 'usb:hub' and i['detail'] == 'Trusted device connected' for i in value['activity']))
+        self.assertTrue(any(i['id'] == 'usb:hub' and i['detail'] == 'Device rule matched' for i in value['activity']))
 
     def test_sensitive_denial_review_targets_resource_without_allow_action(self):
         reference = 'resource_' + 'a' * 64
-        value = self.render(access_blocks=[{'resource_ref': reference, 'count': 2}])
+        value = self.render(access_blocks=[{'resource_ref': reference, 'count': 2, 'action': 'WRITE',
+                                           'process_name': 'python3'}])
         block = next(item for item in value['items'] if item['kind'] == 'application-security')
         self.assertEqual(block['route'], 'protected-data')
         self.assertEqual(block['resource_ref'], reference)
+        self.assertIn('python3', block['detail'])
+        self.assertIn('write', block['detail'])
+        self.assertNotIn('application', block)
         self.assertEqual([action['id'] for action in block['actions']], ['open', 'dismiss'])
 
     def test_shared_center_checks_and_current_file_status_prevent_duplicate_warnings(self):
@@ -135,12 +170,12 @@ class ShellExperienceTests(unittest.TestCase):
         self.assertEqual(value['display_fresh_until'], "2026-10-08T12:00:12Z")
         self.assertEqual(value['fresh_until'], deadline)
 
-    def test_missing_detection_is_history_but_unknown_source_remains_reviewable(self):
+    def test_missing_and_unknown_sources_remain_reviewable(self):
         records = [{'detection_id': 'gone', 'state': 'DETECTED', 'source_status': 'MISSING'},
                    {'detection_id': 'unknown', 'state': 'DETECTED', 'source_status': 'UNKNOWN'}]
         value = self.render(files={'detections': records})
         ids = [item['id'] for item in value['items']]
-        self.assertNotIn('detection:gone', ids)
+        self.assertIn('detection:gone', ids)
         self.assertIn('detection:unknown', ids)
 
     def test_normal_is_compact_and_does_not_invent_activity(self):
@@ -168,7 +203,7 @@ class ShellExperienceTests(unittest.TestCase):
         allowed = {**self.device(), 'state': 'ALLOW', 'authorized': True, 'trusted': False}
         value = self.render(devices=[allowed])
         self.assertEqual(value['items'], [])
-        self.assertEqual(value['activity'][0]['detail'], 'Allowed for this connection')
+        self.assertEqual(value['activity'][0]['detail'], 'Allowed now')
         self.assertEqual(self.render(devices=[{**allowed, 'device_class': 'INTERNAL_OR_UNSUPPORTED'}])['activity'][0]['kind'], 'usb')
         self.assertEqual(self.render(devices=[])['activity'], [])
         blocked = {**self.device(), 'can_persist': False}

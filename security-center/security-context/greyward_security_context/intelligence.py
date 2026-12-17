@@ -12,7 +12,8 @@ import threading
 import time
 import stat
 import re
-from .process_identity import instance_key, event_time
+from .incident_response import capture, reviewable, file_link
+from .process_identity import instance_key, event_time, observe_execution, observed_runtime, shared_runtime
 
 SCHEMA = 'greyward.intelligence/v1'
 VERSION = 'rules-4'
@@ -23,7 +24,6 @@ MAX_EVENTS = 5000
 MAX_INCIDENTS = 256
 MAX_PROCESS = 4096
 WINDOW = 600
-SHELLS = {'sh','bash','dash','zsh','fish','python','python3','node','perl','ruby'}
 PRIVILEGE_BROKERS = {'/usr/bin/sudo','/usr/bin/su','/usr/bin/pkexec','/usr/sbin/runuser','/usr/bin/runuser','/usr/lib/polkit-1/polkit-agent-helper-1','/usr/bin/unix_chkpwd','/usr/bin/passwd','/usr/bin/chfn','/usr/bin/chsh'}
 
 def expected_fuse_helper(binary,parent_binary,known_parent,untrusted):
@@ -31,7 +31,8 @@ def expected_fuse_helper(binary,parent_binary,known_parent,untrusted):
     fuse='/usr/bin/fusermount3'
     portal_parents={'/usr/libexec/xdg-document-portal','/usr/libexec/gvfsd-fuse'}
     direct=binary==fuse and parent_binary in portal_parents and not untrusted
-    mount=binary in {'/bin/mount','/usr/bin/mount'} and known_parent and known_parent.get('expected_fuse') and parent_binary==fuse
+    mount=(binary in {'/bin/mount','/usr/bin/mount','/bin/umount','/usr/bin/umount'}
+           and not untrusted and known_parent and known_parent.get('expected_fuse') and parent_binary==fuse)
     if not (direct or mount):return False
     try:
         for name in ([fuse,parent_binary] if direct else [fuse,binary]):
@@ -116,6 +117,9 @@ class Intelligence:
         self.lock=threading.RLock()
         self.db=sqlite3.connect(self.path,check_same_thread=False)
         self.db.row_factory=sqlite3.Row
+        # Retention window functions sort up to MAX_EVENTS. Confined workers
+        # must never spill owner evidence to a shared temporary directory.
+        self.db.execute('PRAGMA temp_store=MEMORY')
         self.db.execute('PRAGMA journal_mode=WAL')
         self.db.execute('PRAGMA synchronous=NORMAL')
         self.db.execute('PRAGMA journal_size_limit=4194304')
@@ -123,6 +127,7 @@ class Intelligence:
           id TEXT PRIMARY KEY, uid INTEGER NOT NULL, occurred REAL NOT NULL, incident TEXT, body TEXT NOT NULL);
           CREATE INDEX IF NOT EXISTS evidence_owner_time ON evidence(uid,occurred DESC);
           CREATE TABLE IF NOT EXISTS incidents(id TEXT PRIMARY KEY,uid INTEGER NOT NULL,updated REAL NOT NULL,body TEXT NOT NULL);
+          CREATE INDEX IF NOT EXISTS evidence_owner_case ON evidence(uid,incident,occurred DESC) WHERE incident IS NOT NULL;
           CREATE INDEX IF NOT EXISTS incident_owner_time ON incidents(uid,updated DESC);
           CREATE INDEX IF NOT EXISTS evidence_process_instance ON evidence(uid,json_extract(body,'$.process_key'),occurred DESC);
           CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL);''')
@@ -130,7 +135,8 @@ class Intelligence:
         self.processes={};self.incidents={};self.latest={}
         for row in self.db.execute('SELECT body FROM incidents ORDER BY updated DESC LIMIT ?', (MAX_INCIDENTS,)):
             value=json.loads(row[0]);self.incidents[value['id']]=value
-            self.latest.setdefault((value['owner_uid'],value['root_exec_id']),value['id'])
+            if value.get('observation_boot') == self.boot:
+                self.latest.setdefault((value['owner_uid'],value['root_exec_id']),value['id'])
         self.health={'state':'STARTING','provider':'Tetragon','rules':VERSION,'dropped':0,
             'coverage':['process execution','process exit','selected persistence write attempts','outbound connection attempts'],
             'enforcement':'Existing SELinux, Application Guard and OpenSnitch policies only',
@@ -222,7 +228,8 @@ class Intelligence:
             uid=process.get('uid');pid=process.get('pid')
             if not eid or not binary or isinstance(uid,bool) or not isinstance(uid,int) or uid<0:return None
             if 'procFS' in str(process.get('flags','')):return None # pre-existing processes are context, not new executions
-            if any(flag in str(process.get('flags','')).lower() for flag in ('taskwalk','truncfilename')):
+            if (binary != process.get('binary') or eid != process.get('exec_id')
+                    or any(flag in str(process.get('flags','')).lower() for flag in ('taskwalk','truncfilename'))):
                 value={'event_id':'behavior-'+hashlib.sha256((self.boot+'|'+eid+'|'+kind+'|'+str(raw.get('time'))).encode()).hexdigest()[:32],
                     'uid':uid,'occurred_at':text(raw.get('time') or stamp(),64),'kind':kind,'title':'Process attribution incomplete',
                     'binary':binary,'pid':pid,'exec_id':None,'parent_exec_id':None,'decision':'UNKNOWN','score':None,
@@ -230,7 +237,10 @@ class Intelligence:
                     'incident_id':None,'source':'TETRAGON_KERNEL','rules':VERSION,'evaluated_at':stamp()}
                 self._write_evidence(value,now,commit)
                 return value
-            parent_id=text(process.get('parent_exec_id') or parent.get('exec_id'),256)
+            raw_parent = process.get('parent_exec_id') or parent.get('exec_id')
+            parent_id = text(raw_parent, 256)
+            if parent_id != raw_parent or (parent.get('exec_id') and parent_id != parent['exec_id']):
+                parent_id = ''
             actual_uid=uid;known_parent=self.processes.get(parent_id)
             if known_parent and known_parent['uid']>=1000 and actual_uid in {0,known_parent.get('actual_uid',known_parent['uid'])}:
                 uid=known_parent['uid'] # exact observed root descendant of this actor; never another ordinary UID
@@ -238,15 +248,34 @@ class Intelligence:
             authorized=broker or bool(known_parent and known_parent.get('authorized_privilege'))
             node={'id':eid,'uid':uid,'actual_uid':actual_uid,'authorized_privilege':authorized,'pid':pid if isinstance(pid,int) else None,'binary':binary,'parent':parent_id,'seen':now}
             previous=self.processes.get(eid)
-            if previous:node={**previous,'seen':previous['seen']}
+            if previous:
+                if (previous['binary'], previous['actual_uid'], previous['pid']) != (binary, actual_uid, node['pid']):
+                    # Never carry a process instance onto conflicting evidence.
+                    node['identity_conflict'] = True
+                    if not previous.get('identity_conflict'):
+                        # Revoke earlier action handles even for a duplicate
+                        # replay, which will return before _write_evidence.
+                        self.db.execute('''UPDATE evidence SET body=json_set(
+                            json_remove(body,'$.process_key','$.host_generation','$.file_link','$.runtime_identity'),
+                            '$.attribution','PARTIAL')
+                            WHERE json_extract(body,'$.observation_boot')=?
+                            AND (json_extract(body,'$.exec_id')=? OR json_extract(body,'$.parent_exec_id')=?)''',
+                            (self.boot, eid, eid))
+                        if commit:
+                            self.db.commit()
+                else:
+                    node = {**previous, 'seen':previous['seen']}
             # An initially unavailable /proc identity must not become a
             # permanent negative cache for a still-running process. Retry only
             # on fresh observations, at most once per five seconds/instance.
-            if not previous or (not node.get('process_key') and now-node.get('_identity_checked',0)>=5):
-                node['process_key']=instance_key(node['pid'],exec_id=eid)
+            if not node.get('identity_conflict') and (
+                    not previous or (not node.get('process_key') and now-node.get('_identity_checked',0)>=5)):
+                node['process_key']=instance_key(node['pid'],exec_id=eid,expected_uid=actual_uid,observation=node)
                 node['_identity_checked']=now
 
             if kind=='process_exec':
+                if not previous and actual_uid == uid and 1000 <= uid < 65534:
+                    observe_execution(binary, node, process, raw.get('time'))
                 node['systemd_spawn']=bool(actual_uid>=1000 and re.fullmatch(r'/proc/self/fd/[0-9]+',binary)
                     and parent.get('binary')=='/usr/lib/systemd/systemd' and parent.get('uid')==actual_uid
                     and parent.get('exec_id')==parent_id and isinstance(pid,int) and parent.get('pid')!=pid
@@ -268,7 +297,7 @@ class Intelligence:
             if incident and not 0<=now-incident['_updated']<=WINDOW:incident=None
             incident_id=incident['id'] if incident else 'incident-'+hashlib.sha256((self.boot+'|'+str(uid)+'|'+root['id']+'|'+str(now)).encode()).hexdigest()[:24]
             if incident is None:
-                incident={'id':incident_id,'owner_uid':uid,'root_exec_id':root['id'],'application':Path(root['binary']).name,
+                incident={'id':incident_id,'observation_boot':self.boot,'owner_uid':uid,'root_exec_id':root['id'],'application':Path(root['binary']).name,
                     'score':0,'classification':'NORMAL','confidence':'MEDIUM','factors':[], 'timeline':[], 'chain':[],
                     'first_seen':text(raw.get('time') or stamp(),64),'last_seen':text(raw.get('time') or stamp(),64),
                     'decision':'UNKNOWN','response':'Observed only; no automatic behavioral blocking.','rules':VERSION,
@@ -279,7 +308,7 @@ class Intelligence:
             if kind=='process_exec':
                 if unusual(binary):factors.append(factor('UNUSUAL_LOCATION',10,'Execution from a temporary or incoming-files location; context alone does not establish a threat.','execution'))
                 document_parent=parent_binary.startswith('/usr/lib') and any(x in parent_binary.lower() for x in ('writer','sheets','slides','pdfcraft'))
-                if Path(binary).name in SHELLS and (unusual(parent_binary) or document_parent):
+                if shared_runtime(binary) and (unusual(parent_binary) or document_parent):
                     factors.append(factor('UNEXPECTED_INTERPRETER',35,'An observed temporary/document process started a command interpreter.','execution'))
                 expected_fuse=expected_fuse_helper(binary,parent_binary,known_parent,untrusted)
                 expected_boot=expected_boot_helper(binary,parent_binary,known_parent,untrusted,pid)
@@ -335,10 +364,23 @@ class Intelligence:
             incident['chain']=incident['chain'][-16:]
             evidence={'event_id':event_id,'uid':uid,'occurred_at':incident['last_seen'],'kind':kind,'title':label,'binary':binary,'pid':node['pid'],
                 'exec_id':eid,'parent_exec_id':parent_id,'euid':actual_uid,'decision':action,'score':score,'classification':classification(score),
-                'evaluated_at':stamp(),'confidence':'MEDIUM' if score>=35 else 'HIGH','attribution':'EXACT_EXEC_ID','factors':factors,'incident_id':incident_id if score>=35 else None,'source':'TETRAGON_KERNEL','rules':VERSION,
+                'evaluated_at':stamp(),'confidence':'MEDIUM' if score>=35 else 'HIGH','attribution':'PARTIAL' if node.get('identity_conflict') else 'EXACT_EXEC_ID','factors':factors,'incident_id':incident_id if score>=35 else None,'source':'TETRAGON_KERNEL','rules':VERSION,
                 'channel':'NETWORK' if label=='Outbound connection attempted' else 'SYSTEM','destination':destination,
-                'process_key':node.get('process_key'),'parent_binary':parent_binary,
-                'expected_operation':('Boot status maintenance' if expected_boot else 'Desktop filesystem mounting') if kind=='process_exec' and expected else None}
+                'process_key':None if node.get('identity_conflict') else node.get('process_key'),'parent_binary':parent_binary,
+                'expected_operation':('Boot status maintenance' if expected_boot else 'Desktop filesystem unmounting' if binary.endswith('/umount') else 'Desktop filesystem mounting') if kind=='process_exec' and expected else None}
+            identity = observed_runtime(binary, node)
+            if identity and not node.get('identity_conflict') and actual_uid == uid:
+                evidence['runtime_identity'] = identity
+            if evidence['incident_id'] and uid == actual_uid and evidence['process_key']:
+                link = file_link(node, known_parent, uid)
+                if link:
+                    evidence['file_link'] = link
+            # Every actionable or correlatable observation must participate
+            # in conflict revocation, including process-only evidence.
+            if evidence.get('process_key') or evidence.get('runtime_identity'):
+                evidence['observation_boot'] = self.boot
+            if node.get('launch_generation'):
+                capture(evidence, self.boot, node['launch_generation'])
             if self.db.execute('SELECT 1 FROM evidence WHERE id=?',(event_id,)).fetchone():return None
             if uid < 1000 and score == 0:
                 # The ancestry map still contains the observation. Do not let
@@ -357,12 +399,74 @@ class Intelligence:
             self._write_evidence(evidence,now,commit)
             return evidence
 
+    def _current_health(self):
+        health = dict(self.health)
+        if not 0 <= elapsed() - self.health_checked_at <= 45:
+            health.update(state='UNAVAILABLE', detail='The evidence heartbeat is stale; displayed records are historical.')
+        return health
+
+    def response_event(self, uid, identifier):
+        if type(uid) is not int or not 1000 <= uid < 65534 or not isinstance(identifier, str):
+            return None
+        with self.lock:
+            if self._current_health()['state'] != 'ACTIVE':
+                return None
+            row = self.db.execute("SELECT body FROM evidence WHERE uid=? AND id=?", (uid, identifier)).fetchone()
+        if not row:
+            return None
+        event = json.loads(row[0])
+        return {key: event[key] for key in (
+            'uid', 'euid', 'source', 'attribution', 'occurred_at', 'process_key', 'binary',
+            'incident_id', 'event_id', 'host_generation', 'observation_boot', 'observed_uptime',
+            'kind', 'channel', 'destination', 'runtime_identity', 'review_version'
+        ) if key in event}
+
+    def _incident_brief(self, uid):
+        """Read only recent owner cases that still have evidence to open."""
+        with self.lock:
+            now = time.time()
+            rows = self.db.execute("""
+                SELECT i.id, json_extract(i.body,'$.application') AS application,
+                       json_extract(i.body,'$.score') AS score,
+                       (SELECT json_extract(f.value,'$.code') FROM json_each(i.body,'$.factors') f
+                        ORDER BY json_extract(f.value,'$.points') DESC, f.key DESC LIMIT 1) AS reason,
+                       json_extract(i.body,'$.last_seen') AS last_seen
+                  FROM incidents i
+                 WHERE i.uid=? AND i.updated BETWEEN ? AND ?
+                   AND json_extract(i.body,'$.observation_boot')=?
+                   AND EXISTS (SELECT 1 FROM evidence e WHERE e.uid=i.uid AND e.incident=i.id)
+                 ORDER BY score DESC, i.updated DESC, i.id LIMIT ?""",
+                (uid, now - WINDOW, now, self.boot, MAX_INCIDENTS))
+            cases = []
+            for row in rows:
+                when = event_time(row['last_seen'])
+                score = row['score']
+                if (when is None or not 0 <= now - when <= WINDOW
+                        or type(score) is not int or not 35 <= score <= 100
+                        or not re.fullmatch('incident-[0-9a-f]{24}', row['id'])):
+                    continue
+                cases.append({'id': row['id'], 'application': text(Path(row['application'] or '').name, 96),
+                              'classification': classification(score), 'last_seen': row['last_seen'],
+                              'reason': text(row['reason'], 48)})
+            health = self._current_health()
+            return {'schema': SCHEMA, 'view': 'incident_brief', 'generated_at': stamp(),
+                    'sensor': {'state': health['state']}, 'window_seconds': WINDOW,
+                    'incidents': cases}
+
     def snapshot(self,uid,request=None):
+        if isinstance(request, dict) and request.get('view') == 'incident_brief':
+            return self._incident_brief(int(uid))
         request=request if isinstance(request,dict) else {}
         limit=max(1,min(120,int(request.get('limit',60))))
         offset=max(0,min(MAX_EVENTS,int(request.get('offset',0))))
         allowed={'UNKNOWN','NORMAL','POLICY_BLOCKED','SUSPICIOUS','HIGH_THREAT'}
         selected=request.get('classification');where='uid=?';params=[int(uid)]
+        if 'file_event' in request:
+            event_id = request['file_event']
+            if not isinstance(event_id, str) or not re.fullmatch('behavior-[0-9a-f]{32}', event_id):
+                raise ValueError('Invalid event identifier')
+            where += ' AND id=?'
+            params.append(event_id)
         channel=request.get('channel')
         network="(json_extract(body,'$.channel')='NETWORK' OR (json_extract(body,'$.kind')='process_kprobe' AND json_extract(body,'$.title')='Outbound connection attempted'))"
         if channel=='NETWORK':where+=' AND '+network
@@ -376,10 +480,12 @@ class Intelligence:
         if selected in allowed:
             where+=" AND json_extract(body,'$.classification')=?";params.append(selected)
         with self.lock:
-            events=[json.loads(r[0]) for r in self.db.execute('SELECT body FROM evidence WHERE '+where+' ORDER BY '+ordering+' LIMIT ? OFFSET ?',(*params,limit,offset))]
+            events=[json.loads(r[0]) for r in self.db.execute('SELECT body FROM evidence WHERE '+where+' ORDER BY '+ordering+',rowid DESC LIMIT ? OFFSET ?',(*params,limit,offset))]
             incidents=[json.loads(r[0]) for r in self.db.execute('SELECT body FROM incidents WHERE uid=? ORDER BY updated DESC LIMIT ?',(int(uid),MAX_INCIDENTS))]
             for i in incidents:
-                i['state']='QUIET' if time.time()-i.pop('_updated',0)>WINDOW else 'ACTIVE'
+                age = time.time() - i.pop('_updated', 0)
+                current = i.pop('observation_boot', None) == self.boot
+                i['state'] = 'ACTIVE' if current and 0 <= age <= WINDOW else 'QUIET'
                 i.pop('owner_uid',None);i.pop('_connections',None)
             wanted=request.get('incident_id')
             if wanted:incidents=[i for i in incidents if i['id']==wanted]
@@ -389,21 +495,31 @@ class Intelligence:
                 for key in list(dict.fromkeys(k for k in keys if isinstance(k,str) and re.fullmatch('[0-9a-f]{40}',k)))[:64]:
                     rows=self.db.execute("SELECT body FROM evidence WHERE uid=? AND json_extract(body,'$.process_key')=? ORDER BY occurred DESC LIMIT 8",(int(uid),key))
                     assessments[key]=[json.loads(r[0]) for r in rows]
-                    # Each event carries the incident score at that instant.
-                    # Retain the contributing factors as of that event, not
-                    # later incident factors or another user's evidence.
-                    for assessment in assessments[key]:
-                        related=next((i for i in incidents if i['id']==assessment.get('incident_id')),None)
-                        if related:
-                            at=event_time(assessment.get('occurred_at'))
-                            assessment['factors']=[f for f in related.get('factors',[]) if event_time((f.get('evidence') or {}).get('occurred_at')) is not None and at is not None and event_time(f['evidence']['occurred_at'])<=at]
-
-            health=dict(self.health)
+            health=self._current_health()
             span=self.db.execute('SELECT count(*),min(occurred),max(occurred) FROM evidence WHERE uid=?',(int(uid),)).fetchone()
             retention={'records':span[0], 'oldest_observed_at':span[1], 'newest_observed_at':span[2],
                 'maximum_age_days':7, 'global_record_target':MAX_EVENTS,
                 'policy':'Bounded, incident-first and fair per owner; seven days is an upper bound, not guaranteed coverage.'}
-            if elapsed()-self.health_checked_at>45:health.update(state='UNAVAILABLE',detail='The evidence heartbeat is stale; displayed records are historical.')
+            cases = {i['id']: i for i in incidents}
+            for group in (events, *assessments.values()):
+                for row in group:
+                    # History and network evidence must explain the same score.
+                    # Never use later behavior to explain an earlier event.
+                    case = cases.get(row.get('incident_id'))
+                    if case:
+                        at = event_time(row.get('occurred_at'))
+                        factors = []
+                        for factor in case.get('factors', []):
+                            proof = factor.get('evidence') or {}
+                            when = event_time(proof.get('occurred_at'))
+                            if at is not None and when is not None and (when < at or (
+                                    when == at and proof.get('event_id') == row.get('event_id'))):
+                                factors.append(factor)
+                        row['factors'] = factors or row.get('factors', [])
+                    if health['state'] == 'ACTIVE' and reviewable(row, uid, self.boot):
+                        row['review_available'] = True
+                    for field in ('review_version', 'host_generation', 'observation_boot', 'observed_uptime'):
+                        row.pop(field, None)
             return {'schema':SCHEMA,'generated_at':stamp(),'sensor':health,'retention':retention,'incidents':incidents[:60],
                 'process_assessments':assessments,'events':events,'next_offset':offset+limit if len(events)==limit else None,
                 'evaluated_since':self.since,'score_meaning':'Severity index, not probability of compromise.',
@@ -421,7 +537,7 @@ def network_risk_priority(score):
     return 6
 
 
-def network_assessment(event, process=None, sensor=None, reputation=None, pattern=None):
+def network_assessment(event, process=None, sensor=None, reputation=None, pattern=None, *, indicator_index=None):
     """Evaluate independent evidence families; never infer a firewall decision.
 
     The strongest family sets the base. Independently suspicious behavioral
@@ -447,7 +563,8 @@ def network_assessment(event, process=None, sensor=None, reputation=None, patter
     if not assessed:return {**unknown,'detail':'Incomplete connection metadata; the firewall decision remains authoritative.'}
     reputation=reputation or {}
     feed_available=feodo.snapshot_usable(reputation)
-    indicator=feodo.matching_indicator(SimpleNamespace(dst_ip=str(address),dst_port=port),reputation) if feed_available else None
+    indicator = feed_available and ((str(address), port) in indicator_index if indicator_index is not None
+                                    else feodo.matching_indicator(SimpleNamespace(dst_ip=str(address),dst_port=port),reputation))
     coverage={'reputation':'FRESH' if feed_available else 'UNAVAILABLE',
               'reputation_provider':'Feodo recommended IP/port indicators',
               'reputation_indicators':len(reputation.get('indicators') or []) if feed_available else 0,
@@ -483,7 +600,7 @@ def network_assessment(event, process=None, sensor=None, reputation=None, patter
     if pattern:detail+='Service-discovery pattern found in recorded connections; authorized scanning remains a possible explanation. '
     if support:detail+='The strongest evidence weight is increased by 20 for independent corroborating evidence; overlapping scan patterns count once. '
     detail+='Domain reputation and traffic contents are not inspected. Low priority is not proof of safety.'
-    return {**unknown,'score':score,'risk_score':network_risk_priority(score),'classification':grade,
+    return {**unknown,'indicator_match':bool(indicator),'score':score,'risk_score':network_risk_priority(score),'classification':grade,
             'confidence':confidence,'factors':factors,'scope':scope,'coverage':coverage,
             'incident_id':process.get('incident_id') if linked else None,
             'attribution':'APPLICATION_ACTIVITY' if application_pattern else 'KERNEL_PROCESS_INSTANCE' if linked else pattern.get('attribution') if pattern else 'CONNECTION_METADATA',

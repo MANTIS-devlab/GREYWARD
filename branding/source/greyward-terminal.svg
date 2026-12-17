@@ -1,7 +1,12 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
-  <rect x="8" y="14" width="112" height="100" rx="14" fill="#0A1722" stroke="#A5B1B9" stroke-width="5"/>
-  <path d="M28 44l18 16-18 16" fill="none" stroke="#DFDFDD" stroke-width="7" stroke-linecap="square" stroke-linejoin="miter"/>
-  <path d="M58 78h38" stroke="#A5B1B9" stroke-width="7" stroke-linecap="round"/>
-  <path d="M78 14v12M98 14v12" stroke="#FEFDFD" stroke-width="4" stroke-linecap="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 128 128">
+  <title>GREYWARD Terminal</title>
+  <defs>
+    <linearGradient id="blue" x2="0" y2="1"><stop offset="0" stop-color="#91b3c7"/><stop offset="0.5" stop-color="#6487a0"/><stop offset="1" stop-color="#385773"/></linearGradient>
+    <linearGradient id="alloy" x2="1" y2="0"><stop offset="0" stop-color="#8195a5"/><stop offset="0.333" stop-color="#f6f9fa"/><stop offset="0.667" stop-color="#d4e0e6"/><stop offset="1" stop-color="#9aacb7"/></linearGradient>
+  </defs>
+  <path d="M19 30L55 65 19 101" stroke="#283d4d" stroke-width="20" fill="none" stroke-linejoin="round"/>
+  <path d="M19 27L55 62 19 98" stroke="url(#alloy)" stroke-width="17" stroke-linejoin="round" fill="none"/>
+  <path d="M65 90H116V105H65Z" fill="#213744"/>
+  <path d="M65 87H116V101H65Z" fill="url(#blue)"/>
+  <path d="M66 88H115" stroke="#bdd5e2" stroke-width="2"/>
 </svg>

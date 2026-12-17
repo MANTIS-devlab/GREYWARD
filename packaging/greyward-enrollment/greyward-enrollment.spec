@@ -1,6 +1,6 @@
 Name: greyward-application-enrollment
 Version: 0.1.0
-Release: 104%{?dist}
+Release: 132%{?dist}
 Summary: GREYWARD protected-session installation inputs
 License: GPL-2.0-only AND GPL-3.0-only AND MIT
 Source0: %{name}-%{version}.tar.gz
@@ -24,12 +24,15 @@ BuildRequires: meson
 BuildRequires: ninja-build
 %if 0%{?fedora} == 45
 %global greyward_selinux_version 45.28-1.fc45
-%{!?greyward_dms_dependency:%global greyward_dms_dependency 2.0.0-9}
+%{!?greyward_dms_dependency:%global greyward_dms_dependency 2.0.0-12}
 %else
 %global greyward_selinux_version 44.11-1.fc44
 %endif
 BuildRequires: selinux-policy-devel = %{greyward_selinux_version}
 BuildRequires: python3
+%if 0%{?fedora} == 45
+Requires(pre): python3-rpm
+%endif
 BuildRequires: pkgconfig(wlroots-%{greyward_wlroots_abi})
 BuildRequires: pkgconfig(wayland-server)
 BuildRequires: pkgconfig(wayland-protocols)
@@ -45,15 +48,16 @@ BuildRequires: pkgconfig(libsfdo-desktop)
 BuildRequires: pkgconfig(libsfdo-icon)
 BuildRequires: gettext
 BuildRequires: pkgconfig(cmocka)
-Requires: greyward-application-security-experimental = 0.1.0-96%{?dist}
+Requires: greyward-application-security-experimental = 0.1.0-104%{?dist}
 %{!?greyward_dms_dependency:%global greyward_dms_dependency 1.6.2-26}
 Requires: greyward-dms = %{greyward_dms_dependency}%{?dist}
-Requires: greyward-session >= 0.1.0-10
+Requires: greyward-session >= 0.1.0-51
 Requires: selinux-policy-targeted = %{greyward_selinux_version}
 Requires: flatpak-selinux
 Requires: greetd-selinux
 Requires: policycoreutils-python-utils
 Requires: python3-setools
+Requires: greyward-security-context >= 0.1.0-175
 Requires: cryptsetup
 Requires: sudo
 
@@ -69,7 +73,9 @@ Generic Flatpak sensitive-resource grants are not supplied.
 printf '%{greyward_labwc_sha256}  %{SOURCE1}\n' | sha256sum --check --strict
 mkdir compositor
 tar -xf %{SOURCE1} -C compositor
-%if 0%{?fedora} != 45
+%if 0%{?fedora} == 45
+patch --batch --fuzz=0 -d compositor -p1 < packaging/greyward-enrollment/labwc-zero-outputs.patch
+%else
 patch --batch --fuzz=0 -d compositor -p1 < security-center/packaging/application-security/desktop/labwc-protected-input.patch
 patch --batch --fuzz=0 -d compositor -p1 < security-center/packaging/application-security/desktop/labwc-administration-indicator.patch
 patch --batch --fuzz=0 -d compositor -p1 < security-center/packaging/application-security/desktop/labwc-screenshot.patch
@@ -84,7 +90,7 @@ meson setup compositor/build compositor --buildtype=release --wrap-mode=nofallba
 %endif
 ninja -C compositor/build -j2
 mkdir policy
-for source in environment/production/selinux/greyward-application-*.te environment/production/selinux/greyward-administration.te environment/production/selinux/greyward-application-*.fc environment/production/selinux/greyward-administration.fc; do
+for source in environment/production/selinux/greyward-application-*.te environment/production/selinux/greyward-administration.te environment/production/selinux/greyward-application-*.fc environment/production/selinux/greyward-administration.fc environment/production/selinux/greyward-intelligence.te environment/production/selinux/greyward-intelligence.fc environment/production/selinux/greyward-network.te environment/production/selinux/greyward-network.fc; do
   name=$(basename "$source")
   cp "$source" "policy/${name//-/_}"
 done
@@ -98,6 +104,9 @@ pathlib.Path('inputs.json').write_text(json.dumps({'schema':'greyward.enrollment
  'labwcCommit':'%{greyward_labwc_commit}',
  'labwcSourceSha256':'%{greyward_labwc_sha256}',
  'labwcSha256':hashlib.sha256(binary.read_bytes()).hexdigest(),
+%if 0%{?fedora} == 45
+ 'zeroOutputsPatchSha256':hashlib.sha256(pathlib.Path('packaging/greyward-enrollment/labwc-zero-outputs.patch').read_bytes()).hexdigest(),
+%endif
  'screenshotPatchSha256':hashlib.sha256(pathlib.Path('security-center/packaging/application-security/desktop/labwc-screenshot.patch').read_bytes()).hexdigest(),
  'lockFocusPatchSha256':hashlib.sha256(pathlib.Path('security-center/packaging/application-security/desktop/labwc-session-lock-output-focus.patch').read_bytes()).hexdigest()},indent=2)+'\n')
 PY
@@ -117,11 +126,15 @@ python3 -m py_compile packaging/greyward-enrollment/sync-auth-dbus.py
 %if 0%{?fedora} == 45
 install -Dm0555 packaging/greyward-enrollment/sync-auth-dbus.py %{buildroot}%{_libexecdir}/greyward-sync-auth-dbus
 install -Dm0644 packaging/greyward-enrollment/greyward-sync-auth-dbus.service %{buildroot}%{_unitdir}/greyward-sync-auth-dbus.service
-mkdir -p %{buildroot}%{_unitdir}/greetd.service.wants
-ln -s ../greyward-sync-auth-dbus.service %{buildroot}%{_unitdir}/greetd.service.wants/greyward-sync-auth-dbus.service
+install -Dm0644 packaging/greyward-enrollment/greyward-seat-upgrade.service %{buildroot}%{_unitdir}/greyward-seat-upgrade.service
+install -Dm0644 packaging/greyward-enrollment/greyward-login-recovery.service %{buildroot}%{_unitdir}/greyward-login-recovery.service
+install -Dm0644 packaging/greyward-enrollment/20-greyward-protected-login.conf %{buildroot}%{_unitdir}/greetd.service.d/20-greyward-protected-login.conf
 %endif
 base=%{buildroot}%{_datadir}/greyward-application-security/enrollment
 install -d "$base/policy"
+%if 0%{?fedora} == 45
+install -Dm0444 packaging/greyward-enrollment/labwc-zero-outputs.patch "$base/patches/labwc-zero-outputs.patch"
+%endif
 # Retain the exact public compiler inputs for source-aware ISO staging.
 install -m0444 policy/*.te policy/*.fc "$base/policy/"
 install -Dm0444 security-center/packaging/application-security/desktop/labwc-screenshot.patch "$base/patches/labwc-screenshot.patch"
@@ -138,11 +151,77 @@ install -Dm0555 security-center/packaging/application-security/maintenance.py %{
 install -Dm0644 security-center/packaging/application-security/greyward-maintenance.target %{buildroot}%{_unitdir}/greyward-maintenance.target
 install -Dm0644 security-center/packaging/application-security/greyward-maintenance-console.service %{buildroot}%{_unitdir}/greyward-maintenance-console.service
 
+%if 0%{?fedora} == 45
+%pre
+if [ "$1" -gt 1 ] && [ -f /etc/greyward-production-complete ]; then
+/usr/bin/python3 -I - <<'END_SCRIPT' || exit 1
+# Carry the previous verified receipt across the offline RPM transaction.
+import hashlib, json, os, rpm, stat
+from pathlib import Path
+target = ('0', '%{version}', '%{release}')
+old, = rpm.TransactionSet().dbMatch('name', '%{name}')
+if rpm.labelCompare((str(old['epoch'] or 0), old['version'], old['release']), target) >= 0:
+    raise SystemExit(0)
+receipt = Path('/var/lib/greyward/application-security/installation/transaction.json')
+if not receipt.exists():
+    if receipt.is_symlink() or Path('/usr/lib/greyward/application-security/desktop/desktop.json').exists():
+        raise RuntimeError('Missing protected enrollment receipt')
+    raise SystemExit(0)
+for path in (receipt, *receipt.parents):
+    st = path.lstat()
+    if path.is_symlink() or st.st_uid or st.st_mode & 0o022:
+        raise RuntimeError('Unsafe enrollment path')
+st = receipt.lstat()
+if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > 1024 * 1024:
+    raise RuntimeError('Unsafe enrollment receipt')
+raw = receipt.read_bytes()
+source = Path('/usr/share/greyward-application-security/enrollment/inputs.json')
+base = Path('/usr/lib/greyward/application-security')
+retained = json.loads(raw)
+current = {str(path): hashlib.sha256(path.read_bytes()).hexdigest()
+           for path in (source, base / 'desktop/desktop.json', base / 'administration/manifest.json')}
+if (retained.get('schema') != 'greyward.installer-enrollment/v1'
+        or retained.get('phase') != 'PENDING_SESSION' or retained.pop('inputs', None) != current
+        or any(receipt.with_name(name).exists() for name in ('.seat-publication.json', '.auth-dbus-sync.json'))):
+    raise RuntimeError('Reconcile the previous protected desktop before upgrading')
+marker = receipt.with_name('.seat-upgrade.json')
+intent = {'schema': 2, 'target': '-'.join(target[1:]), 'before': hashlib.sha256(raw).hexdigest(),
+          'source': [str(old['epoch'] or 0), old['version'], old['release']],
+          'retained': hashlib.sha256(json.dumps(retained, sort_keys=True).encode()).hexdigest()}
+previous = None
+if marker.exists() or marker.is_symlink():
+    st = marker.lstat()
+    if (not stat.S_ISREG(st.st_mode) or st.st_uid or st.st_mode & 0o077
+            or st.st_nlink != 1 or st.st_size > 1024):
+        raise RuntimeError('Unsafe protected upgrade marker')
+    previous = json.loads(marker.read_bytes())
+    # An aborted pre-install may leave a marker without ever installing the RPM.
+    # Supersede only from the identical installed build and unchanged receipt.
+    if previous != intent:
+        abandoned = previous['target']
+        if (previous != {**intent, 'target': abandoned}
+                or rpm.labelCompare(('0', *abandoned.rsplit('-', 1)), target) >= 0
+                or rpm.labelCompare(tuple(intent['source']), ('0', *abandoned.rsplit('-', 1))) >= 0):
+            raise RuntimeError('Previous protected upgrade still pending')
+if previous != intent:
+    import tempfile
+    with tempfile.NamedTemporaryFile(dir=receipt.parent, delete=False) as out:
+        out.write(json.dumps(intent).encode())
+        out.flush()
+        os.fsync(out.fileno())
+    os.replace(out.name, marker)
+    os.fsync(os.open(receipt.parent, os.O_DIRECTORY))
+END_SCRIPT
+fi
+%endif
+
 %files
 %if 0%{?fedora} == 45
 %{_libexecdir}/greyward-sync-auth-dbus
 %{_unitdir}/greyward-sync-auth-dbus.service
-%{_unitdir}/greetd.service.wants/greyward-sync-auth-dbus.service
+%{_unitdir}/greyward-seat-upgrade.service
+%{_unitdir}/greetd.service.d/20-greyward-protected-login.conf
+%{_unitdir}/greyward-login-recovery.service
 %endif
 /usr/libexec/greyward-migrate-screenshot
 %license compositor/LICENSE
@@ -155,6 +234,65 @@ install -Dm0644 security-center/packaging/application-security/greyward-maintena
 %{_unitdir}/greyward-maintenance-console.service
 
 %changelog
+* Thu Dec 17 2026 MANTIS SYSTEMS - 0.1.0-132
+- Pair protected login with Application Security 104.
+
+* Wed Dec 16 2026 MANTIS SYSTEMS - 0.1.0-131
+- Retain placement when the last monitor disconnects.
+- Pair protected login with DMS 12 and Application Security 103.
+
+* Wed Dec 16 2026 MANTIS SYSTEMS - 0.1.0-130
+- Gate graphical startup on verified seat and D-Bus preparation with bounded lock waits.
+
+* Wed Dec 16 2026 MANTIS SYSTEMS - 0.1.0-129
+- Require all installed seat inputs and recover a superseded pre-install intent safely.
+
+* Wed Dec 16 2026 MANTIS SYSTEMS - 0.1.0-128
+- Recover interrupted staging before login and bind retries to the original enrollment.
+
+* Wed Dec 16 2026 MANTIS SYSTEMS - 0.1.0-127
+- Pair login with AppSec 102 and validate the selected shell schema at build time.
+
+* Wed Dec 16 2026 MANTIS SYSTEMS - 0.1.0-126
+- Pair the protected desktop with the updated Settings artwork in DMS 11
+
+* Wed Dec 16 2026 MANTIS SYSTEMS - 0.1.0-125
+- Verify the workflows broker against its own confined executable after migration.
+
+* Wed Dec 16 2026 MANTIS SYSTEMS - 0.1.0-124
+- Pair DMS generation 10 with Application Security 101.
+
+* Tue Dec 15 2026 MANTIS SYSTEMS - 0.1.0-121
+- Permit the protected USB client to traverse the workflow directory.
+
+* Tue Dec 15 2026 MANTIS SYSTEMS - 0.1.0-113
+- Publish both protected receipts and their verified inputs in one exchange.
+
+* Tue Dec 15 2026 MANTIS SYSTEMS - 0.1.0-112
+- Pin the matched workflow reader and require the protected session and recovery updates.
+
+* Tue Dec 15 2026 MANTIS SYSTEMS - 0.1.0-111
+- Migrate the exact previous protected desktop decoration default when signed out.
+
+* Tue Dec 15 2026 MANTIS SYSTEMS - 0.1.0-110
+- Separate inbound journal and conntrack observer domains.
+
+* Tue Dec 15 2026 MANTIS SYSTEMS - 0.1.0-109
+- Restore USBGuard readback in the confined device projection.
+
+* Tue Dec 15 2026 MANTIS SYSTEMS - 0.1.0-108
+- Isolate resolver, network policy, decision engine and kernel sensor.
+
+* Tue Dec 15 2026 MANTIS SYSTEMS - 0.1.0-107
+- Activate and verify the dedicated intelligence domain during enrollment and migration.
+
+* Tue Dec 15 2026 MANTIS SYSTEMS - 0.1.0-106
+- Exchange verified shell trees atomically and verify rollback
+- Activate matched service labels and check running domains during migration
+
+* Mon Dec 14 2026 GREYWARD Packaging <packaging@mantis.systems> - 0.1.0-105
+- Confine the owner-scoped journal evidence provider in its own domain.
+
 * Sat Dec 12 2026 GREYWARD Packaging <packaging@mantis.systems> - 0.1.0-104
 - Reconcile the protected D-Bus copy before greetd on Fedora 45.
 

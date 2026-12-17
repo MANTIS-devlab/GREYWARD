@@ -16,6 +16,26 @@ TRANSPORT_ALIASES = {
 }
 
 
+def activity_page(value, since_sequence, limit):
+    """Advance over exactly the emitted delta, even during bursts."""
+    try: since=max(0,int(since_sequence))
+    except (TypeError,ValueError,OverflowError): since=0
+    try: limit=max(1,min(256,int(limit)))
+    except (TypeError,ValueError,OverflowError): limit=256
+    events=value.get("activity") if isinstance(value.get("activity"),list) else []
+    events=[event for event in events if isinstance(event,dict) and type(event.get("sequence")) is int]
+    ordered=sorted(events,key=lambda event:event["sequence"])
+    oldest=ordered[0]["sequence"] if ordered else 0
+    high_water=int(value.get("activity_next_sequence",0) or 0)
+    gap=bool(since and (since>high_water or (oldest and since<oldest-1)))
+    reset=since == 0 or gap
+    pending=[event for event in ordered if event["sequence"]>since] if not reset else []
+    has_more=len(pending)>limit
+    selected=list(reversed(ordered[-limit:] if reset else pending[:limit]))
+    next_sequence=selected[0]["sequence"] if has_more else high_water
+    return events, selected, next_sequence, reset, gap, has_more
+
+
 def transport_protocol(value):
     protocol = str(value or "").lower()
     return TRANSPORT_ALIASES.get(protocol, protocol)

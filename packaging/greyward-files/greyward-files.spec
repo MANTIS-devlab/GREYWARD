@@ -1,6 +1,6 @@
 Name: greyward-files
 Version: 1.3.1
-Release: 5%{?dist}
+Release: 14%{?dist}
 Summary: GREYWARD Strata file manager and transparent desktop integration
 License: MIT AND GPL-3.0-only AND GPL-2.0-or-later AND Apache-2.0 AND OFL-1.1 AND ISC AND LGPL-2.0-or-later AND LicenseRef-UnRAR AND LicenseRef-GREYWARD-Branding
 URL: https://github.com/lgse/strata
@@ -136,7 +136,7 @@ export PKG_CONFIG=/usr/bin/pkgconf
 export RUSTFLAGS="${RUSTFLAGS:-} -C debuginfo=0"
 export CARGO_PROFILE_RELEASE_LTO=thin
 export STRATA_RELEASE_TAG=v%{version}
-export STRATA_BUILD_COMMIT=%{strata_source_commit}+greyward-files5
+export STRATA_BUILD_COMMIT=%{strata_source_commit}+greyward-files14
 export STRATA_UPDATER=disabled
 export STRATA_INTEGRATIONS=package
 python3 tools/generate-file-icons.py --catalog branding/source/greyward-icon-family.json --upstream source/%{strata_source_root} --destination icons-build
@@ -173,7 +173,7 @@ for helper in greyward-files-seed greyward-desktop-icons greyward-desktop-shortc
     install -Dm0755 environment/session/$helper %{buildroot}/usr/local/libexec/$helper
 done
 install -Dm0644 environment/session/greyward-desktop-icons.service %{buildroot}/usr/lib/systemd/user/greyward-desktop-icons.service
-for asset in obsidian.toml silver.toml transparent.svg settings.conf; do
+for asset in obsidian.toml silver.toml transparent.svg settings.conf strata-settings.toml; do
     install -Dm0644 environment/session/desktop/$asset %{buildroot}/usr/share/greyward/files/$asset
 done
 cp -a environment/session/desktop/actions %{buildroot}/usr/share/greyward/files/
@@ -209,7 +209,7 @@ export PKG_CONFIG=/usr/bin/pkgconf
 export RUSTFLAGS="${RUSTFLAGS:-} -C debuginfo=0"
 export CARGO_PROFILE_RELEASE_LTO=thin
 export STRATA_RELEASE_TAG=v%{version}
-export STRATA_BUILD_COMMIT=%{strata_source_commit}+greyward-files5
+export STRATA_BUILD_COMMIT=%{strata_source_commit}+greyward-files14
 export STRATA_UPDATER=disabled
 export STRATA_INTEGRATIONS=package
 (cd source/%{strata_source_root} && cargo test --release --frozen --offline --jobs 2 -p strata-kit --lib -- icons::lucide)
@@ -244,6 +244,33 @@ PY
 %license %{_licensedir}/%{name}
 
 %changelog
+* Thu Dec 17 2026 MANTIS SYSTEMS - 1.3.1-14
+- Draw empty and full Trash as open metal baskets without application tiles.
+
+* Wed Dec 16 2026 MANTIS SYSTEMS - 1.3.1-13
+- Match the Labwc window controls independently of file manager text size.
+
+* Wed Dec 16 2026 MANTIS SYSTEMS - 1.3.1-12
+- Fit first-launch icon and text sizes to the available logical display space.
+
+* Wed Dec 16 2026 MANTIS SYSTEMS - 1.3.1-11
+- Seed the reviewed Strata icon view, density, navigation and preview preferences on first use.
+
+* Wed Dec 16 2026 MANTIS SYSTEMS - 1.3.1-10
+- Use one folder silhouette for Files, Strata, desktop directories and folder actions.
+
+* Wed Dec 16 2026 MANTIS SYSTEMS - 1.3.1-9
+- Use the blue steel folder for Strata and its application aliases
+
+* Wed Dec 16 2026 MANTIS SYSTEMS - 1.3.1-8
+- Update the Strata folder mark and its generated aliases
+
+* Wed Dec 16 2026 MANTIS SYSTEMS - 1.3.1-7
+- Improve legibility of folder, file type and device artwork.
+
+* Tue Dec 15 2026 MANTIS SYSTEMS - 1.3.1-6
+- Render the default file badge with the shared foreground ink.
+
 * Thu Dec 10 2026 GREYWARD <build@greyward.local> - 1.3.1-1
 - Port GREYWARD file icons, scan receipts and isolated previews to Strata's Rune interface.
 

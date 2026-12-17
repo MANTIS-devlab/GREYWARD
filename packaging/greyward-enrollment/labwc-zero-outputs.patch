@@ -1,0 +1,16 @@
+--- a/src/view.c
++++ b/src/view.c
+@@ -1757,6 +1757,13 @@
+ view_adjust_for_layout_change(struct view *view)
+ {
+ 	assert(view);
++	/* With the lid closed a KVM can remove every output. Keep the last
++	 * placement for the next layout, but notify clients of the leave. */
++	if (wl_list_empty(&server.output_layout->outputs)) {
++		view_update_outputs(view);
++		return;
++	}
++
+ 	if (wlr_box_empty(&view->last_placement.layout_geo)) {
+ 		/* Not using assert() just in case */
+ 		wlr_log(WLR_ERROR, "view has no last placement info");

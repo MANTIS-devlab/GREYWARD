@@ -266,21 +266,21 @@ pub fn project_read(
 
 // Bounded callback admission, not a claim that libdbus's receive allocation is
 // bounded here. The service's cgroup provides the separate hard memory limit.
-struct Admission {
+pub(crate) struct Admission {
     start: Instant,
     total: u8,
     senders: BTreeMap<String, u8>,
 }
 
 impl Admission {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             start: Instant::now(),
             total: 0,
             senders: BTreeMap::new(),
         }
     }
-    fn accept(&mut self, sender: &str, now: Instant) -> bool {
+    pub(crate) fn accept(&mut self, sender: &str, now: Instant) -> bool {
         if now.duration_since(self.start) >= Duration::from_secs(1) {
             self.start = now;
             self.total = 0;

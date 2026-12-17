@@ -1,5 +1,11 @@
 # GREYWARD current status
 
+## Cicada 0.6.0 candidate · 17 December 2026
+
+[Candidate notes](patch-notes/0.6.0-cicada.md) track the Fedora 45 installer and
+[package comparison](patch-notes/0.6.0-cicada-changes.tsv). The [Generation 2 review](security-center/GENERATION_2_ACCEPTANCE.md)
+records the scope of earlier installed tests. [Sophon 0.5.8](patch-notes/0.5.8-sophon.md) remains the previous public release.
+
 ## Sophon 0.5.7 public release — 21 November 2026
 
 The [0.5.7 Sophon installer](patch-notes/0.5.7-sophon.md) includes Mail, refreshed network history,

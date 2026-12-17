@@ -25,18 +25,23 @@
         && (!snapshot.isolation.display_required || snapshot.isolation.private_display === true));
     return {verified, state: verified ? profile : ["UNAVAILABLE", "DEGRADED", "UNKNOWN"].includes(snapshot?.health) ? snapshot.health : "UNKNOWN"};
   }
-  function create({esc, copy, icon, live, time, eventRow}) {
+  function create({esc, copy, icon, live, locksCurrent, time, eventRow}) {
+    function locksNeedReview(data) {
+      if (!data || !("locks" in data)) return false;
+      const locks = data.locks;
+      return !locksCurrent(locks) || locks.attention;
+    }
     function overviewPosture(posture, data) {
       if (!["PROTECTED", "SECURE"].includes(posture.state)
-          || protection(live(data?.coverage)?.protection).verified) return posture;
+          || (!locksNeedReview(data) && protection(live(data?.coverage)?.protection).verified)) return posture;
       return {...posture, state: "REVIEW NEEDED", tone: "review",
         message_key: "guard.overview.incomplete", care_key: "guard.overview.care"};
     }
     function overviewDomains(domains, data) {
       const value = protection(live(data?.coverage)?.protection);
       return domains.map(domain => domain.name_key === "evidence.domain.applications"
-        && ["PROTECTED", "SECURE"].includes(domain.state) && !value.verified
-        ? {...domain, state: value.state, tone: "unavailable", context_key: "guard.overview.incomplete", destination: "applications"}
+        && ["PROTECTED", "SECURE"].includes(domain.state) && (!value.verified || locksNeedReview(data))
+        ? {...domain, state: !value.verified ? value.state : "REVIEW NEEDED", tone: !value.verified ? "unavailable" : "review", context_key: locksNeedReview(data) ? "locks.overview" : "guard.overview.incomplete", destination: "protected-data"}
         : domain);
     }
     const label = state => copy(`guard.health.${state}`);
@@ -46,6 +51,8 @@
       const connected = !!snapshot || !!live(data?.envelope);
       const connection = connected ? "connected" : data?.coverage || data?.envelope ? "unavailable" : "reading";
       const value = protection(snapshot);
+      const inventory = live(data?.envelope);
+      const hasResources = Array.isArray(inventory?.resources) && inventory.resources.length > 0;
       if (!snapshot && data?.coverage?.source_state?.state === "UNAVAILABLE") value.state = "UNAVAILABLE";
       const missingCoverage = value.state === "DEGRADED" && snapshot
         ? coverageKeys.filter(key => snapshot.coverage?.[key] !== true).map(key => copy(coverageLabels[key]))
@@ -55,11 +62,14 @@
         : missingCoverage.length
           ? copy("guard.coverage.missing", {checks: missingCoverage.join(", ")})
           : "";
-      return `<article class="guard-hero"><span class="guard-emblem" aria-hidden="true">${icon("shield")}</span><div class="guard-hero-main"><div class="eyebrow">${esc(copy("guard.protection"))}</div><h2>${esc(copy(`guard.session.${value.state}`))}</h2><p>${esc(copy(value.verified ? "guard.verified" : `guard.session.copy.${value.state}`))}</p>${limitation ? `<p class="guard-limits">${esc(limitation)}</p>` : ""}<p class="guard-connection" data-guard-connection="${connection}">${esc(copy(`guard.connection.${connection}`))}</p></div>${badge(value.state, value.verified)}<div class="guard-hero-foot"><span>${icon("lock")} ${esc(copy("guard.scope.data"))}</span><span>${icon("applications")} ${esc(copy("guard.scope.tools"))}</span><span>${icon("activity")} ${esc(copy("guard.scope.activity"))}</span></div></article>`;
+      return `<article class="guard-hero"><span class="guard-emblem" aria-hidden="true">${icon("shield")}</span><div class="guard-hero-main"><div class="eyebrow">${esc(copy("guard.protection"))}</div><h2>${esc(copy(`guard.session.${value.state}`))}</h2><p>${esc(copy(value.verified ? (hasResources ? "guard.verified" : "guard.verified.empty") : `guard.session.copy.${value.state}`))}</p>${limitation ? `<p class="guard-limits">${esc(limitation)}</p>` : ""}<p class="guard-connection" data-guard-connection="${connection}">${esc(copy(`guard.connection.${connection}`))}</p></div>${badge(value.state, value.verified)}</article>`;
     }
     function overviewSummary(data) {
       const value = protection(live(data?.coverage)?.protection);
-      return `<article class="overview-protection"><span class="guard-item-icon" aria-hidden="true">${icon("lock")}</span><div><strong>${esc(copy(`guard.session.${value.state}`))}</strong><p>${esc(copy(value.verified ? "guard.verified" : `guard.session.copy.${value.state}`))}</p></div>${badge(value.state, value.verified)}<button class="text-button" data-page="protected-data">${esc(copy("guard.resources.title"))} ${icon("arrow")}</button></article>`;
+      const review = locksNeedReview(data);
+      const locks = review ? copy("locks.overview") : data?.locks?.count === 0 ? copy("locks.none")
+        : data?.locks?.count ? copy("locks.active") + " · " + data.locks.count : "";
+      return `<article class="overview-protection"><span class="guard-item-icon" aria-hidden="true">${icon("lock")}</span><div><strong>${esc(copy(`guard.session.${value.state}`))}</strong><p>${esc(copy(value.verified ? "guard.verified.empty" : `guard.session.copy.${value.state}`))}</p>${locks ? `<p class="${review ? "lock-warning" : ""}">${esc(locks)}</p>` : ""}</div>${badge(value.state, value.verified)}<button class="text-button" data-page="protected-data">${esc(copy("guard.resources.title"))} ${icon("arrow")}</button></article>`;
     }
     function grantRows(grants, applications = [], resources = []) {
       return grants.map(grant => {
@@ -68,21 +78,28 @@
         return `<article class="guard-grant-row"><span class="guard-item-icon" aria-hidden="true">${icon("key")}</span><div><strong>${esc(identity?.display_name || copy("guard.reviewedTool"))}</strong><p>${esc(names.join(", ") || copy("guard.selectedResources"))}</p><small>${esc(copy("guard.grant.recorded"))}</small></div><button class="text-button" data-guard-revoke="${esc(grant.grant_ref)}">${esc(copy("guard.revoke"))}</button></article>`;
       }).join("") || `<p class="guard-empty-inline">${esc(copy("guard.noGrants"))}</p>`;
     }
+    function sourceSummary(identity) {
+      const provider = copy(`guard.provider.${identity?.provider || "UNKNOWN"}`);
+      const provenance = copy(`guard.provenance.${identity?.provenance?.state || "UNAVAILABLE"}`);
+      return `${provider} · ${provenance}`;
+    }
     function itemRow(item, kind) {
       const resource = kind === "resources", identity = item.record?.identity;
       const reference = resource ? item.resource_ref : identity?.installation_ref;
       if (!reference) return "";
       const title = resource ? item.label : identity.display_name || copy("guard.unnamedApplication");
       const state = resource ? {state: ["PROTECTED", "NOT_PRESENT", "UNAVAILABLE", "DEGRADED", "UNKNOWN"].includes(item.coverage) ? item.coverage : "UNKNOWN", verified: item.coverage === "PROTECTED"} : protection(item.protection);
-      const subtitle = resource ? copy(`guard.category.${item.category}`) : `${copy(`guard.provider.${identity.provider}`)} · ${copy(`guard.provenance.${identity.provenance.state}`)}`;
+      const subtitle = resource ? copy(`guard.category.${item.category}`) : sourceSummary(identity);
       return `<article class="guard-item" data-view-key="${esc(reference)}" data-guard-search="${esc(`${title} ${subtitle}`.toLocaleLowerCase())}"><span class="guard-item-icon" aria-hidden="true">${icon(resource ? resourceGlyphs[item.category] || "folder" : providerGlyphs[identity.provider] || "applications")}</span><div class="guard-item-copy"><h3>${esc(title)}</h3><p>${esc(subtitle)}</p></div>${badge(state.state, state.verified)}<button class="text-button" data-guard-detail="${esc(reference)}" data-guard-kind="${kind}" aria-label="${esc(copy("guard.openDetails", {name: title}))}">${esc(copy("guard.details"))} ${icon("arrow")}</button></article>`;
     }
     function inventory(data, kind, {resourceLabel = "", resourceCategory = "CUSTOM", query = ""} = {}) {
-      const resource = kind === "resources", projection = live(data?.envelope);
+      const resource = kind === "resources", received = live(data?.envelope);
+      const projection = Array.isArray(received?.[kind]) ? received : null;
       const items = projection?.[kind] || [], grants = data?.grants?.grants || [];
       const canChange = !!projection && data?.grants?.capabilities?.policy_changes === true;
       const canIsolate = !!projection && data?.grants?.capabilities?.isolation === true;
       const changesUnavailable = resource && !!projection && data?.grants?.capabilities?.policy_changes === false;
+      if (changesUnavailable && !items.length && !grants.length && !projection.next_cursor && data?.locks) return summary(data);
       const controls = resource && canChange ? `<details class="guard-add"><summary>${icon("folder")} ${esc(copy("guard.addResource"))}</summary><p>${esc(copy("guard.addResource.copy"))}</p><form id="guard-register-form" class="guard-register-form"><label for="guard-resource-label">${esc(copy("guard.resourceLabel"))}<input id="guard-resource-label" value="${esc(resourceLabel)}" maxlength="128" required autocomplete="off" placeholder="${esc(copy("guard.resourceLabel.placeholder"))}"></label><label for="guard-resource-category">${esc(copy("guard.resourceCategory"))}<select id="guard-resource-category">${categories.map(category => `<option value="${category}"${category === resourceCategory ? " selected" : ""}>${esc(copy(`guard.category.${category}`))}</option>`).join("")}</select></label><button class="action-button secondary" type="submit">${esc(copy("guard.register"))} ${icon("arrow")}</button></form></details>`
         : !resource && canIsolate ? `<aside class="guard-isolation"><span class="guard-item-icon" aria-hidden="true">${icon("isolation")}</span><div><h3>${esc(copy("guard.isolation.title"))}</h3><p>${esc(copy("guard.isolation.copy"))}</p></div><button class="action-button secondary" data-guard-run>${esc(copy("guard.run"))} ${icon("arrow")}</button></aside>`
         : changesUnavailable ? `<aside class="guard-isolation guard-setup"><span class="guard-item-icon" aria-hidden="true">${icon("lock")}</span><div><h3>${esc(copy("guard.setup.title"))}</h3><p>${esc(copy("guard.setup.copy"))}${canIsolate ? ` ${esc(copy("guard.setup.isolation"))}` : ""}</p></div>${canIsolate ? `<button class="action-button secondary" data-page="applications">${esc(copy("guard.setup.applications"))} ${icon("arrow")}</button>` : ""}</aside>` : "";
@@ -91,16 +108,17 @@
         if (!members.length) return "";
         return `<section class="guard-category"><div class="section-heading"><h3>${esc(copy(`guard.category.${category}`))}</h3><span class="section-meta">${esc(members.length)}</span></div>${members.map(item => itemRow(item, kind)).join("")}</section>`;
       }).join("") : items.map(item => itemRow(item, kind)).join("");
-      const empty = `<div class="guard-empty"><span class="guard-item-icon" aria-hidden="true">${icon(resource ? "folder" : "applications")}</span><h3>${esc(copy(projection ? "guard.empty" : "guard.unavailable"))}</h3><p>${esc(copy(projection ? "guard.empty.copy" : "guard.unavailable.copy"))}</p></div>`;
+      const emptyKey = resource ? (canChange ? "guard.empty.resources" : "guard.empty.readOnly") : "guard.empty.apps";
+      const empty = `<div class="guard-empty"><span class="guard-item-icon" aria-hidden="true">${icon(resource ? "folder" : "applications")}</span><h3>${esc(copy(projection ? (resource ? "guard.empty.folders" : "guard.empty.applications") : "guard.unavailable"))}</h3><p>${esc(copy(projection ? emptyKey : "guard.unavailable.copy"))}</p></div>`;
       return `${summary(data)}${controls}<section class="guard-workspace"><div class="section-heading"><div><div class="eyebrow">${esc(copy(resource ? "guard.catalogue" : "guard.inventory"))}</div><h2>${esc(copy(resource ? "guard.registeredResources" : "guard.registeredApplications"))}</h2></div>${items.length ? `<label class="guard-search">${icon("search")}<span class="sr-only">${esc(copy("guard.search"))}</span><input type="search" data-guard-search-input value="${esc(query)}" placeholder="${esc(copy("guard.search"))}" autocomplete="off"></label>` : ""}</div><div class="guard-items">${list || empty}</div><p class="guard-no-results" hidden role="status">${esc(copy("guard.noResults"))}</p>${projection?.next_cursor ? `<button class="text-button" data-guard-more="${kind}">${esc(copy("guard.more"))}</button>` : ""}</section>${data?.grants ? `<details class="guard-access"${grants.length ? " open" : ""}><summary><span>${esc(copy("guard.grants"))}</span><span class="section-meta">${esc(grants.length)}</span></summary><p>${esc(copy("guard.grants.copy"))}</p>${grantRows(grants, resource ? [] : items, resource ? items : [])}</details>` : ""}<section id="guard-detail" aria-live="polite" hidden></section><div id="guard-action-status" class="action-status" role="status" aria-live="polite"></div>`;
     }
     function detail(item, kind, grants, canChange) {
       const identity = item.record?.identity, resource = kind === "resources";
       const title = item.label || identity?.display_name || copy("guard.unnamedApplication");
       const state = resource ? {state: item.coverage || "UNKNOWN", verified: item.coverage === "PROTECTED"} : protection(item.protection);
-      const subtitle = resource ? copy(`guard.category.${item.category}`) : `${copy(`guard.provider.${identity?.provider}`)} · ${copy(`guard.provenance.${identity?.provenance.state}`)}`;
+      const subtitle = resource ? copy(`guard.category.${item.category}`) : sourceSummary(identity);
       const facts = resource ? copy("guard.resource.scope") : copy("guard.permissions.copy");
-      return `<article class="guard-detail" tabindex="-1"><header><div><div class="eyebrow">${esc(copy(resource ? "guard.resources.title" : "guard.protection"))}</div><h2>${esc(title)}</h2><p>${esc(subtitle)}</p></div><button class="text-button" data-guard-close aria-label="${esc(copy("guard.closeDetails"))}">${esc(copy("guard.close"))}</button></header><div class="guard-detail-state">${badge(state.state, state.verified)}<p>${esc(copy(resource ? state.verified ? "guard.resource.verified" : "guard.resource.unverified" : state.verified ? "guard.verified" : "guard.unverified"))}</p></div><section><h3>${esc(copy("guard.permissions"))}</h3><p>${esc(facts)}</p>${!resource ? `<button class="text-button" data-page="network">${esc(copy("guard.network.link"))} ${icon("arrow")}</button>` : ""}</section><section><div class="section-heading"><h3>${esc(copy("guard.grants"))}</h3>${resource && canChange ? `<button class="action-button secondary" data-guard-grant="${esc(item.resource_ref)}">${esc(copy("guard.reviewGrant"))}</button>` : ""}</div><p>${esc(copy("guard.grants.copy"))}</p>${resource ? `<p>${esc(copy("guard.grant.supported"))}</p>` : ""}${grantRows(grants, identity ? [item] : [], resource ? [item] : [])}</section><div id="guard-detail-events" aria-live="polite"></div><details class="technical-disclosure"><summary>${esc(copy("ui.technical"))}</summary><pre>${esc(JSON.stringify(item, null, 2))}</pre></details></article>`;
+      return `<article class="guard-detail" tabindex="-1"><header><div><div class="eyebrow">${esc(copy(resource ? "guard.resources.title" : "guard.protection"))}</div><h2>${esc(title)}</h2><p>${esc(subtitle)}</p></div><button class="text-button" data-guard-close aria-label="${esc(copy("guard.closeDetails"))}">${esc(copy("guard.close"))}</button></header><div class="guard-detail-state">${badge(state.state, state.verified)}<p>${esc(copy(resource ? state.verified ? "guard.resource.verified" : "guard.resource.unverified" : state.verified ? "guard.verified" : "guard.unverified"))}</p></div><section><h3>${esc(copy("guard.permissions"))}</h3><p>${esc(facts)}</p>${!resource ? `<button class="text-button" data-page="network-rules">${esc(copy("guard.network.link"))} ${icon("arrow")}</button>` : ""}</section><section><div class="section-heading"><h3>${esc(copy("guard.grants"))}</h3>${resource && canChange ? `<button class="action-button secondary" data-guard-grant="${esc(item.resource_ref)}">${esc(copy("guard.reviewGrant"))}</button>` : ""}</div><p>${esc(copy("guard.grants.copy"))}</p>${resource ? `<p>${esc(copy("guard.grant.supported"))}</p>` : ""}${grantRows(grants, identity ? [item] : [], resource ? [item] : [])}</section><div id="guard-detail-events" aria-live="polite"></div><details class="technical-disclosure"><summary>${esc(copy("ui.technical"))}</summary><pre>${esc(JSON.stringify(item, null, 2))}</pre></details></article>`;
     }
     function events(history) {
       const events = Array.isArray(history?.events) ? history.events : null;

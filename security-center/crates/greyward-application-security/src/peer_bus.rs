@@ -54,7 +54,11 @@ impl SystemPeerResolver {
         })
     }
 
-    fn credentials(&self, sender: &BusName<'_>, deadline: Instant) -> Result<PropMap, PeerError> {
+    pub(crate) fn credentials(
+        &self,
+        sender: &BusName<'_>,
+        deadline: Instant,
+    ) -> Result<PropMap, PeerError> {
         let wait = deadline
             .checked_duration_since(Instant::now())
             .filter(|remaining| !remaining.is_zero())

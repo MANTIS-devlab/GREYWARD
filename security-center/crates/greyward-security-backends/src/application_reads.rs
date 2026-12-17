@@ -185,18 +185,24 @@ fn protection(
     value: &ProtectionSnapshot,
     observed: DateTime<Utc>,
     now: DateTime<Utc>,
+    until: &mut DateTime<Utc>,
 ) -> Result<(), ApplicationReadError> {
     value
         .validate()
         .map_err(|_| ApplicationReadError::InvalidProjection)?;
-    let elapsed = u64::try_from((now - observed).num_milliseconds().max(0))
-        .map_err(|_| ApplicationReadError::InvalidProjection)?;
-    if value.effective_profile.is_some()
-        && value
+    if value.effective_profile.is_some() {
+        let age = value
             .evidence_age_ms
-            .is_none_or(|age| age.saturating_add(elapsed) > 30_000)
-    {
-        return Err(ApplicationReadError::InvalidProjection);
+            .ok_or(ApplicationReadError::InvalidProjection)?;
+        let remaining = greyward_security_domain::APPLICATION_ENFORCEMENT_LEASE_MS
+            .checked_sub(age)
+            .and_then(|ms| i64::try_from(ms).ok())
+            .ok_or(ApplicationReadError::InvalidProjection)?;
+        // A newly published envelope cannot renew the underlying evidence.
+        *until = (*until).min(observed.min(now) + Duration::milliseconds(remaining));
+        if *until <= now {
+            return Err(ApplicationReadError::InvalidProjection);
+        }
     }
     Ok(())
 }
@@ -206,6 +212,7 @@ fn detail(
     uid: u32,
     observed: DateTime<Utc>,
     now: DateTime<Utc>,
+    until: &mut DateTime<Utc>,
 ) -> Result<(), ApplicationReadError> {
     value
         .record
@@ -215,7 +222,7 @@ fn detail(
     if value.record.identity.owner_uid != uid || value.record.first_seen > value.record.last_seen {
         return Err(ApplicationReadError::InvalidProjection);
     }
-    protection(&value.protection, observed, now)
+    protection(&value.protection, observed, now, until)
 }
 
 /// # Errors
@@ -224,12 +231,17 @@ pub fn decode_application_coverage(
     raw: &str,
     now: DateTime<Utc>,
 ) -> Result<ApplicationReadEnvelope<ApplicationCoverage>, ApplicationReadError> {
-    let value: ApplicationReadEnvelope<ApplicationCoverage> = decode(raw, now)?;
+    let mut value: ApplicationReadEnvelope<ApplicationCoverage> = decode(raw, now)?;
     if let Some(projection) = &value.projection {
         if projection.schema != APPLICATION_SECURITY_SCHEMA {
             return Err(ApplicationReadError::InvalidProjection);
         }
-        protection(&projection.protection, value.observed_at, now)?;
+        protection(
+            &projection.protection,
+            value.observed_at,
+            now,
+            &mut value.fresh_until,
+        )?;
     }
     Ok(value)
 }
@@ -244,7 +256,7 @@ pub fn decode_application_detail(
     if reference.namespace() != "installation" {
         return Err(ApplicationReadError::InvalidQuery);
     }
-    let value: ApplicationReadEnvelope<ApplicationLookup> = decode(raw, now)?;
+    let mut value: ApplicationReadEnvelope<ApplicationLookup> = decode(raw, now)?;
     if let Some(projection) = &value.projection {
         if projection.schema != APPLICATION_SECURITY_SCHEMA {
             return Err(ApplicationReadError::InvalidProjection);
@@ -255,6 +267,7 @@ pub fn decode_application_detail(
                 rustix::process::getuid().as_raw(),
                 value.observed_at,
                 now,
+                &mut value.fresh_until,
             )?;
             if &application.record.identity.installation_ref != reference {
                 return Err(ApplicationReadError::InvalidProjection);
@@ -272,7 +285,7 @@ pub fn decode_application_page(
     now: DateTime<Utc>,
 ) -> Result<ApplicationReadEnvelope<ApplicationInventoryPage>, ApplicationReadError> {
     query.validate()?;
-    let value: ApplicationReadEnvelope<ApplicationInventoryPage> = decode(raw, now)?;
+    let mut value: ApplicationReadEnvelope<ApplicationInventoryPage> = decode(raw, now)?;
     if let Some(projection) = &value.projection {
         if projection.schema != APPLICATION_SECURITY_SCHEMA
             || projection.applications.len() > usize::try_from(query.limit).unwrap_or(0)
@@ -290,6 +303,7 @@ pub fn decode_application_page(
                 rustix::process::getuid().as_raw(),
                 value.observed_at,
                 now,
+                &mut value.fresh_until,
             )?;
             let reference = &application.record.identity.installation_ref;
             if previous.is_some_and(|before| before >= reference) || !references.insert(reference) {
@@ -308,4 +322,38 @@ pub fn decode_application_page(
         }
     }
     Ok(value)
+}
+
+#[cfg(test)]
+mod lease_tests {
+    use super::*;
+    use greyward_security_domain::{EnforcementEvidence, ProtectionProfile, SessionCoverage};
+
+    #[test]
+    fn read_deadline_cannot_renew_older_enforcement() {
+        let now = Utc::now();
+        let evidence = EnforcementEvidence {
+            selinux_enforcing: Some(true),
+            production_policy_loaded: Some(true),
+            subject_confined: Some(true),
+            policy_revision: 1,
+            evidence_age_ms: Some(29_750),
+            coverage: SessionCoverage {
+                graphical_session: true,
+                user_manager: true,
+                direct_exec: true,
+                services_and_scheduled_jobs: true,
+                enrolled_remote_sessions: true,
+                protected_resource_labels: true,
+                deputies_and_portals: false,
+            },
+            ..Default::default()
+        };
+        let snapshot = ProtectionSnapshot::from_evidence(ProtectionProfile::Protected, &evidence);
+        let mut until = now + Duration::seconds(5);
+        protection(&snapshot, now, now, &mut until).unwrap();
+        assert_eq!(until, now + Duration::milliseconds(250));
+        let expired = until;
+        assert!(protection(&snapshot, now, expired, &mut until).is_err());
+    }
 }

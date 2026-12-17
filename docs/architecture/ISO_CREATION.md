@@ -1,4 +1,11 @@
-# Current published installer — 21 November 2026
+# Cicada installer · Fedora 45
+
+Use the [Cicada notes](../patch-notes/0.6.0-cicada.md) for the candidate digest, exact
+package comparison and validation scope. The previous installer is
+[Sophon 0.5.8](../patch-notes/0.5.8-sophon.md). Older records below describe their
+own release inputs.
+
+# Historical installer — 21 November 2026
 
 Use the [0.5.7 Sophon download](https://sourceforge.net/projects/greyward/files/v0.5.7-sophon/) and its
 [release notes](../patch-notes/0.5.7-sophon.md) for the exact ISO and frozen

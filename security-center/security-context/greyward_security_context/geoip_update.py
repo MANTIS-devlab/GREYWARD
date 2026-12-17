@@ -1,6 +1,8 @@
 """Monthly DB-IP Lite Country download; no observed IP ever leaves the machine."""
 import datetime as dt
+import errno
 import gzip
+import socket
 import hashlib
 import json
 import os
@@ -57,11 +59,16 @@ def update(directory=DIRECTORY, today=None, download=fetch):
     database, status = directory / DATABASE, directory / 'status.json'
     try:
         previous = json.loads(status.read_text())
+        if not isinstance(previous, dict):
+            previous = {}
     except (OSError, ValueError):
         previous = {}
     usable = False
-    if database.is_file() and database.stat().st_size == previous.get('size'):
+    if database.is_file() and database.stat().st_size == previous.get('size') <= MAX_DATABASE:
         try:
+            with database.open('rb') as current:
+                if hashlib.file_digest(current, 'sha256').hexdigest() != previous.get('sha256'):
+                    raise ValueError('Country data does not match the saved receipt')
             with maxminddb.open_database(str(database)) as reader:
                 usable = reader.metadata().build_epoch == previous.get('build_epoch') and all(
                     ((reader.get(address) or {}).get('country') or {}).get('iso_code')
@@ -102,6 +109,8 @@ def update(directory=DIRECTORY, today=None, download=fetch):
             if metadata.ip_version != 6 or not metadata.database_type.lower().startswith('dbip-country'):
                 raise ValueError('Not a DB-IP IPv4/IPv6 Country database')
             epoch = metadata.build_epoch
+            if usable and epoch < previous['build_epoch']:
+                raise ValueError('Country data predates the installed database')
             if not time.time() - 120 * 86400 <= epoch <= time.time() + 86400:
                 raise ValueError('GeoIP build date is invalid or too old')
             for address in ('8.8.8.8', '2001:4860:4860::8888'):
@@ -129,8 +138,23 @@ def update(directory=DIRECTORY, today=None, download=fetch):
 
 
 def main():
-    print(json.dumps(update()))
+    try:
+        result = update()
+    except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
+        # Offline machines have no route to this optional feed. Leave the last
+        # receipt untouched and let the existing persistent timer try again.
+        # Certificate, HTTP and content errors must still fail the unit.
+        cause = getattr(error, 'reason', error)
+        if not (isinstance(cause, TimeoutError)
+                or isinstance(cause, OSError) and cause.errno in
+                {socket.EAI_AGAIN, errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ENETDOWN}):
+            raise
+        print(json.dumps({'state':'DEFERRED', 'reason':'NETWORK_UNAVAILABLE',
+                          'downloaded':False, 'retry':'greyward-geoip-update.timer'}))
+        return 75
+    print(json.dumps(result))
+    return 0
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())

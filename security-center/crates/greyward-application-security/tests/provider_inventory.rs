@@ -16,7 +16,6 @@ fn app(scope: &str, branch: &str, code: &[u8]) -> FlatpakApp {
         identity_state: FlatpakAvailability::Available,
         permissions: vec![],
         permissions_state: FlatpakAvailability::Available,
-        overrides: vec![],
     }
 }
 fn facts(apps: Vec<FlatpakApp>) -> FlatpakFacts {

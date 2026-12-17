@@ -156,6 +156,7 @@ class ArrivalScanner:
         self._wake = threading.Event()
         self._roots = set()
         self._monitors = {}
+        self._usb_verified = False
         self._events = set()
         self._walks = {}
         self._lock = threading.Lock()
@@ -163,7 +164,11 @@ class ArrivalScanner:
 
     def snapshot(self):
         with self._lock:
-            return dict(self._status)
+            value = dict(self._status)
+            if value["state"] == "WATCHING" and (not self._usb_verified or not self._roots
+                    or any(root not in self._monitors for root in self._roots)):
+                value.update(state="PARTIAL", detail="Some arrival locations could not be monitored. Retrying.")
+            return value
 
     def _state(self, state, pending=0, detail=''):
         with self._lock:
@@ -187,6 +192,7 @@ class ArrivalScanner:
         # Mounts appear only after authorization/mounting. Require UDisks'
         # physical USB bus identity as well; never walk network or system mounts.
         import dbus
+        verified = False
         roots = set(self._fixed_roots)
         try:
             objects = dbus.Interface(dbus.SystemBus().get_object('org.freedesktop.UDisks2',
@@ -203,9 +209,11 @@ class ArrivalScanner:
                 raw = mount.get_root().get_path()
                 if raw and volume and volume.get_identifier('unix-device') in usb_devices:
                     roots.add(Path(raw))
+            verified = True
         except (dbus.DBusException, ValueError, UnicodeError):
             LOG.warning('USB scan roots could not be verified; no additional roots accepted.')
         with self._lock:
+            self._usb_verified = verified
             self._roots = roots
         for path in tuple(self._monitors):
             if not any(path.is_relative_to(root) for root in roots):
@@ -218,7 +226,15 @@ class ArrivalScanner:
                 if child is not None:
                     self._monitors.pop(child).cancel()
             self._watch(root)
+        if (not verified or not roots or any(root not in self._monitors for root in roots)) and hasattr(self, "GLib"):
+            if not getattr(self, "_retry_source", None):
+                self._retry_source = self.GLib.timeout_add_seconds(60, self._retry_mounts)
         self._wake.set()
+
+    def _retry_mounts(self):
+        self._retry_source = None
+        self._refresh_mounts()
+        return False
 
     def _watch(self, path):
         from gi.repository import GLib
@@ -236,8 +252,11 @@ class ArrivalScanner:
         with self._lock:
             for item in (file, other):
                 raw = item.get_path() if item else None
-                if raw and len(self._events) < 2048:
-                    self._events.add(Path(raw))
+                if raw:
+                    if len(self._events) < 2048:
+                        self._events.add(Path(raw))
+                    else:
+                        self._wake.set()  # reconcile overflow without growing memory
 
     def _walk_entries(self, root):
         pending = [root]
@@ -255,7 +274,11 @@ class ArrivalScanner:
                             break
                         if entry.is_symlink() or entry.name.startswith('.'):
                             continue
-                        entries.append((Path(entry.path), entry.stat(follow_symlinks=False)))
+                        try:
+                            entries.append((Path(entry.path), entry.stat(follow_symlinks=False)))
+                        except OSError:
+                            # One disappearing download must not discard the entire directory.
+                            continue
                 for path, metadata in entries:
                     if stat.S_ISDIR(metadata.st_mode):
                         if len(pending) < 8192:
@@ -327,9 +350,6 @@ class ArrivalScanner:
                         introspect=False), 'systems.mantis.greyward.ClamAvScan1')
                 with self._lock:
                     roots = set(self._roots)
-                    changed = set() if active else self._events
-                    if not active:
-                        self._events = set()
                 if active:
                     self._state('SCANNING', queue.pending(), 'Scanning a batch of stable arriving files.')
                     result = json.loads(str(proxy.GetScanStatus(active, timeout=10)))
@@ -362,12 +382,23 @@ class ArrivalScanner:
                             next_walk = time.monotonic() + 600
                         # Reconciliation and live events are complementary:
                         # never discard arrivals when a periodic walk starts.
+                        with self._lock:
+                            changed, self._events = self._events, set()
                         for path in changed:
                             if any(path.is_relative_to(root) for root in roots):
                                 if path.is_dir() and not path.is_symlink():
                                     self._walk({path}, queue, generation)
                                 else:
-                                    queue.observe(path, generation, time.time(), priority=1)
+                                    try:
+                                        queued = queue.observe(path, generation, time.time(), priority=1)
+                                    except (OSError, sqlite3.Error):
+                                        self._wake.set()
+                                        raise
+                                    if not queued:
+                                        self._wake.set()
+                                        with self._lock:
+                                            if len(self._events) < 2048:
+                                                self._events.add(path)
                         self._walk_step(roots, queue, generation)
                         paths = []
                         ready = queue.ready(time.time(), roots)
@@ -391,7 +422,7 @@ class ArrivalScanner:
                         self._state('SCANNING' if active else 'WATCHING', pending,
                             'Observing Downloads, Desktop and verified mounted USB storage, within scan limits.')
                     else:
-                        self._state('PAUSED', detail='Arrival scanning is waiting for current definitions and the scanner.')
+                        self._state('PAUSED', queue.pending(), detail='Arrival scanning is waiting for current definitions and the scanner.')
             except (dbus.DBusException, OSError, ValueError, sqlite3.Error):
                 proxy = None
                 self._state('PAUSED', detail='Scanner unavailable; the persistent queue will retry.')

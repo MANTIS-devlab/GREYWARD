@@ -1,0 +1,32 @@
+[Unit]
+Description=GREYWARD Proton WireGuard startup recovery
+ConditionPathExists=/sys/class/net/proton0
+BindsTo=sys-subsystem-net-devices-proton0.device
+After=sys-subsystem-net-devices-proton0.device
+StartLimitIntervalSec=180
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/libexec/greyward-vpn-recovery
+TimeoutStartSec=100
+Environment=LC_ALL=C
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectKernelLogs=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0077

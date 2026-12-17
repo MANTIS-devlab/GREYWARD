@@ -524,6 +524,14 @@ impl PolicyStore {
         &self,
         actor: &crate::ExecutionHandle,
     ) -> Result<greyward_security_domain::EnforcementEvidence, StoreError> {
+        self.protection_for_policy(actor, &self.desired_policy()?)
+    }
+
+    pub(crate) fn protection_for_policy(
+        &self,
+        actor: &crate::ExecutionHandle,
+        state: &crate::DesiredPolicyState,
+    ) -> Result<greyward_security_domain::EnforcementEvidence, StoreError> {
         let started = std::time::Instant::now();
         let record = self.enrollment(actor.identity().owner_uid)?;
         let prepared_policy = record.as_ref().is_some_and(|record| {
@@ -535,35 +543,40 @@ impl PolicyStore {
         let seat = self.production
             && prepared_policy
             && crate::desktop::verified(actor.identity().owner_uid);
-        let resources = self.desired_policy()?.resources;
-        let scoped: Vec<_> = resources
-            .into_iter()
+        let scoped: Vec<_> = state
+            .resources
+            .iter()
             .filter(|r| r.resource().owner_uid == actor.identity().owner_uid)
+            .cloned()
             .collect();
-        let labels =
-            seat && scoped.iter().all(|r| {
-                self.resource_labels_verified(
-                    &r.resource().resource_ref,
-                    std::time::Instant::now() + std::time::Duration::from_secs(1),
-                )
-            }) && (scoped.is_empty()
+        // One budget for this owner, including kernel and object verification.
+        let deadline = started + std::time::Duration::from_secs(2);
+        let labels = seat
+            && (scoped.is_empty()
                 || ProviderBinding::production(self, actor.identity().owner_uid).is_ok_and(
                     |binding| {
                         crate::ResourceDenialProgram::prepare_bound(
                             &binding,
-                            self.desired_policy().map_or(0, |s| s.revision),
-                            self.desired_policy().map_or(0, |s| s.revision),
+                            state.revision,
+                            state.revision,
                             &scoped,
                         )
                         .is_ok_and(|program| {
-                            crate::DevelopmentDenialReadback::read(
-                                &program,
-                                std::time::Instant::now() + std::time::Duration::from_secs(1),
+                            crate::DevelopmentDenialReadback::read(&program, deadline).is_ok_and(
+                                |receipt| {
+                                    scoped
+                                        .iter()
+                                        .all(|r| self.resource_labels_verified(r, deadline))
+                                        && receipt.revalidate(&program).is_ok()
+                                },
                             )
-                            .is_ok()
                         })
                     },
                 ));
+        self.require_policy_revision(state.revision)?;
+        if record != self.enrollment(actor.identity().owner_uid)? {
+            return Err(StoreError::StaleRevision);
+        }
         Ok(greyward_security_domain::EnforcementEvidence {
             selinux_enforcing: crate::selinux_readback::enforcing_state(),
             production_policy_loaded: Some(prepared_policy),
@@ -580,7 +593,7 @@ impl PolicyStore {
                 protected_resource_labels: labels,
                 deputies_and_portals: false,
             },
-            policy_revision: self.desired_policy()?.revision,
+            policy_revision: state.revision,
             evidence_age_ms: Some(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)),
             ..greyward_security_domain::EnforcementEvidence::default()
         })
@@ -669,6 +682,13 @@ pub(crate) struct ProviderBinding {
     pub(crate) isolation_only: bool,
 }
 impl ProviderBinding {
+    // The in-process compiler installs CIL and relabels trees. Only the
+    // development fixture has that authority. Enrollment proves identity,
+    // never that this confined production service can publish kernel policy.
+    pub(crate) fn supports_policy_expansion(&self) -> bool {
+        !self.production && !self.isolation_only
+    }
+
     pub(crate) fn development() -> Self {
         Self {
             uid: 1002,
@@ -802,6 +822,16 @@ impl ProviderBinding {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn production_enrollment_never_implies_policy_publisher_authority() {
+        let mut binding = ProviderBinding::development();
+        assert!(binding.supports_policy_expansion());
+        binding.production = true;
+        assert!(!binding.supports_policy_expansion());
+        binding.isolation_only = true;
+        assert!(!binding.supports_policy_expansion());
+    }
+
     fn account() -> LocalAccount {
         LocalAccount::from_passwd("alice:x:1003:1003::/home/alice:/bin/bash").unwrap()
     }

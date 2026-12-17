@@ -9,6 +9,7 @@ import datetime as dt
 import hashlib
 import ipaddress
 import json
+import logging
 import os
 import stat
 import subprocess
@@ -19,6 +20,7 @@ from concurrent import futures
 from pathlib import Path
 
 import grpc
+import asyncio
 
 from greyward_security_context.proto.v1_8_0 import ui_pb2
 from greyward_security_context.proto.v1_8_0 import ui_pb2_grpc
@@ -28,7 +30,7 @@ from greyward_security_context.telemetry import record_event
 from greyward_security_context.network_location import country_resolution_for_destination
 from greyward_security_context.feodo import matching_indicator, threat_status
 from greyward_security_context.process_identity import instance_key, event_time
-from greyward_security_context.network_rules import PolicyStore, PolicyError, matches as rule_matches, rule_id, lifecycle
+from greyward_security_context.network_rules import PolicyStore, PolicyError, matches as rule_matches, rule_id, lifecycle, policy_digest
 
 try:
     import grp
@@ -279,43 +281,50 @@ class NetworkState:
         self.connected = False
         self.version = ""
         self.last_seen = None
+        # Only the gRPC event loop renews this lease. File writes and policy
+        # refreshes cannot revive a stalled listener.
+        self._stream = None
+        self._stream_seen = None
+        self._last_write = None
         self.stats = {}
         self.rules = []
-        self.activity = []
+        self._activity_lock = threading.RLock()
+        self._events = {}
+        self._flows = {}
         self.activity_session_id = "network-" + uuid.uuid4().hex[:16]
         self.next_activity_sequence = 0
         self.activity_retained_at = {}
         self.policy_matches = {}
         self.policy_match_lock = threading.Lock()
+        self._write_lock = threading.Lock()
+
+    @property
+    def activity(self):
+        with self._activity_lock:
+            return list(self._events.values())
 
     @staticmethod
-    def _same_connection(left, right):
-        return (
-            left.get("executable") == right.get("executable")
-            and (left.get("destination") or {}).get("host") == (right.get("destination") or {}).get("host")
-            and (left.get("destination") or {}).get("ip") == (right.get("destination") or {}).get("ip")
-            and (left.get("destination") or {}).get("port") == (right.get("destination") or {}).get("port")
-            and left.get("decision") == right.get("decision")
-            and left.get("protocol") == right.get("protocol")
-            and left.get("pid") == right.get("pid")
-            and left.get("actor_uid") == right.get("actor_uid")
-            and left.get("connection_key") == right.get("connection_key")
-        )
+    def _flow(event):
+        dest = event["destination"]
+        return (event["connection_key"], event["executable"], event["decision"],
+                dest["host"], dest["ip"], dest["port"], event["protocol"],
+                event["pid"], event["actor_uid"])
 
-    @staticmethod
-    def _within_coalesce_window(left, right, seconds=15):
-        try:
-            left_time = dt.datetime.fromisoformat(str(left).replace("Z", "+00:00"))
-            right_time = dt.datetime.fromisoformat(str(right).replace("Z", "+00:00"))
-            return abs(event_time(left) - event_time(right)) <= seconds
-        except (TypeError, ValueError):
-            return False
+    def _discard(self, event_id):
+        entry = self._events.pop(event_id)
+        self.activity_retained_at.pop(event_id)
+        key = self._flow(entry)
+        group = self._flows[key]
+        group.remove(event_id)
+        if not group:
+            del self._flows[key]
 
     def _record(self, connection, action="", source="opensnitch", occurred_at=None, rule_name="", threat=None):
         process_path = _clean(getattr(connection, "process_path", ""), 240)
         destination = _destination(connection)
         decision = _decision(action)
-        timestamp = occurred_at or iso(now())
+        # Do not round a decision down to before its process was born.
+        timestamp = occurred_at or now().isoformat().replace("+00:00", "Z")
         parsed_time=event_time(timestamp)
         if parsed_time is not None: timestamp=dt.datetime.fromtimestamp(parsed_time,dt.timezone.utc).isoformat().replace('+00:00','Z')
         process_id=int(getattr(connection,'process_id',0) or 0)
@@ -326,12 +335,6 @@ class NetworkState:
         connection_key=hashlib.sha256(flow.encode()).hexdigest()[:40]
         identity = "|".join((connection_key,str(actor_uid),str(process_id),str(protocol),process_path, destination["host"] or "", destination["ip"] or "", str(destination["port"]), decision, timestamp))
         event_id = "network-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:24]
-        inherited_threat = next((existing.get("threat") for existing in self.activity if self._same_connection(existing, {
-            "executable": process_path,
-            "destination": destination,
-            "decision": decision,"protocol":protocol,"pid":process_id or None,"actor_uid":actor_uid,"connection_key":connection_key,
-        }) and self._within_coalesce_window(timestamp,existing.get("occurred_at")) and existing.get("threat")), None)
-        threat = threat or inherited_threat
         event = {
             "event_id": event_id,
             "process_key": process_key,
@@ -347,43 +350,55 @@ class NetworkState:
             "rule_name": _clean(rule_name, 160) or None,
             "source": source,
         }
-        if isinstance(threat, dict):
-            event["threat"] = {
-                "provider": "feodo-recommended",
-                "ip": destination["ip"],
-                "port": destination["port"],
-                "malware": _clean(threat.get("malware"), 96) or None,
-                "indicator_id": _clean(threat.get("indicator_id"), 96) or None,
-            }
-        # AskRule gives immediate feedback while Ping statistics provide the
-        # authoritative record. Replace the provisional record when the
-        # daemon report arrives, and never show both for one connection.
-        matching = [existing for existing in self.activity if self._same_connection(existing, event)]
-        if matching:
-            if source == "greyward-policy" and any(
-                existing.get("source") == "opensnitch-statistics"
-                and self._within_coalesce_window(timestamp, existing.get("occurred_at"))
-                for existing in matching
-            ):
+        # Merge only exact flows. Never copy a key to another event.
+        with self._activity_lock:
+            retained = now()
+            self._prune_activity(retained)
+            key = self._flow(event)
+            matching = []
+            if source in {"greyward-policy","opensnitch-statistics"} and parsed_time is not None:
+                for candidate in self._flows.get(key, ()):
+                    prior = self._events[candidate]
+                    prior_key = prior.get("process_key")
+                    if prior_key and process_key and prior_key != process_key:
+                        continue
+                    when = event_time(prior["occurred_at"])
+                    if when is not None and abs(parsed_time - when) <= 15:
+                        matching.append(prior)
+            if source == "greyward-policy" and any(item["source"] == "opensnitch-statistics" for item in matching):
                 return
             if source == "opensnitch-statistics":
-                # Never transfer an old key to an unverified/exited PID.
-                # Matching flow metadata is not proof against PID reuse.
-                self.activity = [existing for existing in self.activity if not (self._same_connection(existing, event) and existing.get("source") == "greyward-policy" and self._within_coalesce_window(timestamp,existing.get("occurred_at")))]
-        for existing in reversed(self.activity):
-            if existing["event_id"] == event_id:
+                # A whole-second daemon sample often predates process birth.
+                # Preserve the original live verdict when a unique, fully
+                # specified TCP flow confirms it within that exact second.
+                if (len(matching) == 1 and not process_key and protocol in ("tcp", "tcp6")
+                        and getattr(connection, "src_ip", "") and getattr(connection, "src_port", 0)
+                        and destination["ip"] and destination["port"] and parsed_time.is_integer()):
+                    prior = matching[0]
+                    if (prior["source"] == "greyward-policy" and prior.get("process_key")
+                            and 0 <= event_time(prior["occurred_at"]) - parsed_time < 1):
+                        return
+                for item in matching:
+                    if item["source"] == "greyward-policy":
+                        threat = threat or item.get("threat")
+                        self._discard(item["event_id"])
+            if event_id in self._events:
                 return
-        self._prune_activity()
-        self.next_activity_sequence += 1
-        event["sequence"] = self.next_activity_sequence
-        self.activity.append(event)
-        self.activity_retained_at[event_id] = now()
-        self.activity = self.activity[-MAX_NETWORK_ACTIVITY:]
-        self.activity_retained_at = {
-            item["event_id"]: self.activity_retained_at[item["event_id"]]
-            for item in self.activity
-            if item["event_id"] in self.activity_retained_at
-        }
+            if isinstance(threat, dict):
+                event["threat"] = {
+                    "provider": "feodo-recommended",
+                    "ip": destination["ip"],
+                    "port": destination["port"],
+                    "malware": _clean(threat.get("malware"), 96) or None,
+                    "indicator_id": _clean(threat.get("indicator_id"), 96) or None,
+                }
+            self.next_activity_sequence += 1
+            event["sequence"] = self.next_activity_sequence
+            if len(self._events) >= MAX_NETWORK_ACTIVITY:
+                self._discard(next(iter(self._events)))
+            self._events[event_id] = event
+            self._flows.setdefault(key, set()).add(event_id)
+            self.activity_retained_at[event_id] = retained
         # The live buffer remains the fast UI working set.  Persist only the
         # approved redacted projection for historical investigation.
         telemetry_destination = {key: destination[key] for key in ("host", "ip", "port")}
@@ -414,17 +429,18 @@ class NetworkState:
             retention_class="investigation",
         ))
 
-    def _prune_activity(self):
-        cutoff = now() - dt.timedelta(seconds=NETWORK_ACTIVITY_RETENTION_SECONDS)
-        self.activity = [
-            event for event in self.activity
-            if self.activity_retained_at.get(event.get("event_id"), now()) >= cutoff
-        ][-MAX_NETWORK_ACTIVITY:]
-        self.activity_retained_at = {
-            event["event_id"]: self.activity_retained_at[event["event_id"]]
-            for event in self.activity
-            if event.get("event_id") in self.activity_retained_at
-        }
+    def _prune_activity(self, retained=None):
+        with self._activity_lock:
+            current = retained or now()
+            cutoff = current - dt.timedelta(seconds=NETWORK_ACTIVITY_RETENTION_SECONDS)
+            if self._events and self.activity_retained_at[next(reversed(self._events))] > current:
+                # Old sequence numbers no longer designate a continuous time window.
+                self._events.clear()
+                self._flows.clear()
+                self.activity_retained_at.clear()
+                self.activity_session_id = "network-" + uuid.uuid4().hex[:16]
+            while self._events and self.activity_retained_at[next(iter(self._events))] < cutoff:
+                self._discard(next(iter(self._events)))
 
     def pinged(self, stats):
         self.connected = True
@@ -491,13 +507,38 @@ class NetworkState:
             "mutable": source == "GREYWARD",
         }
 
+    def stream_sample(self, token, *, opening=False):
+        with self._activity_lock:
+            if opening:
+                self._stream = token
+            if token is not self._stream:
+                return False
+            self._stream_seen = now()
+            return self.connected and (not self._last_write or
+                (self._stream_seen - self._last_write).total_seconds() >= NETWORK_STALE_SECONDS // 3)
+
+    def stream_closed(self, token):
+        with self._activity_lock:
+            if self._stream is not token:
+                return False
+            self._stream = self._stream_seen = None
+            self.connected = False
+            return True
+
     def snapshot(self):
+        with self._activity_lock:
+            return self._snapshot_locked()
+
+    def _snapshot_locked(self):
         self._prune_activity()
         current = now()
-        if not self.connected or self.last_seen is None:
+        seen = self.last_seen
+        if seen and self._stream_seen:
+            seen = max(seen, self._stream_seen)
+        if not self.connected or seen is None:
             state = "UNAVAILABLE"
             detail = "OpenSnitch application protection is unavailable."
-        elif (current - self.last_seen).total_seconds() > NETWORK_STALE_SECONDS:
+        elif not 0 <= (current - seen).total_seconds() < NETWORK_STALE_SECONDS:
             state = "DEGRADED"
             detail = "OpenSnitch has not reported a fresh heartbeat. Recent activity may be stale."
         else:
@@ -515,6 +556,8 @@ class NetworkState:
                 app["destinations"].append(destination)
                 app["destinations"] = app["destinations"][-8:]
         policy = load_policy()
+        if policy.get("policy_error") or getattr(_POLICY_STORES.get(str(POLICY_PATH)), "error", None):
+            state, detail = "UNAVAILABLE", "Cannot confirm current application policy."
         policy_rules = []
         for item in policy["rules"]:
             if not isinstance(item, dict) or not item.get("path"):
@@ -528,7 +571,8 @@ class NetworkState:
                 "source": "GREYWARD",
                 "action": "ALLOW" if action == "allow" else "BLOCK",
                 "duration": _clean(item.get("duration", "always"), 32).upper().replace(" ", "_"),
-                "enabled": True,
+                "enabled": lifecycle(item) == "SAVED",
+                "expires_at": item.get("expires_at"),
                 "scope": {"application": _clean(item["path"], 240), "destination": {"host": _clean(item.get("host"), 160) or None, "ip": _clean(item.get("ip"), 64) or None, "port": int(item.get("port", 0) or 0)} if item.get("host") or item.get("ip") or item.get("port") else None},
                 "mutable": True,
                 "tier": item.get("tier", "GREYWARD"),
@@ -543,6 +587,7 @@ class NetworkState:
             "schema": "greyward.security.network/v1",
             "generated_at": iso(current),
             "policy_revision": policy.get("revision"),
+            "policy_digest": policy_digest(policy),
             "rules_schema": "greyward.network.rules/v2",
             "policy_matches": dict(self.policy_matches),
             "policy_error": policy.get("policy_error") or getattr(_POLICY_STORES.get(str(POLICY_PATH)), "error", None),
@@ -551,7 +596,7 @@ class NetworkState:
                 "state": state,
                 "detail": detail,
                 "version": self.version or None,
-                "last_seen": iso(self.last_seen) if self.last_seen else None,
+                "last_seen": iso(seen) if seen else None,
                 "stats": self.stats,
                 "health": {
                     "state": "IDLE" if state == "OPERATING" and not self.activity else ("ACTIVE" if state == "OPERATING" else state),
@@ -610,23 +655,9 @@ class NetworkState:
         return counts
 
     def activity_response(self, since_sequence=0, limit=256):
-        self._prune_activity()
+        from greyward_security_context.network_merge import activity_page
         snapshot = self.snapshot()
-        try:
-            since = max(0, int(since_sequence))
-        except (TypeError, ValueError):
-            since = 0
-        try:
-            limit = max(1, min(256, int(limit)))
-        except (TypeError, ValueError):
-            limit = 256
-        ordered = list(self.activity)
-        oldest = int(ordered[0].get("sequence", 0)) if ordered else 0
-        reset = since == 0 or (oldest and since < oldest - 1)
-        if reset:
-            selected = list(reversed(ordered))[:limit]
-        else:
-            selected = [event for event in reversed(ordered) if int(event.get("sequence", 0)) > since][:limit]
+        _, selected, cursor, reset, gap, more = activity_page(snapshot, since_sequence, limit)
         return {
             "schema": "greyward.security.network.activity/v1",
             "state": snapshot["opensnitch"]["state"],
@@ -634,15 +665,43 @@ class NetworkState:
             "session_id": self.activity_session_id,
             "generated_at": snapshot["generated_at"],
             "fresh_until": snapshot["fresh_until"],
-            "next_sequence": self.next_activity_sequence,
+            "next_sequence": cursor,
+            "gap": gap,
+            "has_more": more,
             "reset": reset,
             "summary": snapshot["activity_summary"],
             "rule_mutation": snapshot["opensnitch"]["capabilities"].get("rule_mutation", "UNAVAILABLE"),
             "events": selected,
         }
 
+    def follow_policy(self):
+        # One stat per idle interval. Never refresh the daemon heartbeat on
+        # a configuration change. Failure cannot stop AskRule decisions.
+        previous = None
+        delay = threading.Event()
+        retry = 3
+        while not delay.wait(retry):
+            try:
+                info = POLICY_PATH.stat()
+                store = _POLICY_STORES.setdefault(str(POLICY_PATH), PolicyStore(POLICY_PATH))
+                signature = (info.st_dev, info.st_ino, info.st_ctime_ns, info.st_size, store._anchor_signature())
+            except (OSError, PolicyError):
+                signature = ()
+            if signature != previous:
+                try:
+                    self.write()
+                except Exception:
+                    logging.exception("Cannot publish current policy")
+                    retry = min(60, retry * 2)
+                    continue
+                retry = 3
+                previous = signature
+
     def write(self):
-        atomic_json(NETWORK_STATE_PATH, self.snapshot(), 0o640)
+        with self._write_lock:
+            started = now()
+            atomic_json(NETWORK_STATE_PATH, self.snapshot(), 0o640)
+            self._last_write = started
 
 
 def select_policy_rule(connection):
@@ -678,7 +737,7 @@ def select_policy_rule(connection):
     # the threat tier and cannot silently weaken it.
     threat_exception = None
     for rule in policy["rules"]:
-        if isinstance(rule, dict) and rule.get("tier") == "THREAT_EXCEPTION" and matches(rule, exact_application=True):
+        if isinstance(rule, dict) and rule.get("tier") == "THREAT_EXCEPTION" and matches(rule, exact_application=True) and lifecycle(rule) == "SAVED":
             threat_exception = rule
             break
 
@@ -722,13 +781,13 @@ def select_policy_rule(connection):
         # stub; their direct UDP/TCP DNS is denied unless an app rule above
         # explicitly grants a DNS bypass.
         if (
-            process_path.endswith("/systemd-resolved")
+            process_path == "/usr/lib/systemd/systemd-resolved"
             and port == 853
             and str(getattr(connection, "dst_ip", "")) in DNS_PROVIDER_ADDRESSES
         ):
             return "allow", "always", {"path": process_path, "port": port, "name": "GREYWARD managed resolver upstream"}
         if (
-            process_path.endswith("/systemd-resolved")
+            process_path == "/usr/lib/systemd/systemd-resolved"
             and port == 53
             and destination_ip in _active_vpn_dns_addresses()
         ):
@@ -753,7 +812,12 @@ class SecurityContextStore:
     def write(self):
         timestamp = now()
         review_count = len(self.events)
-        if review_count:
+        policy = load_policy()
+        if policy.get("policy_error") or getattr(_POLICY_STORES.get(str(POLICY_PATH)), "error", None):
+            state = "UNAVAILABLE"
+            live_states = [{"kind": "REVIEW NEEDED", "state": state,
+                            "detail": "Cannot confirm current application policy.", "observed_at": iso(timestamp)}]
+        elif review_count:
             live_states = [{
                 "kind": "REVIEW NEEDED",
                 "state": "REVIEW NEEDED",
@@ -839,6 +903,8 @@ class ControlPlane(ui_pb2_grpc.UIServicer):
 
     def AskRule(self, request, context):
         action, duration, selected = select_policy_rule(request)
+        # A real decision is direct daemon evidence, even between stats RPCs.
+        self.store.network.last_seen = now()
         if selected and selected.get('id'):
             with self.store.network.policy_match_lock:
                 key = selected['id']
@@ -885,10 +951,29 @@ class ControlPlane(ui_pb2_grpc.UIServicer):
             operator=operator,
         )
 
-    def Notifications(self, request_iterator, context):
-        for _reply in request_iterator:
-            self.store.write()
-        return
+    async def Notifications(self, request_iterator, context):
+        # A long-lived OpenSnitch stream must not occupy a policy worker.
+        # OpenSnitch 1.8 holds this stream throughout the subscription but
+        # can suppress statistics when idle. Observe the live RPC itself.
+        network = self.store.network
+        token = object()
+        async def sample():
+            opening = True
+            while not context.done():
+                if network.stream_sample(token, opening=opening):
+                    await asyncio.to_thread(network.write)
+                opening = False
+                await asyncio.sleep(NETWORK_STALE_SECONDS // 3)
+
+        async with asyncio.TaskGroup() as group:
+            monitor = group.create_task(sample())
+            try:
+                async for _reply in request_iterator:
+                    await asyncio.to_thread(self.store.write)
+            finally:
+                monitor.cancel()
+                if network.stream_closed(token):
+                    await asyncio.to_thread(network.write)
 
     def PostAlert(self, request, context):
         return ui_pb2.MsgResponse(id=request.id)
@@ -908,16 +993,28 @@ def serve():
             raise RuntimeError(f"refusing non-socket path: {SOCKET_PATH}")
     except FileNotFoundError:
         pass
-    store = SecurityContextStore()
-    server = grpc.server(futures.ThreadPoolExecutor(max_workers=4))
+    with futures.ThreadPoolExecutor(max_workers=4) as workers:
+        asyncio.run(serve_requests(SecurityContextStore(), workers))
+
+
+async def serve_requests(store, workers):
+    # Keep synchronous policy decisions off the event loop. gRPC's synchronous
+    # completion queue wakes every millisecond on the Fedora 45 runtime.
+    asyncio.get_running_loop().set_default_executor(workers)
+    # Bound half-open connections even when no events flow. The daemon
+    # already holds a permanent notification stream on the root-only socket.
+    server = grpc.aio.server(migration_thread_pool=workers, options=(
+        ("grpc.keepalive_time_ms", 15000), ("grpc.keepalive_timeout_ms", 6000),
+        ("grpc.http2.max_pings_without_data", 0)))
     ui_pb2_grpc.add_UIServicer_to_server(ControlPlane(store), server)
     if server.add_insecure_port("unix:" + str(SOCKET_PATH)) != 1:
         raise RuntimeError("unable to bind OpenSnitch control socket")
-    server.start()
+    await server.start()
     os.chmod(SOCKET_PATH, 0o600)
     from systemd.daemon import notify
+    threading.Thread(target=store.network.follow_policy, daemon=True, name="policy-readback").start()
     notify("READY=1")
-    server.wait_for_termination()
+    await server.wait_for_termination()
 
 
 def _cli_policy_call(member, payload):

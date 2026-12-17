@@ -1,4 +1,9 @@
+#!/usr/bin/python3 -IB
 import sys
+
+with open("/proc/self/attr/current", encoding="ascii") as context:
+    if context.read().split(":")[2:3] != ["greyward_inbound_t"]:
+        raise SystemExit("Network evidence requires the dedicated greyward_inbound_t domain")
 
 sys.path.insert(0, "/usr/lib/greyward-security-context")
 from greyward_security_context.inbound_network import main

@@ -1,0 +1,5 @@
+[D-BUS Service]
+Name=systems.mantis.greyward.Folders1
+Exec=/usr/bin/false
+User=root
+SystemdService=greyward-folders.service

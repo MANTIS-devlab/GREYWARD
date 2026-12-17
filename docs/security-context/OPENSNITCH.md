@@ -75,8 +75,20 @@ GREYWARD optionally consumes only the official Feodo Tracker recommended JSON
 feed at `https://feodotracker.abuse.ch/downloads/ipblocklist_recommended.json`.
 A root-owned 15-minute updater validates exact IP/port entries and atomically
 writes a last-known-good snapshot. A valid empty response is recorded as
-`EMPTY`; failed retrieval or validation preserves the previous indicators and
-reports `STALE` or `ERROR`.
+`EMPTY` and immediately retires old indicators. On a failed transfer or
+invalid response, the updater records a bounded error, returns failure and
+retains a verified snapshot for strictly less than 24 hours from its last
+successful refresh. Failed attempts never renew that timestamp. Future or
+expired evidence cannot block. Invalid cache contents cannot supply partial
+coverage. systemd retries at 90-second intervals for up to three starts in
+eight minutes. The regular timer continues after an outage.
+
+Qualify this with isolated snapshot storage and a disconnected network
+namespace. Compare the original timestamp, the reported state and the actual
+AskRule decision for a matching IP and port, then a different port. Repeat
+with expired data, a valid empty response and a successful recovery. Never
+connect to a listed destination. Check the user-facing report against the
+decision provider after each transition. Timer success alone is insufficient.
 
 On a fresh installation with no snapshot yet, the feed state is
 `INITIALIZING`, not a user-facing alarm. Security Center attention starts
@@ -99,11 +111,14 @@ exact application/IP/port exception; it never globally allows an indicator.
 
 The managed Secure DNS profile adds a typed DNS-only decision layer to this
 same control plane. Direct application DNS on ports 53 and 853 is denied by
-default; `systemd-resolved` may reach only the GREYWARD provider addresses onDoT, while applications use the local resolved stub. Network Activity can save
+default; `systemd-resolved` may reach only the GREYWARD provider addresses on
+DoT, while applications use the local resolved stub. Network Activity can save
 an explicit application-plus-DNS-port allow rule as a documented bypass. The
-daemon runtime is configured with `InterceptUnknown=true` and
-`QueueBypass=false`, so an unavailable control plane does not silently turn this
-policy into allow-by-default.
+daemon keeps interception active with `InterceptUnknown=true`,
+`QueueBypass=false`, `DefaultAction=deny` and `DefaultDuration=once`.
+A weak start dependency keeps the queue owner running while the decision
+service restarts. This fallback applies only to undecided connections.
+It cannot protect traffic when the daemon itself has removed its hooks.
 
 The portable DNS candidate also permits only `/usr/lib/systemd/systemd-resolved`
 to reach the exact servers of a live private-domain scope. The root-owned

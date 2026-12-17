@@ -360,7 +360,7 @@ repository disabled. The system and security update continues, while the
 transaction records that the codec packages were deferred for a later retry.
 Other repository or package failures remain hard failures.
 
-Production also includes a root-owned, two-day `greyward-auto-update.timer`
+Production also includes a root-owned, odd-calendar-day `greyward-auto-update.timer`
 for the Fedora system provider. It checks with DNF5, applies available system
 updates through the fixed native update helper without a prompt, creates the
 same pre-update recovery point, prepares the native offline transaction, and

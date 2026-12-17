@@ -19,18 +19,19 @@ test("visible Guard reads renew from the provider and stop after route departure
     now:()=>clock, schedule:(callback,ms)=>{assert.ok(ms>=250 && ms<=3000);next=callback;return callback;},
     unschedule:timer=>{cancelled=timer;}, request:async command=>{
       reads++;
+      if(command==="list_locked_folders")return {rows:[],private_folder:null};
       if(command==='list_application_security_grants') return {capabilities:{isolation:true,policy_changes:false},grants:[]};
       return {schema:'greyward.application-security/v1',source_state:{state:'AVAILABLE'},
         observed_at:new Date(clock).toISOString(),fresh_until:new Date(clock+5000).toISOString(),projection:{resources:[]}};
     }});
   const changed=[];
   const stop=controller.watch('resources',value=>changed.push(value),()=>visible);
-  await next(); assert.equal(reads,3); assert.ok(controller.live(changed[0].envelope));
+  await next(); assert.equal(reads,4); assert.ok(controller.live(changed[0].envelope));
   clock+=6000; assert.equal(controller.live(changed[0].envelope),null);
-  await next(); assert.equal(reads,6); assert.ok(controller.live(changed[1].envelope));
+  await next(); assert.equal(reads,7); assert.ok(controller.live(changed[1].envelope));
   assert.notEqual(changed[0].envelope.observed_at,changed[1].envelope.observed_at);
-  visible=false; await next(); assert.equal(reads,6);
-  stop(); assert.equal(cancelled,next); await next(); assert.equal(reads,6);
+  visible=false; await next(); assert.equal(reads,7);
+  stop(); assert.equal(cancelled,next); await next(); assert.equal(reads,7);
 });
 
 test("fast reads back off while keeping the actual provider deadline", async () => {
@@ -88,11 +89,11 @@ test("a stopped Guard watcher ignores an in-flight read and never repeats a muta
   const context={window:{}}; vm.runInNewContext(source,context);
   const controller=context.window.GREYWARD_APPLICATION_SECURITY.create({
     schedule:callback=>{next=callback;return callback;},unschedule:()=>{},
-    request:command=>{calls.push(command);return new Promise(resolve=>{complete=resolve;});}});
+    request:command=>{calls.push(command);if(command==="list_locked_folders")return Promise.resolve({rows:[],private_folder:null});return new Promise(resolve=>{complete=resolve;});}});
   const stop=controller.watch('coverage',value=>changed.push(value));
   const pending=next(); stop(); complete({source_state:{state:'UNAVAILABLE'},projection:null});
   await pending; assert.equal(changed.length,0);
-  assert.deepEqual(calls,['get_application_security_coverage']);
+  assert.deepEqual(calls,['list_locked_folders','get_application_security_coverage']);
 });
 test("GUI submission waits for the actual verified operation", async () => {
   const calls = [], progress = [];
@@ -230,4 +231,92 @@ test("security widget opens Security Center through normal DMS desktop-entry han
   assert.equal(launched.length,1);
   assert.equal(launched[0],entry);
   assert.equal(context.launchPending,true);
+});
+
+test("guard expires at the native deadline even if envelope publication was recent", () => {
+  const {controller,advance}=fixture(()=>{});
+  const envelope={schema:"greyward.application-security/v1",source_state:{state:"AVAILABLE"},
+    observed_at:new Date(0).toISOString(),fresh_until:new Date(250).toISOString(),projection:{ok:true}};
+  advance(249);
+  assert.ok(controller.live(envelope));
+  advance(1);
+  assert.equal(controller.live(envelope),null);
+});
+
+test("private shortcut is never a confirmed lock or an overview disclosure",async()=>{
+  let reply={rows:[],private_folder:"GREYWARD/Private"};
+  const {controller}=fixture(async name=>name==="list_locked_folders"?reply:{});
+  const inventory=await controller.load("resources");
+  assert.equal(inventory.locks.privateFolder,"GREYWARD/Private");
+  assert.equal(inventory.locks.count,0);
+  assert.equal(inventory.locks.attention,false);
+  const overview=await controller.overview();
+  assert.equal(Object.hasOwn(overview.locks,"privateFolder"),false);
+  reply={rows:[{folder:"GREYWARD/Private",state:"LOCKED",id:"a".repeat(64),entries:1}],private_folder:null};
+  controller.invalidateFolders();
+  const after=await controller.load("resources");
+  assert.equal(after.locks.count,1);
+  assert.equal(after.locks.privateFolder,null);
+  reply=null;
+  assert.equal((await controller.load("resources")).locks,null);
+});
+
+test("folder evidence stays owner-scoped, expires and invalidates after review", async () => {
+  let reads=0;
+  const {controller,advance}=fixture(async name=>{
+    if(name==="list_locked_folders"){
+      reads++;
+      if(reads>2) throw Error("offline");
+      return {rows:[{folder:"Documents/Private",state:"REVIEW",id:"a".repeat(64),entries:1}],private_folder:null};
+    }
+    return {};
+  });
+  const a=await controller.overview();
+  assert.equal(a.locks.attention,true);
+  assert.equal(JSON.stringify(a).includes("Private"),false);
+  advance(5000);
+  assert.equal((await controller.overview(true)).locks.count,1);
+  assert.equal(reads,1);
+  advance(8000);
+  await controller.overview(true);
+  assert.equal(reads,2);
+  controller.invalidateFolders();
+  assert.equal((await controller.overview(true)).locks,null);
+});
+
+test("clock ticks do not repaint live evidence but expiry and changed facts do", () => {
+  const {controller: guard, advance} = fixture();
+  const locks = {checked:0, rows:["first"]};
+  const original = guard.presentationKey({locks});
+  advance(19999);
+  assert.equal(guard.presentationKey({locks:{...locks, checked:19999}}), original);
+  assert.notEqual(guard.presentationKey({locks:{...locks, rows:[]}}), original);
+  advance(1);
+  assert.notEqual(guard.presentationKey({locks}), original);
+  assert.equal(guard.locksCurrent({checked:20001}), false);
+  assert.notEqual(guard.presentationKey({locks:null}), guard.presentationKey({}));
+});
+
+test("application renewal preserves the visible inventory and refuses to mix revisions", async () => {
+  let next, snapshot, revision = 2;
+  const context = {window:{}};
+  vm.runInNewContext(source, context);
+  const controller = context.window.GREYWARD_APPLICATION_SECURITY.create({
+    now:()=>0, schedule:fn=>{next=fn;}, unschedule:()=>{},
+    request:async (command, args) => {
+      if (command !== "list_application_security_applications") return null;
+      const second = args.query.after === "cursor";
+      return {schema:"greyward.application-security/v1", source_state:{state:"AVAILABLE"},
+        observed_at:new Date(0).toISOString(), fresh_until:new Date(second ? 5000 : 4000).toISOString(),
+        projection:{inventory_revision:second ? revision : 2, applications:[second ? "B" : "A"], next_cursor:second ? null : "cursor"}};
+    },
+  });
+  const stop = controller.watch("applications", value=>{snapshot=value.envelope;}, ()=>true, ()=>2);
+  await next();
+  assert.deepEqual([...controller.live(snapshot).applications], ["A","B"]);
+  assert.equal(Date.parse(snapshot.fresh_until), 4000);
+  revision++;
+  await next();
+  assert.deepEqual([...controller.live(snapshot).applications], ["A"]);
+  stop();
 });

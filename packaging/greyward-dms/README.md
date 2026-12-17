@@ -102,3 +102,32 @@ predecessor inventory, executable digests and exact one-file delta; a different
 protected generation and quiescent migration are mandatory. It does not rebuild
 or alter the Go executables. Normal `build.sh` assembly applies the same patch.
 See cause, native RHI test and limits (private development evidence).
+
+## Fedora 45 public IP flags
+
+The Fedora 45 overlay supplies the Public IP widget and its offline flag catalog.
+Run `python3 packaging/greyward-dms/generate-country-flags.py` with PyGObject,
+librsvg and pycairo to regenerate it from the pinned Security Center artwork.
+The generated library carries the MIT notice and includes all 249 ISO entries
+plus XK. Unknown codes keep a text fallback. No flag lookup leaves the device.
+
+## Fedora 45 security views
+
+Release 9.3 keeps 9.2's UTF-8 USB approval client and 9.1's local flag
+catalog. For a full source build use `build.sh`. For a plugin-only build,
+run the following as an unprivileged user with a new output directory.
+
+```sh
+python3 packaging/greyward-dms/build-artwork-update.py --fedora45 --plugins-only \
+  greyward-dms-2.0.0-9.2.fc45.x86_64.rpm NEW-OUTPUT
+```
+
+The build pins the predecessor RPM, protected shell, executables and
+merged plugin inputs. It provides only the matching 9.2 predecessor.
+The Fedora 45 overlay shares the seal, notice layout, focus scrolling
+and posture assessment across the bar and dashboard. Both views use the
+existing client and its action lease. No extra daemon or polling loop runs.
+
+Set `GREYWARD_DMS_FEDORA=45` alongside `GREYWARD_DMS20_SHELL` when running
+`tests/test_dms20_plugins.py` against the extracted shell. Without the
+overlay selector the suite continues to exercise the base plugin set.

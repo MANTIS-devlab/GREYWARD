@@ -2,9 +2,14 @@
 Description=GREYWARD Feodo recommended threat snapshot
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=8min
+StartLimitBurst=3
 
 [Service]
 Type=oneshot
+TimeoutStartSec=50s
+Restart=on-failure
+RestartSec=90s
 ExecStart=/usr/libexec/greyward-feodo-update
 User=root
 Group=root

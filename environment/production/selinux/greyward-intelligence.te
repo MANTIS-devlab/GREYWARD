@@ -1,0 +1,126 @@
+policy_module(greyward_intelligence, 1.0.0)
+
+type greyward_intelligence_t;
+type greyward_intelligence_exec_t;
+init_daemon_domain(greyward_intelligence_t, greyward_intelligence_exec_t)
+init_nnp_daemon_domain(greyward_intelligence_t)
+type greyward_intelligence_bus_t;
+type greyward_intelligence_state_t;
+files_type(greyward_intelligence_state_t)
+type greyward_sensor_export_t;
+files_type(greyward_sensor_export_t)
+
+gen_require(`
+    attribute greyward_as_ordinary;
+    type unconfined_service_t, init_t, init_exec_t, var_log_t, syslogd_var_run_t;
+    class dbus { send_msg acquire_svc };
+    class system status;
+    type systemd_unit_file_t, passwd_file_t, cert_t;
+    class service status;
+')
+
+allow greyward_intelligence_t greyward_intelligence_bus_t:dbus acquire_svc;
+allow { greyward_as_ordinary unconfined_service_t } greyward_intelligence_t:dbus send_msg;
+allow greyward_intelligence_t { greyward_as_ordinary unconfined_service_t }:dbus send_msg;
+allow greyward_intelligence_t self:unix_stream_socket create_stream_socket_perms;
+allow greyward_intelligence_t self:unix_dgram_socket create_socket_perms;
+allow greyward_intelligence_t self:process { fork sigchld getattr getcap getsched };
+allow greyward_intelligence_t self:fifo_file rw_fifo_file_perms;
+allow greyward_intelligence_t self:lnk_file { getattr read };
+allow greyward_intelligence_t init_t:system status;
+allow greyward_intelligence_t init_exec_t:file getattr;
+allow greyward_intelligence_t systemd_unit_file_t:service status;
+allow greyward_intelligence_t passwd_file_t:file read_file_perms;
+allow greyward_intelligence_t cert_t:dir search;
+libs_use_ld_so(greyward_intelligence_t)
+libs_use_shared_libs(greyward_intelligence_t)
+corecmd_exec_bin(greyward_intelligence_t)
+files_read_usr_files(greyward_intelligence_t)
+files_read_etc_files(greyward_intelligence_t)
+files_search_var_lib(greyward_intelligence_t)
+files_search_pids(greyward_intelligence_t)
+domain_read_all_domains_state(greyward_intelligence_t)
+kernel_read_system_state(greyward_intelligence_t)
+kernel_read_kernel_sysctls(greyward_intelligence_t)
+fs_getattr_tmpfs(greyward_intelligence_t)
+fs_getattr_xattr_fs(greyward_intelligence_t)
+dev_rw_null(greyward_intelligence_t)
+dev_read_urand(greyward_intelligence_t)
+dbus_system_bus_client(greyward_intelligence_t)
+init_use_fds(greyward_intelligence_t)
+init_dbus_chat(greyward_intelligence_t)
+logging_search_logs(greyward_intelligence_t)
+allow greyward_intelligence_t { var_log_t syslogd_var_run_t }:dir { read search open getattr };
+allow greyward_intelligence_t { var_log_t syslogd_var_run_t }:file { read open map getattr };
+
+# No directory management. The collector cannot rename the sensor directory.
+allow greyward_intelligence_t greyward_intelligence_state_t:dir { search read open getattr write add_name remove_name };
+allow greyward_intelligence_t greyward_intelligence_state_t:file manage_file_perms;
+allow greyward_intelligence_t greyward_intelligence_state_t:file map;
+allow greyward_intelligence_t greyward_sensor_export_t:dir list_dir_perms;
+allow greyward_intelligence_t greyward_sensor_export_t:file read_file_perms;
+
+# The kernel collector may publish sensor records but cannot open the
+# observer database or claim the observer's bus name.
+type greyward_sensor_t;
+type greyward_sensor_exec_t;
+init_daemon_domain(greyward_sensor_t, greyward_sensor_exec_t)
+init_nnp_daemon_domain(greyward_sensor_t)
+allow greyward_sensor_t greyward_intelligence_state_t:dir search_dir_perms;
+allow greyward_sensor_t greyward_sensor_export_t:dir rw_dir_perms;
+allow greyward_sensor_t greyward_sensor_export_t:file manage_file_perms;
+allow greyward_sensor_t self:capability { sys_resource dac_read_search dac_override };
+allow greyward_sensor_t self:capability2 { bpf perfmon syslog };
+allow greyward_sensor_t self:bpf { map_create map_read map_write prog_load prog_run };
+allow greyward_sensor_t self:perf_event { open cpu kernel tracepoint read write };
+allow greyward_sensor_t self:process { fork sigchld getattr getcap getsched setrlimit };
+allow greyward_sensor_t self:fifo_file rw_fifo_file_perms;
+allow greyward_sensor_t self:unix_stream_socket create_stream_socket_perms;
+allow greyward_sensor_t self:unix_dgram_socket create_socket_perms;
+allow greyward_sensor_t self:netlink_route_socket { create_socket_perms nlmsg_read };
+allow greyward_sensor_t self:lnk_file read_lnk_file_perms;
+libs_use_ld_so(greyward_sensor_t)
+libs_use_shared_libs(greyward_sensor_t)
+files_read_usr_files(greyward_sensor_t)
+files_read_etc_files(greyward_sensor_t)
+files_search_var_lib(greyward_sensor_t)
+kernel_read_system_state(greyward_sensor_t)
+kernel_read_kernel_sysctls(greyward_sensor_t)
+kernel_read_net_sysctls(greyward_sensor_t)
+domain_read_all_domains_state(greyward_sensor_t)
+fs_getattr_tmpfs(greyward_sensor_t)
+fs_getattr_xattr_fs(greyward_sensor_t)
+fs_manage_bpf_dirs(greyward_sensor_t)
+fs_manage_bpf_files(greyward_sensor_t)
+dev_read_sysfs(greyward_sensor_t)
+dev_rw_null(greyward_sensor_t)
+dev_read_urand(greyward_sensor_t)
+init_use_fds(greyward_sensor_t)
+miscfiles_read_generic_certs(greyward_intelligence_t)
+type greyward_sensor_run_t;
+files_pid_file(greyward_sensor_run_t)
+allow greyward_sensor_t greyward_sensor_run_t:dir manage_dir_perms;
+allow greyward_sensor_t greyward_sensor_run_t:file manage_file_perms;
+fs_read_cgroup_files(greyward_sensor_t)
+fs_list_cgroup_dirs(greyward_sensor_t)
+gen_require(`
+    type bpf_t, sysfs_t, security_t, system_map_t;
+')
+fs_getattr_cgroup(greyward_sensor_t)
+allow greyward_sensor_t bpf_t:filesystem getattr;
+allow greyward_sensor_t sysfs_t:file map;
+allow greyward_sensor_t security_t:dir list_dir_perms;
+allow greyward_sensor_t system_map_t:file read_file_perms;
+gen_require(`
+    type tracefs_t, proc_security_t, debugfs_t;
+    type fusermount_exec_t, mount_exec_t, systemd_systemctl_exec_t, rpm_exec_t;
+    type greyward_as_auth_exec_t, dbusd_exec_t;
+')
+# Some hosts already mount tracefs at /sys/kernel/debug/tracing.
+# Traverse the parent only. No debugfs file access or mount privileges.
+allow greyward_sensor_t debugfs_t:dir search;
+allow greyward_sensor_t tracefs_t:dir search_dir_perms;
+# Validate the installed helper generation without reading or running it.
+allow greyward_intelligence_t { fusermount_exec_t mount_exec_t systemd_systemctl_exec_t rpm_exec_t greyward_as_auth_exec_t dbusd_exec_t }:file getattr;
+allow greyward_sensor_t tracefs_t:file read_file_perms;
+allow greyward_sensor_t proc_security_t:file read_file_perms;

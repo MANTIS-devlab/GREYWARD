@@ -5,7 +5,10 @@ use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+
+static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
 
 struct Fixture(PathBuf);
 impl Fixture {
@@ -16,8 +19,11 @@ impl Fixture {
             .as_nanos();
         // Fedora's /tmp is tmpfs, deliberately unsupported for persistent
         // protected directories. Use /var/tmp on the tested local filesystem.
-        let path = PathBuf::from("/var/tmp")
-            .join(format!("greyward-resource-{}-{nonce}", std::process::id()));
+        let sequence = NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed);
+        let path = PathBuf::from("/var/tmp").join(format!(
+            "greyward-resource-{}-{nonce}-{sequence}",
+            std::process::id()
+        ));
         fs::create_dir(&path).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
         fs::create_dir(path.join("selected")).unwrap();

@@ -140,6 +140,16 @@
     "docs/assets/screenshots/2026-10-25/updates-notification.png",
     "docs/assets/screenshots/2026-10-25/writer.png",
     "docs/assets/screenshots/README.md",
-    "docs/assets/screenshots/greyward-desktop-overview.gif"
+    "docs/assets/screenshots/greyward-desktop-overview.gif",
+    "docs/assets/gen2/terminal-files-full-2048x1152.webp",
+    "docs/assets/gen2/greyward.svg",
+    "docs/assets/gen2/network.webp",
+    "docs/assets/gen2/connection.svg",
+    "docs/assets/gen2/folder.svg",
+    "docs/assets/gen2/updates-panel-full-2048x1152.webp",
+    "docs/security-center/PROTECTION_ARCHITECTURE.md",
+    "environment/image/installer_keyboard.py",
+    "environment/production/manifest.json",
+    "packaging/wlroots-output/build.sh"
   ]
 }

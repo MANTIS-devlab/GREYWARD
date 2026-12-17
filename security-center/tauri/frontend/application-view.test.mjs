@@ -12,8 +12,16 @@ const ref=kind=>kind+"_"+"a".repeat(64);
 function view(language="en") {
   const translations={window:{},localStorage:{getItem:()=>language,setItem:()=>{}},navigator:{language},document:{documentElement:{lang:language}}};
   vm.runInNewContext(readFileSync(new URL("./i18n.js",import.meta.url),"utf8"),translations);
-  return api.create({esc,copy:translations.GREYWARD_I18N.t,icon:()=>"",live:envelope=>envelope?.projection||null,time:()=>"Today"});
+  return api.create({esc,copy:translations.GREYWARD_I18N.t,icon:()=>"",locksCurrent:locks=>locks?.current===true,live:envelope=>envelope?.projection||null,time:()=>"Today"});
 }
+test("folder coverage stays separate from a verified session",()=>{
+  const data={coverage:{projection:{protection:snapshot()}},locks:{current:true,count:0}};
+  assert.match(view().overviewSummary(data),/No folders locked/);
+  assert.match(view("fr").overviewSummary(data),/Aucun dossier verrouillé/);
+  assert.match(view().overviewSummary({...data,locks:{current:true,count:2}}),/Locked folders · 2/);
+  assert.match(view().overviewSummary({...data,locks:{current:false,count:0}}),/need verification/);
+  assert.doesNotMatch(view().overviewSummary({...data,locks:null}),/No folders locked/);
+});
 test("session badges require complete current enforcement, never provenance or registration",()=>{
   assert.equal(api.protection(snapshot()).verified,true);
   for(const change of [{coverage:{...coverage,direct_exec:false}}, {health:"UNKNOWN"}, {evidence_age_ms:30001},
@@ -116,16 +124,36 @@ test("optional portal coverage is explicitly unverified without erasing baseline
   assert.equal(api.protection(protection).verified,true);
   const renderer=view();
   const html=renderer.summary({coverage:{projection:{protection}}});
-  assert.match(html,/Portal attribution and complete deputy isolation are not verified/);
+  assert.match(html,/Access through portals or other apps may not be traceable/);
   const degraded={...protection,health:"DEGRADED",effective_profile:null,coverage:{...coverage,direct_exec:false,deputies_and_portals:false}};
   const degradedHtml=renderer.summary({coverage:{projection:{protection:degraded}}});
   assert.match(degradedHtml,/Required checks not confirmed: application launches/);
-  assert.doesNotMatch(degradedHtml,/Baseline status covers|Portal attribution and complete deputy isolation/);
+  assert.doesNotMatch(degradedHtml,/Access through portals|Session isolation and labels/);
   const unavailable={...protection,health:"UNAVAILABLE",effective_profile:null};
   const unavailableHtml=renderer.summary({coverage:{projection:{protection:unavailable}}});
-  assert.doesNotMatch(unavailableHtml,/Baseline status covers|Portal attribution and complete deputy isolation/);
+  assert.doesNotMatch(unavailableHtml,/Access through portals|Session isolation and labels/);
   const detail=view().detail({resource_ref:ref("resource"),label:"Keys",category:"CREDENTIALS",coverage:"PROTECTED"},"resources",[],true);
   assert.match(detail,/Review SSH key inspection/);
   assert.match(detail,/Script and IDE raw-key access is not yet available/);
   assert.doesNotMatch(detail,/Always allow|Allow once|Allow application/);
+});
+
+test("folder setup distinguishes empty, read-only and incomplete evidence", () => {
+  const renderer = view();
+  const data = {envelope:{projection:{resources:[]}}, grants:{capabilities:{policy_changes:true}}};
+  assert.match(renderer.inventory(data, "resources"), /Choose Protect a folder/);
+  assert.match(renderer.inventory({...data, grants:null}, "resources"), /Adding folders is unavailable/);
+  const missing = renderer.inventory({...data, envelope:{projection:{}}}, "resources");
+  assert.doesNotMatch(missing, /No protected folders|guard-register-form/);
+  assert.match(missing, /Protection provider unavailable/);
+});
+
+test("an isolated session with no registered folders claims no folder coverage", () => {
+  for (const language of ["en", "fr"]) {
+    const data = {coverage:{projection:{protection:snapshot()}}, envelope:{projection:{resources:[]}},
+      grants:{grants:[], capabilities:{isolation:true, policy_changes:false}}};
+    const html = view(language).inventory(data, "resources");
+    assert.match(html, language === "en" ? /Session isolation is active/ : /La session est isolée/);
+    assert.doesNotMatch(html, /guard-register-form|guard\.verified|labels on registered folders|étiquettes des dossiers enregistrés/);
+  }
 });

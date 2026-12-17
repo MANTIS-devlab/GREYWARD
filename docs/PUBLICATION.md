@@ -1,5 +1,14 @@
 # Public source maintenance
 
+## Cicada source and installer
+
+The [0.6.0 candidate](patch-notes/0.6.0-cicada.md) has its own digest and
+qualification record. Publish the release folder only after the ISO,
+corresponding public source, manifest and checksums agree. Verify the files
+through a public mirror before changing the default download or README badge.
+
+[0.5.8 Sophon](patch-notes/0.5.8-sophon.md) is the preceding public build.
+
 ## Sophon 0.5.7 publication — 21 November 2026
 
 The [0.5.7 Sophon installer](patch-notes/0.5.7-sophon.md) is available on SourceForge with its

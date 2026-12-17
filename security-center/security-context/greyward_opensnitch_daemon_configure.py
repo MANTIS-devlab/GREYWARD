@@ -12,7 +12,10 @@ SOCKET = "unix:///run/greyward-opensnitch/control-plane.sock"
 config = json.loads(SOURCE.read_text(encoding="utf-8"))
 config.setdefault("Server", {})["Address"] = SOCKET
 config["InterceptUnknown"] = True
-config.setdefault("DefaultAction", "allow")
+# This is the disconnected fallback, independent of the reviewed default
+# in network_rules. Never cache outage decisions across reconnection.
+config["DefaultAction"] = "deny"
+config["DefaultDuration"] = "once"
 # GREYWARD's DNS policy must not silently bypass when the control plane is
 # unavailable. Application DNS is denied by the typed control-plane decision;
 # a bypass here would turn that policy into best-effort telemetry.

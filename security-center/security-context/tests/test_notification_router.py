@@ -40,6 +40,117 @@ class NotificationTests(unittest.TestCase):
         self.router = NotificationRouter(self.bus, self.dispatch, self.path)
         self.item = {'id': 'usb:one', 'kind': 'usb', 'severity': 'ACTION', 'title': 'Device', 'detail': 'Blocked', 'actions': [{'id': 'trust_once', 'label': 'Trust once'}]}
 
+    def test_capture_starts_publish_visible_notices_without_refresh_duplicates(self):
+        from greyward_security_context.security_notices import NoticePreferences, SensorStarts
+        prefs = NoticePreferences(self.path.with_name('preferences.json'))
+        starts = SensorStarts()
+
+        def sample(tick, *active):
+            signals = [{'category': 'ACTIVE_SENSOR', 'signal_id': kind + ':Meeting',
+                        'state': 'ACTIVE' if kind in active else 'INACTIVE', 'application': 'Meeting'}
+                       for kind in ('microphone', 'camera')]
+            notices = starts.collect({'signals': signals}, prefs.read()['sensor_start'], tick)
+            self.router.reconcile(self.router.eligible_items(notices))
+
+        sample(0)
+        sample(1, 'microphone')
+        sample(2, 'microphone')
+        sample(3, 'microphone', 'camera')
+        sample(4)
+        sample(5, 'camera', 'microphone')
+        prefs.set_sensor_start(False)
+        sample(6)
+        sample(7, 'camera', 'microphone')
+        self.assertEqual([call[3] for call in self.bus.sent],
+                         ['Microphone started', 'Camera started', 'Camera started', 'Microphone started'])
+        for call in self.bus.sent:
+            self.assertFalse(call[6]['x-greyward-quiet'])
+            self.assertIn('sound-name', call[6])
+            self.assertGreater(call[7], 0)
+            self.assertIn('Meeting', call[4])
+
+    def test_ephemeral_delivery_is_not_native_authority(self):
+        self.router.reconcile([self.item])
+        ticket = self.bus.sent[-1][6]['x-greyward-ticket']
+        self.assertNotIn(ticket, self.path.read_text())
+        self.assertEqual(self.router.bindings([self.item]), {ticket: {'number': 1, 'id': 'usb:one'}})
+        self.assertEqual(self.router.bindings([dict(self.item, title='Changed')]), {})
+        for action in ('trust_once', 'quarantine', 'allow_day'):
+            self.router._action(1, action)
+        self.router._action(0, 'open')
+        self.dispatch.assert_not_called()
+        self.assertFalse(NotificationRouter(self.bus, self.dispatch, self.path).bindings([self.item]))
+        self.bus.owner = ':1.30'
+        self.router._action(1, 'open')
+        self.dispatch.assert_not_called()
+        self.router.reconcile([self.item])
+        self.assertNotIn(ticket, self.router.bindings([self.item]))
+        self.router._closed(2, 2)
+        self.assertFalse(self.router.bindings([self.item]))
+
+    def test_burst_preserves_independent_decisions_and_deferred_escalation(self):
+        items = [dict(self.item, id=str(i)) for i in range(6)]
+        self.router.reconcile(items)
+        self.assertTrue(self.router.pending)
+        self.router.reconcile(items)
+        self.assertFalse(self.router.pending)
+        self.assertEqual([x[6]['x-greyward-quiet'] for x in self.bus.sent], [False]*2+[True]*4)
+        self.assertEqual(len(self.router.bindings(items)), 6)
+        self.router._closed(6, 2)
+        items = [dict(x, severity='CRITICAL') for x in items]
+        self.router.reconcile(items)
+        self.router.reconcile(items)
+        self.assertEqual(len(self.router.bindings(items)), 6)
+
+    def test_unrelated_open_decisions_do_not_mute_future_alerts(self):
+        items = [dict(self.item, id=str(i)) for i in range(3)]
+        with patch("time.monotonic", return_value=100):
+            self.router.reconcile(items)
+        self.assertIn('sound-name', self.bus.sent[0][6])
+        self.assertNotIn('sound-name', self.bus.sent[-1][6])
+        with patch("time.monotonic", return_value=109):
+            self.router.reconcile(items + [self.item])
+        self.assertIn('sound-name', self.bus.sent[-1][6])
+        self.assertFalse(self.bus.sent[-1][6]['x-greyward-quiet'])
+        self.router.reconcile([dict(self.item, detail="Renamed")])
+        self.assertNotIn('sound-name', self.bus.sent[-1][6])
+
+    def test_new_file_decision_after_dismissed_read_only_notice(self):
+        finding = dict(self.item, kind='malware', severity='CRITICAL', actions=[])
+        self.router.reconcile([finding])
+        self.router._closed(1, 2)
+        decision = dict(finding, responses=[{'id':'allow_day','label':'Allow for 24 h'}])
+        self.router.reconcile([decision])
+        self.assertEqual(len(self.bus.sent), 2)
+        self.assertEqual(self.bus.sent[-1][6]['sound-name'], 'dialog-warning')
+        self.assertNotIn('allow_day', self.bus.sent[-1][5])
+        self.assertEqual(len(self.router.bindings([decision])), 1)
+        self.router.reconcile([dict(decision, stale=True, responses=[])])
+        self.assertNotIn('sound-name', self.bus.sent[-1][6])
+
+    def test_partial_sensor_health_stabilizes_without_hiding_incidents(self):
+        from greyward_security_context.intelligence_notices import incident_notices
+        value = {'sensor':{'state':'DEGRADED'}, 'incidents':[dict(id='case', state='ACTIVE',
+                 classification='HIGH_THREAT', score=90)]}
+        notices = incident_notices(value)
+        with patch('time.monotonic',return_value=10):
+            self.assertEqual([x['kind'] for x in self.router.eligible_items(notices)], ['behavioral'])
+        with patch('time.monotonic',return_value=71):
+            self.assertEqual(len(self.router.eligible_items(notices)),2)
+        for kind in ('sensor-start','network','application-security','update-notice'):
+            self.router.reconcile([dict(self.item, id=kind, kind=kind, severity='INFO', actions=[])])
+            self.assertEqual('sound-name' in self.bus.sent[-1][6], kind != 'update-notice')
+
+    def test_recent_lower_priority_history_cannot_hide_active_threat(self):
+        from greyward_security_context.intelligence_notices import incident_notices
+        low = dict(id='warning', state='ACTIVE', classification='SUSPICIOUS', score=45)
+        high = dict(low, id='urgent', classification='HIGH_THREAT', score=90)
+        rows = [dict(low, id=str(i)) for i in range(20)] + [high]
+        result = incident_notices(dict(sensor=dict(state='DEGRADED'), incidents=rows))
+        self.assertEqual(result[0]['incident_ref'], 'urgent')
+        self.assertIn('No behavioral block', result[0]['detail'])
+        self.assertEqual(result[-1]['kind'], 'provider')
+
     def test_behavioral_notice_gauge_deduplicates_and_escalates_without_a_second_publisher(self):
         from greyward_security_context.intelligence_notices import incident_notices
         incident = {'id': 'incident-' + 'a' * 24, 'state': 'ACTIVE', 'classification': 'SUSPICIOUS',
@@ -173,7 +284,7 @@ class NotificationTests(unittest.TestCase):
             with self.subTest(reference=reference):
                 self.router._warning_since.clear()
                 warning = {**self.item, 'id': reference, 'kind': 'provider', 'severity': 'WARNING', 'notification_stability_seconds': 30}
-                with patch('greyward_security_context.notification_router.time.monotonic', side_effect=(10.0, 18.0)):
+                with patch('greyward_security_context.notification_router.time.monotonic', side_effect=(10.0, 10.0, 18.0, 18.0)):
                     self.router.reconcile(self.router.eligible_items([warning]))
                     self.router.reconcile(self.router.eligible_items([]))
                 self.assertEqual(self.bus.sent, [])
@@ -185,7 +296,7 @@ class NotificationTests(unittest.TestCase):
                 warning = {**self.item, 'id': reference, 'kind': 'provider', 'severity': 'WARNING', 'notification_stability_seconds': 30}
                 sent_before = len(self.bus.sent)
                 with patch('greyward_security_context.notification_router.time.monotonic',
-                           side_effect=(30.0, 59.9, 60.0)):
+                           side_effect=(30.0, 30.0, 59.9, 59.9, 60.0, 60.0)):
                     self.router.reconcile(self.router.eligible_items([warning]))
                     self.router.reconcile(self.router.eligible_items([warning]))
                     self.assertEqual(len(self.bus.sent), sent_before)
@@ -200,7 +311,7 @@ class NotificationTests(unittest.TestCase):
             warning['id']: {'item': old, 'notification_id': 77, 'signature': json.dumps(old, sort_keys=True), 'acknowledged': False}
         }}))
         self.router = NotificationRouter(self.bus, self.dispatch, self.path)
-        with patch('greyward_security_context.notification_router.time.monotonic', side_effect=(1.0, 30.9, 31.0)):
+        with patch('greyward_security_context.notification_router.time.monotonic', side_effect=(1.0, 1.0, 30.9, 30.9, 31.0, 31.0)):
             self.router.reconcile(self.router.eligible_items([warning]))
             self.assertEqual(self.bus.closed, [77])
             self.router.reconcile(self.router.eligible_items([warning]))
@@ -219,7 +330,7 @@ class NotificationTests(unittest.TestCase):
         warning = {**self.item, 'id': 'firewall-unavailable', 'kind': 'provider', 'severity': 'WARNING',
                    'notification_stability_seconds': 30}
         urgent = {**self.item, 'id': 'usb:urgent', 'severity': 'ACTION'}
-        with patch('greyward_security_context.notification_router.time.monotonic', side_effect=(10.0, 39.9, 40.0)):
+        with patch('greyward_security_context.notification_router.time.monotonic', side_effect=(10.0, 10.0, 39.9, 39.9, 40.0, 40.0)):
             first = self.router.eligible_items([warning, urgent])
             self.router.reconcile(first)
             self.assertEqual(first, [urgent])

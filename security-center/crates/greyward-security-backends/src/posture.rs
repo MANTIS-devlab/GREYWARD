@@ -87,7 +87,35 @@ pub fn choose_overall_posture(
         )
     }
 }
-pub fn posture_digest(snapshot: &PostureSnapshot) -> serde_json::Value {
+/// One assessment used by both the native window and the shell helper.
+pub struct Assessment {
+    pub protected: usize,
+    pub review_needed: usize,
+    pub unavailable: usize,
+    pub required_uncertain: bool,
+    pub domain_states: Vec<PostureState>,
+}
+
+impl Assessment {
+    pub fn presentation(
+        &self,
+    ) -> (
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+        BTreeMap<String, String>,
+    ) {
+        choose_overall_posture(
+            &self.domain_states,
+            self.review_needed,
+            self.unavailable,
+            self.required_uncertain,
+        )
+    }
+}
+
+pub fn assess(snapshot: &PostureSnapshot) -> Assessment {
     let review = snapshot
         .checks
         .iter()
@@ -119,8 +147,22 @@ pub fn posture_digest(snapshot: &PostureSnapshot) -> serde_json::Value {
             )
     });
     let states: Vec<_> = snapshot.domains.iter().map(|domain| domain.state).collect();
-    let (state, _, _, _, _) =
-        choose_overall_posture(&states, review, unavailable, required_uncertain);
+    Assessment {
+        protected: snapshot
+            .checks
+            .iter()
+            .filter(|check| matches!(check.state, PostureState::Secure | PostureState::Protected))
+            .count(),
+        review_needed: review,
+        unavailable,
+        required_uncertain,
+        domain_states: states,
+    }
+}
+
+pub fn posture_digest(snapshot: &PostureSnapshot) -> serde_json::Value {
+    let assessment = assess(snapshot);
+    let (state, _, _, _, _) = assessment.presentation();
     let checks: Vec<_> = snapshot
         .checks
         .iter()
@@ -132,5 +174,19 @@ pub fn posture_digest(snapshot: &PostureSnapshot) -> serde_json::Value {
             })
         })
         .collect();
-    serde_json::json!({"schema": "greyward.security.posture/v1", "posture": {"state": state, "evaluated_at": snapshot.generated_at.to_rfc3339()}, "metrics": {"review_needed": review, "unavailable": unavailable}, "checks": checks})
+    let deadline = snapshot.checks.iter().map(|check| check.fresh_until).min();
+    serde_json::json!({
+        "schema": "greyward.security.posture/v1",
+        "posture": {"state": state, "evaluated_at": snapshot.generated_at.to_rfc3339()},
+        "metrics": {"review_needed": assessment.review_needed, "unavailable": assessment.unavailable},
+        "checks": checks,
+        "assessment": {
+            "schema": "greyward.protection.snapshot/v2",
+            "boot_id": snapshot.boot_id,
+            "evaluator": snapshot.evaluator_version,
+            "fresh_until": deadline,
+            "check_count": checks.len(),
+            "policy_profile": snapshot.policy_profile,
+        }
+    })
 }

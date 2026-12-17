@@ -16,6 +16,21 @@ only; they do not invalidate independent firmware/package/network evidence.
 settings, Do Not Disturb and history still apply. Informational notices do not
 change the protection posture or replace continuous microphone/camera indicators.
 
+The first two new alerts per kind, severity and sensor in eight seconds can
+pop up. Later deliveries in the burst keep their individual review tickets.
+A pending decision does not consume future bursts. Critical findings, action
+requests, warnings, capture starts and confirmed threat/access blocks request
+a desktop sound. Replacements and stale projections stay quiet unless a fresh
+finding escalates or gains a decision. A kernel process name describes the
+last denial only. It never authenticates an application or grants access.
+
+The protected popup offers eligible administrators Quarantine and Allow for
+24 h, with confirmation. A successful exception offers Undo and expires on
+restart or after 24 h. File Security retains the revocation control. Metadata
+only filters choices. The provider reopens and checks the content, owner,
+permissions and signature before allowing. Native action signals cannot
+authorize a decision. See `test_notice_response.py` for the file-store tests.
+
 VPN-interruption notifications are not implemented; existing VPN status
 presentation is unchanged.
 
@@ -32,8 +47,9 @@ presentation is unchanged.
   across dismissals, provider flaps and subsequent logins. The local
   `$XDG_STATE_HOME/greyward/notification-reminders.json` stores only two delivery
   timestamps, not package or application inventories.
-- Optional microphone/camera start notifications are off by default. Enable
-  them in Security Center → Privacy → Privacy notifications. The typed session
+- Microphone and camera start notifications default to on for profiles without
+  a saved preference. An explicit opt-out survives upgrades. Change this in
+  Security Center → Privacy & data → Privacy notifications. The typed session
   methods `GetNotificationPreferences()` and `SetSensorStartNotifications(bool)`
   read/write only `$XDG_CONFIG_HOME/greyward/security-notifications.json`.
   A confirmed new per-application sensor use produces one short informational

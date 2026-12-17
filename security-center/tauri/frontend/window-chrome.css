@@ -1,3 +1,25 @@
+/* The shell behaves like desktop chrome. Keep evidence and form values copyable. */
+body {
+  -webkit-user-select: none;
+  user-select: none;
+  cursor: default;
+}
+:is(input:not([type]), input[type="text"], input[type="search"], input[type="password"],
+    input[type="number"], input[type="url"], input[type="email"], textarea,
+    [contenteditable="true"], pre, code, .action-status, [role="alert"],
+    .technical-disclosure-content, .update-diagnostic p, .network-activity-details,
+    .guard-review-facts, .evidence-row p, .history-event-copy, .package-row) {
+  -webkit-user-select: text;
+  user-select: text;
+  cursor: text;
+}
+:is(button, summary, a, [role="button"], .page-header, .index-brand) {
+  -webkit-user-select: none;
+  user-select: none;
+}
+.index-brand img { pointer-events: none; }
+::selection { background: rgba(149, 186, 206, .32); }
+
 /* One uninterrupted canvas. Labwc remains the window-operation authority. */
 :root { --window-chrome-height: 38px; }
 html, body { height: 100%; min-height: 100vh; }
@@ -6,7 +28,7 @@ body { overflow: hidden; background: radial-gradient(ellipse at 90% 0, #25282b40
 .app-shell { min-height: 100%; background: transparent; }
 .security-index { padding-top: calc(20px + var(--window-chrome-height)); }
 .workspace .content-frame { padding-top: 20px; }
-#window-titlebar { position: fixed; z-index: 30; inset: 0 0 auto; height: var(--window-chrome-height); display: flex; align-items: center; background: transparent; border: 0; box-shadow: none; user-select: none; }
+#window-titlebar { position: fixed; z-index: 30; inset: 0 0 auto; height: var(--window-chrome-height); display: flex; align-items: center; background: transparent; border: 0; box-shadow: none; }
 .window-drag-area { flex: 1; height: 100%; min-width: 40px; }
 .window-controls { display: flex; align-items: center; gap: 11px; padding: 0 10px; }
 .window-control { position: relative; width: 24px; height: 24px; min-height: 0; padding: 0; border: 0; border-radius: 50%; background: transparent; cursor: default; box-shadow: none; }

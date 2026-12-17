@@ -21,6 +21,26 @@ class ArrivalTests(unittest.TestCase):
         self.queue = ArrivalQueue(self.root / 'queue.sqlite3', self.uid)
         self.addCleanup(self.queue.connection.close)
 
+    def test_full_legacy_receipt_cache_keeps_newest_at_same_timestamp(self):
+        from greyward_security_context.scan_cache import schema
+        store = TelemetryStore(self.root / 'events.sqlite3')
+        db = store._connect()
+        with db:
+            schema(db)
+            db.execute('DROP INDEX file_scan_receipts_by_time')
+            db.executemany('INSERT INTO file_scan_receipts VALUES(?, ?, ?, ?, ?, ?, ?)',
+                ((self.uid, str(i), 'a', 'b', 'CLEAN', '2026-12-17T00:00:00Z', 'old')
+                 for i in range(8192)))
+        db.close()
+        save(store, self.uid, self.path, 'a', 'a', 'b', 'CLEAN', 'new', '2026-12-17T00:00:00Z')
+        db = store._connect()
+        self.addCleanup(db.close)
+        self.assertEqual(db.execute('SELECT count(*) FROM file_scan_receipts').fetchone()[0], 8192)
+        self.assertEqual(db.execute("SELECT count(*) FROM file_scan_receipts WHERE operation_id='new'").fetchone()[0], 1)
+        plan = list(db.execute('EXPLAIN QUERY PLAN SELECT rowid FROM file_scan_receipts '
+            'ORDER BY scanned_at DESC, rowid DESC LIMIT -1 OFFSET 8192'))
+        self.assertFalse(any('TEMP B-TREE' in row[3] for row in plan), plan)
+
     def test_partial_download_settle_and_restart(self):
         partial = self.root / 'file.crdownload'
         partial.write_text('unfinished')
@@ -131,6 +151,18 @@ class ArrivalTests(unittest.TestCase):
         scanner._watch.assert_called_once_with(self.root)
         self.assertTrue(scanner._wake.is_set())
 
+    def test_arrival_state_tracks_mount_verification_and_watch_recovery(self):
+        scanner = ArrivalScanner()
+        scanner._state("WATCHING", 3)
+        scanner._roots = {self.root}
+        self.assertEqual(scanner.snapshot()["state"], "PARTIAL")
+        scanner._usb_verified = True
+        self.assertEqual(scanner.snapshot()["state"], "PARTIAL")
+        scanner._monitors[self.root] = object()
+        self.assertEqual(scanner.snapshot()["state"], "WATCHING")
+        scanner._usb_verified = False
+        self.assertEqual(scanner.snapshot()["state"], "PARTIAL")
+
     def test_periodic_walk_does_not_consume_a_live_arrival(self):
         from types import SimpleNamespace
         from unittest.mock import Mock
@@ -153,6 +185,12 @@ class ArrivalTests(unittest.TestCase):
                 patch('greyward_security_context.arrival_scanner.time.sleep', side_effect=SystemExit):
             with self.assertRaises(SystemExit):
                 scanner._worker()
+            scanner._events = {self.path}
+            proxy.GetClamAvStatus = lambda **_: '{"status":"OUTDATED"}'
+            with self.assertRaises(SystemExit):
+                scanner._worker()
+            self.assertIn(self.path, scanner._events)
+            self.assertEqual(scanner.snapshot()["state"], "PAUSED")
         scanner._walk.assert_called_once()
         queue.observe.assert_called_once_with(self.path, 'scope-1|1|2', unittest.mock.ANY, priority=1)
 

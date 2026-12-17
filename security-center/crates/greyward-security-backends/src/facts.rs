@@ -104,6 +104,9 @@ pub enum UpdateBackendState {
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SecurityUpdatesFacts {
+    /// Positive counts stay visible during the verified maintenance window.
+    #[serde(default)]
+    pub within_update_window: bool,
     pub backend: UpdateBackendState,
     pub available_count: Option<u32>,
 }
@@ -129,6 +132,8 @@ pub enum TrustZone {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct NetworkFacts {
     pub active_connection: Option<String>,
+    #[serde(default)]
+    pub profile_uuid: Option<String>,
     pub interface: Option<String>,
     pub connection_type: Option<String>,
     /// True only after a successful, valid `NetworkManager` observation with
@@ -168,7 +173,6 @@ pub struct FlatpakApp {
     /// read is not a successful empty set; old serialized records are UNKNOWN.
     #[serde(default)]
     pub permissions_state: FlatpakAvailability,
-    pub overrides: Vec<String>,
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct FlatpakFacts {
@@ -407,7 +411,7 @@ pub struct UsbFacts {
 mod tests {
     use super::*;
 
-    fn app(permissions: &[&str], overrides: &[&str]) -> FlatpakApp {
+    fn app(permissions: &[&str]) -> FlatpakApp {
         FlatpakApp {
             app_id: "org.example.App".into(),
             name: "Example".into(),
@@ -421,23 +425,19 @@ mod tests {
             identity_state: FlatpakAvailability::Unknown,
             permissions: permissions.iter().map(|value| (*value).into()).collect(),
             permissions_state: FlatpakAvailability::Available,
-            overrides: overrides.iter().map(|value| (*value).into()).collect(),
         }
     }
 
     #[test]
     fn resolves_plural_context_permissions_into_product_categories() {
-        let access = resolve_flatpak_access(&app(
-            &[
-                "[Context]",
-                "shared=network;ipc;",
-                "filesystems=xdg-download:ro;",
-                "devices=all;",
-                "[Session Bus Policy]",
-                "org.freedesktop.Notifications=talk",
-            ],
-            &[],
-        ));
+        let access = resolve_flatpak_access(&app(&[
+            "[Context]",
+            "shared=network;ipc;",
+            "filesystems=xdg-download:ro;",
+            "devices=all;",
+            "[Session Bus Policy]",
+            "org.freedesktop.Notifications=talk",
+        ]));
         assert_eq!(
             access.categories,
             vec![
@@ -457,18 +457,16 @@ mod tests {
     }
 
     #[test]
-    fn lower_priority_override_cannot_undo_the_provider_effective_context() {
-        let access = resolve_flatpak_access(&app(
-            &["[Context]", "filesystems=!home;", "devices=!all;"],
-            &["[Context]", "filesystems=home;", "devices=all;"],
-        ));
+    fn effective_context_respects_explicit_denials() {
+        let access =
+            resolve_flatpak_access(&app(&["[Context]", "filesystems=!home;", "devices=!all;"]));
         assert_eq!(access.categories, vec![FlatpakAccessCategory::Scoped]);
         assert_eq!(access.review_reasons.len(), 0);
     }
 
     #[test]
     fn failed_permission_read_never_becomes_a_scoped_sandbox() {
-        let mut record = app(&[], &[]);
+        let mut record = app(&[]);
         for state in [
             FlatpakAvailability::Unavailable,
             FlatpakAvailability::Partial,
@@ -479,7 +477,7 @@ mod tests {
             assert_eq!(access.availability, state);
             assert_eq!(access.categories.len(), 0);
         }
-        let mut wire = serde_json::to_value(app(&[], &[])).unwrap();
+        let mut wire = serde_json::to_value(app(&[])).unwrap();
         wire.as_object_mut().unwrap().remove("permissions_state");
         let old: FlatpakApp = serde_json::from_value(wire).unwrap();
         assert_eq!(resolve_flatpak_access(&old).categories.len(), 0);
@@ -487,8 +485,7 @@ mod tests {
 
     #[test]
     fn removing_home_does_not_remove_an_explicit_subdirectory_grant() {
-        let access =
-            resolve_flatpak_access(&app(&["[Context]", "filesystems=!home;~/.ssh:ro;"], &[]));
+        let access = resolve_flatpak_access(&app(&["[Context]", "filesystems=!home;~/.ssh:ro;"]));
         assert!(access.needs_review());
         assert_eq!(
             access.categories,
@@ -498,19 +495,17 @@ mod tests {
 
     #[test]
     fn denied_bus_names_are_not_desktop_service_access() {
-        let access = resolve_flatpak_access(&app(
-            &["[Session Bus Policy]", "org.example.Service=none"],
-            &[],
-        ));
+        let access =
+            resolve_flatpak_access(&app(&["[Session Bus Policy]", "org.example.Service=none"]));
         assert_eq!(access.categories, vec![FlatpakAccessCategory::Scoped]);
     }
 
     #[test]
     fn case_sensitive_explicit_paths_and_colons_are_not_scoped_or_deleted() {
-        let access = resolve_flatpak_access(&app(
-            &["[Context]", "filesystems=/tmp/A:B,C:ro;!/tmp/a:b,c;"],
-            &[],
-        ));
+        let access = resolve_flatpak_access(&app(&[
+            "[Context]",
+            "filesystems=/tmp/A:B,C:ro;!/tmp/a:b,c;",
+        ]));
         assert_eq!(
             access.categories,
             vec![FlatpakAccessCategory::AdditionalFiles]
@@ -520,7 +515,7 @@ mod tests {
 
     #[test]
     fn host_files_take_precedence_over_less_broad_personal_paths() {
-        let access = resolve_flatpak_access(&app(&["[Context]", "filesystems=home;host:ro;"], &[]));
+        let access = resolve_flatpak_access(&app(&["[Context]", "filesystems=home;host:ro;"]));
         assert_eq!(access.categories, vec![FlatpakAccessCategory::HostFiles]);
         assert_eq!(
             access.review_reasons,

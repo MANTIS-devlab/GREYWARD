@@ -26,6 +26,47 @@ enroll = load('greyward_installer_enrollment', 'enroll.py')
 
 
 class InstallerEnrollment(unittest.TestCase):
+    def test_strict_migration_umask_preserves_public_and_private_modes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / 'record'
+            previous = os.umask(0o077)
+            try:
+                enroll.atomic_write(target, b'public', 0o644)
+                self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o644)
+                enroll.atomic_write(target, b'private')
+                self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+            finally:
+                os.umask(previous)
+
+    def test_domain_refresh_does_not_relabel_private_session_children(self):
+        seat = "/run/greyward-application-security"
+        broker = "/var/lib/greyward/application-security"
+        with mock.patch.object(enroll, 'run') as command:
+            enroll.restore_service_path(seat)
+            enroll.restore_service_path(broker)
+        self.assertEqual(command.call_args_list, [
+            mock.call('/usr/sbin/restorecon', seat),
+            mock.call('/usr/sbin/matchpathcon', '-V', seat),
+            mock.call('/usr/sbin/restorecon', '-R', broker),
+            mock.call('/usr/sbin/matchpathcon', '-V', broker),
+        ])
+
+    def test_service_refresh_refuses_live_or_wrong_domain(self):
+        with mock.patch.object(enroll, 'installer_accounts', return_value=[]), \
+                mock.patch.object(enroll, 'quiescent', side_effect=RuntimeError('live')), \
+                mock.patch.object(enroll, 'run') as command:
+            with self.assertRaisesRegex(RuntimeError, 'live'):
+                enroll.refresh_services()
+            command.assert_not_called()
+        for domain, second in [('unconfined_service_t', '45'), ('greyward_workflows_t', '46')]:
+            with mock.patch.object(enroll, 'installer_accounts', return_value=[]), \
+                    mock.patch.object(enroll, 'quiescent'), mock.patch.object(enroll, 'trusted'), \
+                    mock.patch.object(enroll, 'activate_service_labels'), \
+                    mock.patch.object(Path, 'read_text', return_value='system_u:system_r:'+domain+':s0'), \
+                    mock.patch.object(enroll, 'run', side_effect=['Enforcing','','','45',second]):
+                with self.assertRaisesRegex(RuntimeError, 'domain'):
+                    enroll.refresh_services()
+
     def static_fixture(self, base):
         program = base / 'program'
         desktop = program / 'desktop'
@@ -211,7 +252,7 @@ class InstallerEnrollment(unittest.TestCase):
         self.assertIn('greyward_update_runtime_t',
                       (ROOT / 'environment/production/selinux/greyward-application-session.fc').read_text())
 
-    def test_enrollment_loads_eight_policy_modules_and_labels_both_usb_approval_helpers(self):
+    def test_enrollment_loads_nine_policy_modules_and_labels_both_usb_approval_helpers(self):
         source = (ROOT / 'packaging/greyward-enrollment/enroll.py').read_text()
         body = source.split('def prepare_inputs(', 1)[1].split('\ndef prepared_inputs', 1)[0]
         policy_load = body.index("run('/usr/sbin/semodule', '-i', str(ordinary), *(str(p) for p in overlays))")
@@ -219,10 +260,10 @@ class InstallerEnrollment(unittest.TestCase):
         auth_helper_check = body.index("Path('/usr/libexec/greyward-usbguard-auth-approval')")
         relabel = body.index("run('/usr/sbin/restorecon', str(approval_helper))")
         verify_label = body.index("run('/usr/sbin/matchpathcon', '-V', str(approval_helper))")
-        self.assertIn('if len(policies) != 8:', body)
-        service_contexts = body.index('atomic_write(destination, bus_contexts.read_bytes())')
+        self.assertIn('if len(policies) != 10:', body)
+        service_contexts = body.index('atomic_write(destination, bus_contexts.read_bytes(), 0o644)')
         reload_bus = body.index("run('/usr/bin/systemctl', 'reload', 'dbus.service')")
-        restart_services = body.index("run('/usr/bin/systemctl', 'try-restart', 'greyward-clamav-scan.service',")
+        restart_services = body.index("run('/usr/bin/systemctl', 'try-restart', 'greyward-network-flows.service', 'greyward-clamav-scan.service',")
         self.assertLess(policy_load, service_contexts)
         self.assertLess(service_contexts, reload_bus)
         self.assertLess(reload_bus, restart_services)
@@ -345,14 +386,63 @@ class InstallerEnrollment(unittest.TestCase):
             quiescent.assert_not_called()
             check.assert_called_once_with()
 
+    @unittest.skipUnless(hasattr(os, 'geteuid') and os.geteuid() == 0, 'isolated root')
+    def test_preinstall_supersedes_only_a_proven_uninstalled_intermediate(self):
+        try:
+            import rpm
+        except ImportError:
+            self.skipTest('requires RPM EVR comparison')
+        spec = (ROOT / 'packaging/greyward-enrollment/greyward-enrollment.spec').read_text()
+        pre = spec.split("<<'END_SCRIPT' || exit 1\n")[1].split('\nEND_SCRIPT')[0]
+        installed = {'epoch': 0, 'version': '0.1.0', 'release': '128.fc45'}
+        with tempfile.TemporaryDirectory(dir='/root') as tmp, mock.patch.object(rpm, 'TransactionSet') as db:
+            db.return_value.dbMatch.return_value = [installed]
+            pre = pre.replace("Path('/", "Path('" + tmp + "/").replace('%{version}', '0.1.0')
+            def run(release):
+                exec(pre.replace('%{release}', release), {'__name__': '__main__'})
+            receipt = Path(tmp) / str(enroll.STATE).lstrip('/') / 'transaction.json'
+            receipt.parent.mkdir(parents=True)
+            marker = receipt.with_name('.seat-upgrade.json')
+            paths = [Path(tmp) / str(path).lstrip('/') for path in (
+                enroll.DESKTOP / 'desktop.json', enroll.ADMIN / 'manifest.json', enroll.INPUT / 'inputs.json')]
+            for path in paths:
+                path.parent.mkdir(parents=True)
+                path.write_bytes(b'{}')
+            state = {'schema': 'greyward.installer-enrollment/v1', 'phase': 'PENDING_SESSION',
+                     'inputs': {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}}
+            receipt.write_text(json.dumps(state))
+            run('128.1.fc45')
+            first = marker.read_bytes()
+            run('128.1.fc45')
+            self.assertEqual(first, marker.read_bytes())
+            with self.assertRaises(RuntimeError):
+                run('128.0.fc45')
+            installed['release'] = '128.1.fc45'
+            with self.assertRaises(RuntimeError):
+                run('129.fc45')
+            installed['release'] = '128.fc45'
+            receipt.write_text(json.dumps({**state, 'accounts': ['changed']}))
+            with self.assertRaises(RuntimeError):
+                run('129.fc45')
+            receipt.write_text(json.dumps(state))
+            paths[1].write_bytes(b'changed')
+            with self.assertRaises(RuntimeError):
+                run('129.fc45')
+            self.assertEqual(first, marker.read_bytes())
+            paths[1].write_bytes(b'{}')
+            run('129.fc45')
+            self.assertEqual(json.loads(marker.read_bytes())['target'], '0.1.0-129.fc45')
+
     def test_pending_retry_revalidates_enforcement_identity_inputs_and_service(self):
         accounts = [{'name': 'user', 'uid': 1000}]
         payload = b'prepared immutable input'
         receipt = {'schema': 'greyward.installer-enrollment/v1',
                    'phase': 'PENDING_SESSION', 'accounts': accounts,
-                   'inputs': {'/prepared/input': hashlib.sha256(payload).hexdigest()}}
+                   'inputs': {str(p): hashlib.sha256(payload).hexdigest() for p in (
+                       enroll.DESKTOP / 'desktop.json', enroll.ADMIN / 'manifest.json',
+                       enroll.INPUT / 'inputs.json')}}
         valid_mapping = {'seuser': 'greyward_guard_u', 'range': 's0'}
-        for case in ['valid', 'schema', 'identity', 'enforcement', 'mapping', 'input', 'service']:
+        for case in ['valid', 'schema', 'identity', 'enforcement', 'mapping', 'input', 'omitted', 'empty', 'extra', 'service']:
             with self.subTest(case=case):
                 current = {**receipt}
                 if case == 'schema':
@@ -360,8 +450,15 @@ class InstallerEnrollment(unittest.TestCase):
                 if case == 'identity':
                     current['accounts'] = [{'name': 'other', 'uid': 1000}]
 
+                if case == 'omitted':
+                    current['inputs'] = dict(list(receipt['inputs'].items())[1:])
+                if case == 'empty':
+                    current['inputs'] = {}
+                if case == 'extra':
+                    current['inputs'] = {**receipt['inputs'], '/extra': hashlib.sha256(payload).hexdigest()}
+
                 def trusted(path):
-                    if str(path) == '/prepared/input':
+                    if str(path) in receipt['inputs']:
                         return b'changed input' if case == 'input' else payload
                     return json.dumps(current).encode()
 

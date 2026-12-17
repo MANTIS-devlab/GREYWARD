@@ -108,3 +108,121 @@ test('a late read cannot replace the current observation or poison its cache',as
  assert.equal((await view.read('ALL')).events[0].event_id,'new');
  assert.equal(calls,2);
 });
+
+test('only a recent host observation can start a review and the control sends only the id',async()=>{
+ let received, click;
+ const view=ui.create({request:async()=>{},onContain:id=>{received=id;}});
+ const event={event_id:'behavior-'+'a'.repeat(32),binary:'/usr/bin/bash',review_available:true,occurred_at:new Date().toISOString()};
+ assert.match(view.inspection(event),/data-incident-block/);
+ assert.doesNotMatch(view.inspection({...event,review_available:'x'}),/data-incident-block/);
+ const runtime={...event,runtime_identity:{kind:'SHARED_RUNTIME',shared:true}};
+ assert.doesNotMatch(view.inspection(runtime),/data-incident-block/);
+ assert.match(view.inspection({...runtime,destination:{ip:'9.9.9.9',port:443}}),/9\.9\.9\.9 · 443/);
+ const hint=view.inspection({...event,runtime_identity:{kind:'SANDBOX_HINT',scope:'<fake>'}});
+ assert.doesNotMatch(hint,/data-incident-block|<fake>/);
+ assert.match(hint,/Deployment unverified/);
+ for (const kind of ['SCRIPT_PATH','DEPLOYMENT_PATH']) {
+   const markup=view.inspection({...event,runtime_identity:{kind,scope:'<scope>',revision:'d'.repeat(64)}});
+   assert.doesNotMatch(markup,/data-incident-block|<scope>/);
+   assert.match(markup,kind==='SCRIPT_PATH'?/System script path/:/dddddddddddd/);
+ }
+ assert.doesNotMatch(view.inspection({...event,occurred_at:'2000-01-01'}),/data-incident-block/);
+ assert.doesNotMatch(view.inspection(event,null,{historical:true}),/data-incident-block/);
+ view.bind({querySelectorAll:s=>s==='[data-incident-block]'?[{dataset:{incidentBlock:event.event_id},addEventListener:(_,fn)=>click=fn}]:[]});
+ await click();
+ assert.equal(received,event.event_id);
+});
+
+test('case review checks the owner receipt on demand and separates prior bytes from current files',async()=>{
+ const id='behavior-'+'c'.repeat(32), path='/home/alex/Downloads/tool<img>';
+ const event={event_id:id,file_link:{role:'PARENT',path}};
+ let selected,click,record={state:'CLEAN',validity:'CHANGED'};
+ const view=ui.create({request:async(_,q)=>{
+   assert.equal(q.filters.file_event,id);
+   return {events:[event],file_review:record};
+ },onScan:value=>{selected=value;},onDetections:value=>{selected="review:"+value;}});
+ assert.match(view.inspection(event),/data-incident-file/);
+ const action={}, output={querySelector:()=>action,ownerDocument:{createElement:()=>({})},append:b=>output.review=b};
+ const control={dataset:{incidentFile:id},nextElementSibling:output,addEventListener:(_,fn)=>click=fn};
+ view.bind({querySelectorAll:s=>s==='[data-incident-file]'?[control]:[]});
+ await click();
+ assert.match(output.innerHTML,/File changed/);
+ assert.doesNotMatch(output.innerHTML,/<img>|No known threats/);
+ record={state:'THREAT',validity:'VALID'};
+ await click();
+ assert.match(output.innerHTML,/Known threat detected/);
+ assert.equal(selected,undefined);
+ action.onclick();
+ assert.equal(selected,path);
+ output.review.onclick();
+ assert.equal(selected,"review:"+path);
+});
+
+test('opening a retained network case appends its timeline without replacing connection evidence', async () => {
+  const id='incident-'+'a'.repeat(24);
+  let click, extra='';
+  const button={
+    dataset:{behavioralLoad:id}, isConnected:true,
+    addEventListener(name,handler){if(name==='click')click=handler;},
+    insertAdjacentHTML(place,markup){assert.equal(place,'beforebegin');extra=markup;},
+    remove(){this.isConnected=false;}
+  };
+  const view=ui.create({request:async(_,args)=>{
+    assert.equal(args.filters.incident_id,id);
+    return {schema:'greyward.intelligence/v1',incidents:[{id,score:75,timeline:[{title:'Process start',score:75,binary:'/bin/tool'}]}]};
+  }});
+  const evidence=view.inspection({incident_id:id,risk_scale:6,score:35,classification:'SUSPICIOUS'});
+  assert.match(evidence,/Risk 3\/6/);
+  view.bind({querySelectorAll:selector=>selector==='[data-behavioral-load]'?[button]:[]});
+  await click();
+  assert.equal(button.isConnected,false);
+  assert.match(extra,/Process start/);
+  assert.match(extra,/75\/100/);
+  assert.doesNotMatch(extra,/Not assessed/);
+});
+
+test('incident navigation bypasses old filters, paging and unrelated telemetry', async () => {
+  vm.runInContext(readFileSync(new URL('./security-history.js',import.meta.url),'utf8'),context);
+  const id='incident-'+'b'.repeat(24);
+  let query, telemetry=0;
+  const behavioral=ui.create({request:async(_,args)=>{
+    query=args.filters;
+    return {schema:'greyward.intelligence/v1',sensor:{state:'ACTIVE'},events:[
+      {incident_id:id,title:'Requested case'}, {incident_id:'different',title:'Unrelated'}
+    ]};
+  }});
+  const history=context.GREYWARD_SECURITY_HISTORY.create({behavioral,request:async()=>{telemetry++;}});
+  history.select('FILE_SECURITY');
+  history.assess('HIGH_THREAT');
+  history.older('stale-cursor');
+  history.focusIncident(id);
+  const html=history.markup(await history.read(true));
+  assert.equal(telemetry,0);
+  assert.equal(query.incident_id,id);
+  assert.equal(query.channel,'ALL');
+  assert.equal(query.offset,0);
+  assert.equal(query.classification,undefined);
+  assert.equal(history.filters().cursor,undefined);
+  assert.match(html,/Requested case/);
+  assert.doesNotMatch(html,/Unrelated/);
+  assert.match(html,/Show all events/);
+  assert.match(behavioral.focusedMarkup({sensor:{state:'ACTIVE'},events:[]}),/No observations retained/);
+  assert.match(behavioral.focusedMarkup({sensor:{state:'UNAVAILABLE'},events:[]}),/lookup unavailable/);
+});
+
+test('the overview never turns a provider gap into a clean finding or displays invalid case links',()=>{
+  const now=Date.now();
+  const stamp=new Date(now).toISOString();
+  const row={id:'incident-'+'a'.repeat(24),classification:'SUSPICIOUS',application:'<span>test',last_seen:stamp};
+  const value={schema:'greyward.intelligence/v1',view:'incident_brief',sensor:{state:'ACTIVE'},
+    generated_at:stamp,window_seconds:600,incidents:[row]};
+  assert.match(ui.incidentBrief(value,now),/data-open-case="incident-a{24}"/);
+  assert.match(ui.incidentBrief(value,now),/&lt;span&gt;test/);
+  assert.match(ui.incidentBrief({...value,incidents:[]},now),/None recorded/);
+  assert.match(ui.incidentBrief({...value,sensor:{state:'DEGRADED'}},now),/Observation incomplete/);
+  for(const item of [undefined,{}, {...value,view:null}, {...value,incidents:[{...row,id:'outside'}]},
+      {...value,incidents:[{...row,last_seen:'1999-01-01'}]}]){
+    assert.doesNotMatch(ui.incidentBrief(item,now),/None recorded|data-open-case/);
+  }
+  assert.doesNotMatch(ui.incidentBrief(value,now+12000),/data-open-case/);
+});

@@ -29,10 +29,10 @@ An invalid compatibility receipt blocks resolution rather than ignoring the hold
 The daemon configuration contract is documented by
 [DNF5](https://dnf5.readthedocs.io/en/latest/dnf_daemon/dnf5daemon_dbus_api.8.html).
 
-On service startup, an inherited RESOLVING phase becomes an explicit interrupted
-check failure: its previous worker no longer belongs to the new service process.
-This permits another check without claiming a transaction completed. Prepared
-offline transactions retain their separate restart/history reconciliation.
+On service startup, Update Center reconciles inherited active phases. A
+verified pending DNF5 transaction can return to Ready to Restart. An interrupted
+phase without that evidence is closed so the user can check again. After reboot,
+the service verifies the exact offline operation against DNF5 history.
 
 Recovery V1 adds one narrow pre-update safety step to the existing DNF5
 workflow: immediately before an offline transaction is scheduled, the fixed
@@ -101,7 +101,8 @@ The DMS Secure plugin does not call `org.greyward.Update1` directly. Security
 Context reads the bounded transaction state and projects only the update phase
 into `greyward.security.shell/v1`. The taskbar shows an update badge only for
 an active phase (`RESOLVING`, `AUTHENTICATING`, `DOWNLOADING`, `INSTALLING`,
-`VERIFYING`, `PREPARING_RESTART`, or `RESTARTING`). `READY_TO_RESTART` is a
+`CHECKPOINTING`, `VERIFYING`, `UPDATING_APPLICATIONS`, `UPDATING_SECURITY`,
+`UPDATING_FIRMWARE`, `PREPARING_RESTART`, or `RESTARTING`). `READY_TO_RESTART` is a
 separate flyout message; `COMPLETE`, `FAILED`, and stale terminal records are
 never presented as an update currently in progress.
 
@@ -288,8 +289,9 @@ Result: SUCCESS
   that the link targets the stored offline transaction. The later visible
   Restart action therefore uses logind's native active-session policy without
   a second password prompt. After the new boot, a DNF5 plan reaches `COMPLETE`
-  only when a matching newer DNF5 history record reports `Ok`; a failed or
-  missing provider result remains a visible failure. During that native offline
+  only when one root-owned offline DNF5 history record carries the exact
+  GREYWARD operation ID and reports `Ok`. A missing, ambiguous or unsuccessful
+  result remains a visible failure. During that native offline
   boot, the branding package switches Plymouth to update mode before DNF5 starts.
   Its script theme shows explicit install/do-not-power-off copy and consumes
   Plymouth's provider-reported fraction for its progress bar; it shows a
@@ -308,18 +310,43 @@ Result: SUCCESS
 
 ### Scheduled unattended system updates
 
+Context 199 publishes a minimal root-owned receipt under /run after DNF
+scheduling is verified. A later desktop session can adopt the operation
+when the boot and current marker match. The local record carries the ID
+across a restart for history reconciliation. Restart rechecks the existing
+selection and cannot adopt a replacement during the click. A missing receipt
+does not cancel native work or authorize a restart from the marker alone.
+
 The installed production package also ships `greyward-auto-update.timer`. It
-runs every two days with a randomized delay and invokes the root-owned
+runs at 10:00 local time on odd dates with up to 30 minutes of jitter.
+A persistent calendar catches missed runs. The 31st and 1st are consecutive
+checks. The timer invokes the root-owned
 `greyward-auto-update` service. The service performs a read-only `dnf5
-check-upgrade --json`; when the normal Fedora system provider reports an
+check-upgrade --json` with the same desktop exclusions as the worker.
+It unlocks after validating the candidates, before the worker takes both
+locks and rechecks the offline marker. Completion requires the final worker
+event to match the live native marker. A foreign marker blocks preparation.
+Discovery joins advisory records on the complete package name, version,
+release and architecture. Incomplete advisory evidence and truncated lists
+degrade provider health. When the normal Fedora system provider reports an
 update, it delegates the mutation to the same fixed
 `/usr/libexec/greyward-update-action` boundary used by Update Center. That
-boundary creates the Recovery V1 safety point and prepares DNF5's native
-offline transaction. No user-supplied arguments, shell text, `sudo`, `pkexec`,
+boundary serializes preparation with the interactive updater, creates the
+Recovery V1 safety point, and prepares DNF5's native offline transaction. No user-supplied arguments, shell text, `sudo`, `pkexec`,
 or passwordless Polkit rule is involved, and the timer never reboots the
 machine automatically. A logged-in desktop user receives a notification that
 the update was prepared and a restart is required. System Flatpak, firmware,
 and user-scope application updates remain explicit Update Center workflows.
+
+### Firmware approval
+
+Bulk apply stages operating-system and application updates. Firmware remains in
+the discovery feed and has its own review and Polkit action. The review binds
+the device, installed version, target version, remote, branch and release
+checksums. The authenticated worker resolves that same release again and
+delegates installation to fwupd with its standard checks enabled. Changed or
+expired offers require a new review. The worker shares the update locks with
+the automatic timer and refuses to start while an offline update awaits reboot.
 
 ## Validation strategy
 
@@ -402,3 +429,18 @@ The complete provider -> adapter -> D-Bus snapshot -> UI workflow is validated w
 Flatpak is the normalized `application` provider. The adapter scans user and system scopes with bounded native queries and preserves application ID, origin, version, architecture, branch, runtime, and explicit unknown trust/restart values. Flatpak tabular output is not JSON and must be parsed as tabular data. `UpdateAll` runs user and system Flatpak transactions through the provider boundary; no Tauri/QML surface may call Flatpak directly. Progress is indeterminate unless the native provider reports a trustworthy value, and cancellation is advertised only when supported.
 
 Bazaar/Software is an install, remove, and discovery surface. GREYWARD Update Center remains the canonical application-update workflow; Bazaar update controls are disabled through its distributor configuration.
+
+## Connectivity during preparation
+
+Security Context 194 checks the configured DNF5 repositories under the
+preparation lock before creating a recovery point. Metadata resolution has
+a two-minute deadline because metalink retries can outlast the provider's
+per-transfer timeout. A failure leaves restart unscheduled, names the failing
+provider and still permits separately approved Flatpak work. Automatic checks
+defer once for 15 minutes on timeout. No public test endpoint is required.
+
+Checkpointing, package download and verification have distinct phases.
+The two-minute limit does not cap package downloads. Preparing restart begins
+only after package and transaction verification. A ready restart still requires
+the native marker and transaction evidence. Never create a marker to recover a
+network failure. Check connectivity and retry the reviewed transaction.

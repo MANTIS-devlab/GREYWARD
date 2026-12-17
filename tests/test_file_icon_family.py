@@ -26,7 +26,7 @@ class FileIconFamily(unittest.TestCase):
             required={x for x in model['folderBadges'].values() if x}
             required.update(x[0] for x in model['mimeTypes'].values())
             required.update(x[0] for x in model['objects'].values())
-            required.add('folder')
+            required.update(('folder','folder-open'))
             required.update(('arrow-down','arrow-up','plus'))
             for name in required:
                 (actions/f'strata-{name}.svg').write_text(simple)
@@ -49,18 +49,42 @@ class FileIconFamily(unittest.TestCase):
                 self.assertNotIn(b'#ff00ff',resource.read_bytes())
             original=(ROOT/'branding/source/greyward-files.svg').read_bytes()
             self.assertEqual(original,(destination/'strata/icons/scalable/apps/io.github.lgse.Strata.svg').read_bytes())
-            self.assertEqual(original,(destination/'theme/Greyward/scalable/apps/io.github.lgse.Strata.svg').read_bytes())
+            theme=destination/'theme/Greyward/scalable'
+            bins = []
+            for state in ('user-trash', 'user-trash-full'):
+                basket = ET.parse(theme / 'devices' / (state + '.svg')).getroot()
+                self.assertEqual(basket.get('viewBox'), '0 0 24 24')
+                self.assertIsNone(basket.find('.//{*}rect'), 'Trash should have no tile')
+                self.assertIsNotNone(basket.find('.//{*}ellipse'))
+                bins.append({p.get('d') for p in basket.iterfind('.//{*}path')})
+            self.assertLess(bins[0], bins[1], 'A full basket adds paper even without colour')
+            for alias in ('apps/io.github.lgse.Strata','apps/greyward-files','places/folder',
+                          'places/folder-open','places/inode-directory','actions/folder','actions/folder-open'):
+                self.assertEqual(original,(theme/(alias+'.svg')).read_bytes(),alias)
+            for name in ('folder','folder-open'):
+                path=destination/'strata/icons/scalable/actions'/f'strata-{name}.svg'
+                self.assertEqual(original,path.read_bytes())
+            home=(theme/'places/user-home.svg').read_bytes()
+            self.assertTrue(home.startswith(original.split(b'</svg>')[0]))
+            self.assertNotEqual(home,original)
+
+    def test_default_mime_badge_has_visible_ink_without_an_upstream_file_symbol(self):
+        color = json.loads(CATALOG.read_text())['palette']['muted']
+        mark = ET.fromstring(icons.glyph(ROOT, 'file', color))
+        self.assertEqual(mark.get('stroke'), color)
+        self.assertEqual(mark.get('fill'), 'none')
 
     def test_shared_folder_and_document_frames_are_bounded_valid_vectors(self):
         model=json.loads(CATALOG.read_text())
         palette=model['palette']
-        for content in (icons.folder(palette),icons.document(palette,'',palette['blue']),icons.tile(palette,'',palette['muted'])):
+        identity=(CATALOG.parent/'greyward-files.svg').read_text()
+        for content in (icons.folder(identity),icons.document(palette,'',palette['blue']),icons.tile(palette,'',palette['muted'])):
             root=ET.fromstring(content)
             self.assertEqual(root.attrib['viewBox'],'0 0 24 24')
             self.assertLess(len(content),65536)
             self.assertNotIn('filter=',content)
             self.assertNotIn('<image',content)
-        self.assertNotEqual(icons.folder(palette),icons.document(palette,'',palette['blue']))
+        self.assertNotEqual(icons.folder(identity),icons.document(palette,'',palette['blue']))
 
     def test_catalog_covers_common_objects_without_reusing_unrelated_marks(self):
         model=json.loads(CATALOG.read_text())
@@ -71,6 +95,23 @@ class FileIconFamily(unittest.TestCase):
         self.assertNotEqual(model['mimeTypes']['application-zip'],model['mimeTypes']['image-png'])
         self.assertIn('application-vnd.oasis.opendocument.text',model['mimeTypes'])
         self.assertIn('drive-removable-media-usb',model['objects'])
+
+    def test_strata_window_metrics_match_labwc(self):
+        patch = (ROOT / 'packaging/greyward-files/strata-window-controls.patch').read_text()
+        theme = (ROOT / 'environment/session/labwc/Greyward/themerc').read_text()
+        metrics = dict(line.split(': ', 1) for line in theme.splitlines()
+                       if line.startswith('window.button.') and ': ' in line)
+        side = int(metrics['window.button.width'])
+        self.assertEqual(side, int(metrics['window.button.height']))
+        gap = int(metrics['window.button.spacing'])
+        self.assertIn(f'WINDOW_BUTTON_GAP: f32 = {gap}.0;', patch)
+        button = patch.split('const WINDOW_BUTTON: IconButtonMetrics = ', 1)[1].split('};', 1)[0]
+        self.assertIn(f'size: {side}.0,', button)
+        self.assertIn(f'radius: {side / 2},', button)
+        window = patch.split('pub fn window_button<', 1)[1].split('static WINDOW_MINIMIZE', 1)[0]
+        self.assertIn('metrics.regular = WINDOW_BUTTON;', window)
+        self.assertIn('.control_size(ControlSize::Regular)', window)
+        self.assertNotIn('control_spec(look)', window)
 
     def test_compiled_icon_catalog_and_source_patch_closure_are_pinned(self):
         launcher=(ROOT/'environment/session/desktop/strata-launcher').read_text()

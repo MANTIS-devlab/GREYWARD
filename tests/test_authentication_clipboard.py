@@ -13,6 +13,22 @@ materialize = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(materialize)
 
 
+class ReleaseCompatibility(unittest.TestCase):
+    def test_selected_shell_and_enrollment_use_the_same_reviewed_profile(self):
+        root = Path(__file__).resolve().parents[1]
+        spec = (root / 'packaging/greyward-enrollment/greyward-enrollment.spec').read_text()
+        for filename, schema in [('dms-release.json', 18), ('dms-fedora45-release.json', 42)]:
+            manifest = json.loads((root / 'environment/production' / filename).read_text())
+            release = manifest['releaseId']
+            with self.subTest(release=release):
+                self.assertEqual(materialize.preflight(release, {})['configVersion'], schema)
+                if schema == 42:
+                    self.assertEqual(manifest['dms']['settingsConfigVersion'], schema)
+                version, generation = release[1:].rsplit('-', 1)
+                revision = manifest['build'].get('rpmRelease', generation)
+                self.assertIn('greyward_dms_dependency ' + version + '-' + revision + '}', spec)
+
+
 class AuthenticationClipboard(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()

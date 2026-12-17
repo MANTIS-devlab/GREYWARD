@@ -10,6 +10,46 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @unittest.skipIf(os.name == 'nt', 'Run on Fedora with the real upstream UWSM plugin')
 class SessionPolicyTests(unittest.TestCase):
+    @unittest.skipUnless(hasattr(os, 'geteuid') and os.geteuid() == 0, 'isolated root')
+    def test_prompt_upgrade_repairs_only_the_embedded_factory_helper(self):
+        import hashlib
+        import stat
+        spec = (ROOT / 'packaging/greyward-session/greyward-session.spec').read_text()
+        script = spec.split("<<'GITSTATUS_MODE'", 1)[1].split('\n', 1)[1].split('\nGITSTATUS_MODE')[0]
+        real = '/usr/share/greyward/zsh/gitstatus/gitstatusd-linux-x86_64'
+        factory = b'x' * 2127032
+        digest = '02b7bc11a70a68e484c44e3c7e4da1ed403c7b74a94a2b1e169266ea10460c79'
+        self.assertIn(digest, script)
+        with tempfile.TemporaryDirectory(dir='/root') as tmp:
+            directory = Path(tmp) / 'cache'
+            directory.mkdir()
+            path = directory / 'daemon'
+            code = script.replace(real, str(path)).replace(digest, hashlib.sha256(factory).hexdigest())
+            self.assertNotIn(real, code)
+            def run():
+                try:
+                    exec(code, {})
+                except SystemExit as result:
+                    self.assertEqual(result.code, 0)
+                return stat.S_IMODE(path.stat().st_mode)
+            path.write_bytes(b'y' * len(factory))
+            path.chmod(0o644)
+            self.assertEqual(run(), 0o644)
+            path.write_bytes(factory)
+            directory.chmod(0o777)
+            self.assertEqual(run(), 0o644)
+            directory.chmod(0o755)
+            alias = directory / 'alias'
+            os.link(path, alias)
+            self.assertEqual(run(), 0o644)
+            alias.unlink()
+            path.chmod(0o600)
+            self.assertEqual(run(), 0o600)
+            path.chmod(0o644)
+            self.assertEqual(run(), 0o755)
+            self.assertEqual(run(), 0o755)
+            self.assertEqual(path.read_bytes(), factory)
+
     def test_fresh_home_and_runtime_parents_make_upstream_quirk_work(self):
         plugin = Path('/usr/share/uwsm/plugins/labwc.sh')
         if not plugin.exists():

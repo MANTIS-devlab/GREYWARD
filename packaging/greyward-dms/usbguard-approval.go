@@ -131,7 +131,19 @@ func runIPC(ctx context.Context, pid int, target, function string, args ...strin
 	cmd := exec.CommandContext(callCtx, "/usr/bin/qs", argv...)
 	uid := os.Getuid()
 	runtime := filepath.Join("/run/greyward-application-security", "auth-"+strconv.Itoa(uid), "runtime")
-	cmd.Env = []string{
+	cmd.Env = ipcEnvironment(runtime)
+	output, err := cmd.Output()
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(output)), nil
+}
+
+// An unset locale makes Qt print a warning on the JSON channel. The request
+// can still take effect, so never retry it or strip unrecognized output.
+func ipcEnvironment(runtime string) []string {
+	return []string{
+		"LC_ALL=C.UTF-8",
 		"PATH=/usr/bin:/usr/sbin",
 		"HOME=" + filepath.Join(runtime, "..", "home"),
 		"USER=" + os.Getenv("USER"),
@@ -141,11 +153,6 @@ func runIPC(ctx context.Context, pid int, target, function string, args ...strin
 		"XDG_SESSION_TYPE=wayland",
 		"WAYLAND_DISPLAY=wayland-0",
 	}
-	output, err := cmd.Output()
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(string(output)), nil
 }
 
 func decodeIPCResult(output string) (approvalResult, error) {

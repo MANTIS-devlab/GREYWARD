@@ -26,6 +26,7 @@ class UpdateHistoryTests(unittest.TestCase):
             other.mkdir()
             (other / "class").write_text("0x0c0330\n", encoding="utf-8")
 
+            (display / "label").write_bytes(b"Graphics \xff")
             devices = update_center.essential_pci_devices(root)
 
         self.assertEqual([item["sysfs_name"] for item in devices], ["pci-display"])
@@ -54,6 +55,38 @@ class UpdateHistoryTests(unittest.TestCase):
         self.assertEqual(records[0]["metadata"]["package_name"], "kernel-modules")
         self.assertTrue(records[0]["update_available"])
         self.assertEqual(records[0]["metadata"]["resolution"], "AVAILABLE")
+
+    def test_driver_inventory_failure_does_not_turn_into_an_install(self):
+        with patch.object(update_center, "dnf5_driver_candidates") as lookup:
+            records, errors = update_center.essential_driver_records(None)
+            self.assertTrue(errors)
+            self.assertFalse(records)
+            lookup.assert_not_called()
+
+    def test_duplicate_ports_get_one_lookup_and_a_single_package(self):
+        devices = [{"sysfs_name": f"port-{n}", "modalias": "pci:abc"} for n in range(3)]
+        with (patch.object(update_center, "essential_pci_devices", return_value=devices),
+              patch.object(update_center, "dnf5_driver_candidates",
+                           return_value=([{"name":"kernel-modules-extra"}], None)) as lookup):
+            records, errors = update_center.essential_driver_records({})
+            self.assertFalse(errors)
+            self.assertEqual(len(records), 3)
+            self.assertEqual(update_center.essential_driver_package_names(records), ["kernel-modules-extra"])
+            lookup.assert_called_once_with("pci:abc")
+
+    def test_excluded_tuple_stays_held_even_if_metadata_matches(self):
+        row = dict(name="labwc", evr="1-1", arch="x86_64", repo_id="fedora")
+        with (patch("greyward_security_context.dms_compatibility.constraints", return_value={"labwc":"1-1"}),
+              patch.object(update_center.shutil,"which",return_value="/usr/bin/dnf5"),
+              patch.object(update_center,"dnf5_daemon_upgrades",return_value=[row]),
+              patch.object(update_center,"installed_rpm_versions",return_value={}),
+              patch.object(update_center,"essential_driver_records",return_value=([],[])) as scan,
+              patch.object(update_center,"compatibility_plan",return_value=[]),
+              patch.object(update_center,"run_json",return_value=([],None))):
+            _, records = update_center.dnf5()
+            self.assertTrue(records[0]["metadata"]["compatibility_hold"])
+            self.assertFalse(records[0]["update_available"])
+            scan.assert_called_once()
 
     def test_driver_record_does_not_reinstall_a_matching_installed_package(self):
         device = {"sysfs_name": "pci-network", "class_code": "0x020000", "modalias": "pci:test", "vendor": None, "device": None, "label": None}
@@ -111,7 +144,7 @@ class UpdateHistoryTests(unittest.TestCase):
             calls.append(argv)
             if "remote-ls" in argv:
                 return SimpleNamespace(returncode=1, stdout="", stderr="remote unavailable")
-            return SimpleNamespace(returncode=0, stdout="org.example.App\tExample\t1\tflathub\tx86_64\tstable\truntime\n", stderr="")
+            return SimpleNamespace(returncode=0, stdout="org.example.App\tExample\t1\tflathub\tx86_64\tstable\truntime\t123456789abc\n", stderr="")
 
         with patch.object(update_center.shutil, "which", return_value="/usr/bin/flatpak"), patch.object(update_center.subprocess, "run", side_effect=fake_run):
             health, records = update_center.flatpak()
@@ -122,9 +155,41 @@ class UpdateHistoryTests(unittest.TestCase):
         self.assertTrue(all(record["update_available"] is False for record in records))
         self.assertTrue(any("remote-ls" in call for call in calls))
 
+    def test_resolved_goal_with_warnings_excludes_skips_and_replacements(self):
+        new = dict(name='mailcraft', arch='x86_64', evr='0.18.0-1', repo_id='greyward-mailcraft')
+        blocked = dict(new, name='qt6-qtbase', repo_id='updates')
+        other = dict(new, evr='0.19.0-1')
+        upgrade = ('Package', 'Upgrade', 'User', {}, new)
+        items = [upgrade, ('Package', 'Replaced', '', {}, other), ('Skipped', '', '', {}, blocked)]
+        selected = update_center.goal_packages(items, 1)
+        self.assertEqual(selected, [upgrade])
+        update_center.mark_unscheduled([new, blocked, other], selected)
+        self.assertNotIn('solver_hold', new)
+        self.assertTrue(blocked['solver_hold'] and other['solver_hold'])
+        for result in (2, 99):
+            with self.assertRaises(update_center.ResolutionError):
+                update_center.goal_packages(items, result)
+
+    def test_advisories_are_scoped_to_the_exact_package(self):
+        rows = [{"name":name, "evr":"1-2.fc45", "arch":"x86_64"} for name in ("lib", "other-lib")]
+        notice = {"nevra":"other-lib-1-2.fc45.x86_64", "type":"security"}
+        for advisories, expected in (([notice], "AVAILABLE"), (None, "DEGRADED")):
+            with (
+                patch("greyward_security_context.dms_compatibility.constraints", return_value={}),
+                patch.object(update_center.shutil,"which",return_value="/usr/bin/dnf5"),
+                patch.object(update_center,"dnf5_daemon_upgrades",return_value=rows),
+                patch.object(update_center,"installed_rpm_versions",return_value={}),
+                patch.object(update_center,"essential_driver_records",return_value=([],[])),
+                patch.object(update_center,"run_json",side_effect=[(advisories,None),([],None)]),
+            ):
+                health, records = update_center.dnf5()
+                self.assertEqual(health["state"],expected)
+                self.assertEqual(records[0]["security_relevance"],"UNKNOWN")
+                self.assertEqual(records[1]["security_relevance"],"SECURITY_FIX" if advisories else "UNKNOWN")
+
     def test_flatpak_successful_empty_update_query_is_available(self):
         def fake_run(argv, **kwargs):
-            listing = "org.example.App\tExample\t1\tflathub\tx86_64\tstable\truntime\n"
+            listing = "org.example.App\tExample\t1\tflathub\tx86_64\tstable\truntime\t123456789abc\n"
             return SimpleNamespace(returncode=0, stdout=listing if "list" in argv else "", stderr="")
 
         with patch.object(update_center.shutil, "which", return_value="/usr/bin/flatpak"), patch.object(update_center.subprocess, "run", side_effect=fake_run):
@@ -133,6 +198,84 @@ class UpdateHistoryTests(unittest.TestCase):
         self.assertEqual(health["state"], "AVAILABLE")
         self.assertEqual(len(records), 2)
         self.assertTrue(all(record["update_available"] is False for record in records))
+
+    def test_flatpak_inventory_failure_or_incomplete_rows_degrade_coverage(self):
+        def row(index):
+            return f"org.example.App{index}\tExample\t1\tflathub\tx86_64\tstable\truntime\t123456789abc\n"
+
+        for count, failed, malformed in ((0, True, False), (0, False, True),
+                                         (257, False, False), (513, False, False)):
+            def fake_run(argv, **kwargs):
+                if "remote-ls" in argv:
+                    return SimpleNamespace(returncode=0, stdout="", stderr="")
+                text = "incomplete\n" if malformed else "".join(row(i) for i in range(count))
+                return SimpleNamespace(returncode=int(failed), stdout=text, stderr="")
+
+            with self.subTest(count=count, failed=failed, malformed=malformed), \
+                    patch.object(update_center.shutil, "which", return_value="/usr/bin/flatpak"), \
+                    patch.object(update_center.subprocess, "run", side_effect=fake_run):
+                health, records = update_center.flatpak()
+                self.assertEqual(health["state"], "DEGRADED")
+                self.assertIsNone(health["last_successful_at"])
+                self.assertLessEqual(len(records), 512)
+
+    def test_flatpak_updates_use_full_installed_ref(self):
+        stable = "org.example.App\tExample\t1\tflathub\tx86_64\tstable\truntime\t123456789abc\n"
+        beta = stable.replace("stable", "beta")
+
+        def fake_run(argv, **kwargs):
+            rows = stable + beta if "list" in argv else beta.replace("123456789abc", "bbbbbbbbbbbb")
+            return SimpleNamespace(returncode=0, stdout=rows if "--user" in argv else "", stderr="")
+
+        with patch.object(update_center.shutil, "which", return_value="/usr/bin/flatpak"), \
+                patch.object(update_center.subprocess, "run", side_effect=fake_run):
+            health, records = update_center.flatpak()
+        self.assertEqual(health["state"], "AVAILABLE")
+        self.assertEqual(len({record["id"] for record in records}), 2)
+        self.assertEqual([record["update_available"] for record in records], [False, True])
+
+    def test_flatpak_runtime_only_rebuild_and_missing_origins(self):
+        row = "org.example.Platform\tExample\t\tflathub\tx86_64\t50\t\t0123456789ab\n"
+        for target in ("fedcba987654", "0123456789ab", "broken", "wrong-origin"):
+            def query(argv, **kwargs):
+                self.assertIn("--all", argv)
+                if "--user" in argv:
+                    return "", None
+                if "list" in argv:
+                    return row, None
+                self.assertEqual(argv[-2:], ["--", "flathub"])
+                result = row.replace("0123456789ab", target)
+                if target == "wrong-origin":
+                    result = row.replace("flathub", "other").replace("0123456789ab", "fedcba987654")
+                return result, None
+            with self.subTest(target=target), patch.object(update_center.shutil, "which", return_value="/usr/bin/flatpak"), \
+                    patch.object(update_center, "run_text", side_effect=query):
+                health, records = update_center.flatpak()
+                expected = target == "fedcba987654"
+                self.assertEqual(health["state"], "AVAILABLE" if expected else "DEGRADED")
+                self.assertEqual(records[0]["update_available"], expected)
+                if expected:
+                    self.assertEqual(records[0]["available_version"], "50 · fedcba987654")
+
+    def test_flatpak_origin_budget_is_shared(self):
+        rows = "org.example.App\tExample\t1\tfirst\tx86_64\tstable\truntime\t123456789abc\n"
+        rows += rows.replace("first", "second").replace("App", "Two")
+        with patch.object(update_center.shutil, "which", return_value="/usr/bin/flatpak"), \
+                patch.object(update_center.time, "monotonic", side_effect=[0, 1, 15, 16]), \
+                patch.object(update_center, "run_text", side_effect=[(rows, None), ("", None), ("", None)]) as query:
+            health, records = update_center.flatpak()
+        self.assertEqual(len(records), 2)
+        self.assertEqual(health["state"], "DEGRADED")
+        self.assertIn("timed out", health["reason"])
+        self.assertEqual(query.call_args_list[1].kwargs["timeout"], update_center.COMMAND_TIMEOUT - 1)
+
+    def test_dnf5_live_empty_object_and_contradictory_status(self):
+        for code, payload in [(0, {}), (0, {"upgrades": []})]:
+            self.assertEqual(update_center.dnf_upgrade_rows(payload, code), [])
+        for code, payload in [(100, {}), (100, {"upgrades":[]}), (0, {"other":[]}),
+                              (0, {"upgrades":[{"name":"rpm"}, None]}), (1, {})]:
+            with self.assertRaises(ValueError):
+                update_center.dnf_upgrade_rows(payload, code)
 
     def test_dnf_check_upgrade_exit_100_is_accepted(self):
         completed = SimpleNamespace(returncode=100, stdout='{"upgrades": []}', stderr="")
@@ -205,6 +348,27 @@ class UpdateHistoryTests(unittest.TestCase):
         self.assertEqual(history[0]["result"], "UNKNOWN")
         self.assertEqual(history[0]["timestamp"], "2026-09-01T10:00:00Z")
         self.assertEqual(history[0]["provider"], "DNF5")
+
+    def test_completed_upgrade_disappears_from_catalog_but_stays_in_history(self):
+        tx = {"id": 9, "status": "Ok", "user_id": 0, "end_time": 1797334063,
+              "packages": [{"action": "Upgrade", "nevra": "gw-center-0:1-169.fc45.x86_64"},
+                           {"action": "Replaced", "nevra": "gw-center-0:1-168.fc45.x86_64"},
+                           {"action": "Replaced", "nevra": "unrelated-0:1-1.fc45.x86_64"}]}
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+                update_center, "history_path", return_value=Path(directory)/"history.json"), patch.object(
+                update_center, "run_json", return_value=([tx], None)):
+            for _ in range(2):
+                result = update_center.update_history([], [], update_center._dnf_changes())
+                self.assertEqual(len(result), 1)
+                self.assertEqual(result[0]["new_version"], "0:1-169.fc45")
+                self.assertEqual(result[0]["result"], "SUCCESS")
+            tx["status"] = "Error"
+            self.assertFalse(list(update_center._dnf_changes()))
+            tx.update(status="Ok", user_id=1000)
+            self.assertFalse(list(update_center._dnf_changes()))
+            tx.update(user_id=0)
+            tx["packages"].append(tx["packages"][1])
+            self.assertFalse(list(update_center._dnf_changes()))
 
     def test_history_does_not_create_a_transition_from_first_observation(self):
         record = {

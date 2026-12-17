@@ -5,6 +5,7 @@ does not walk a user's home directory or inspect running processes.
 """
 from __future__ import annotations
 
+from greyward_security_context.durable import publish_json
 import hashlib
 import json
 import os
@@ -171,24 +172,31 @@ class PersistenceMonitor:
         try:
             value = json.loads(self.state_path.read_text(encoding="utf-8"))
             return value if isinstance(value, dict) else None
-        except (OSError, json.JSONDecodeError):
+        except (OSError, UnicodeError, json.JSONDecodeError):
             return None
+
+    @staticmethod
+    def _recent(value, now):
+        entries = (value or {}).get("recent_changes")
+        if not isinstance(entries, list):
+            return []
+        return [e for e in entries[-MAX_EVENTS:] if isinstance(e, dict)
+                and type(e.get("observed_at")) in (float, int)
+                and now - 300 < e["observed_at"] <= now]
 
     def scan(self) -> list[dict]:
         current = snapshot(self.home)
         previous = self._load()
         changes = [] if previous is None else diff(previous, current)
         observed_at = time.time()
-        recent = [entry for entry in (previous or {}).get('recent_changes', []) if 0 <= observed_at - entry.get('observed_at', 0) < 300]
+        recent = self._recent(previous, observed_at)
         recent.extend({**change, 'observed_at': observed_at} for change in changes)
         current['recent_changes'] = recent[-MAX_EVENTS:]
-        self.state_path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.state_path.with_suffix(".new")
-        temporary.write_text(json.dumps(current, sort_keys=True, separators=(",", ":")), encoding="utf-8")
-        os.replace(temporary, self.state_path)
+        if current != previous:
+            publish_json(self.state_path, current)
         return changes
 
     def recent_changes(self) -> list[dict]:
         """Bounded observations, not unresolved findings or a second monitor."""
         current = time.time()
-        return [entry for entry in (self._load() or {}).get('recent_changes', []) if 0 <= current - entry.get('observed_at', 0) < 300][-MAX_EVENTS:]
+        return self._recent(self._load(), current)

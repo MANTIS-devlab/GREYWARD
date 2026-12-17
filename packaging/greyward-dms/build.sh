@@ -1,11 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# Run inside an isolated Fedora 44 builder with these inputs already present.
+# Run inside an isolated Fedora 44 or 45 builder with these inputs already present.
 # No dependency/network resolution is allowed in rpmbuild.
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 inputs=${1:?Usage: build.sh VERIFIED-INPUT-DIRECTORY NEW-OUTPUT-DIRECTORY}
 output=${2:?Provide a new output directory}
-manifest=${3:-$repo/environment/production/dms-release.json}
+manifest=${3:-}
+if [[ -z "$manifest" ]]; then
+  case "$(rpm -E '%fedora')" in
+    44) manifest="$repo/environment/production/dms-release.json" ;;
+    45) manifest="$repo/environment/production/dms-fedora45-release.json" ;;
+    *) echo "Unsupported Fedora builder. Supply a verified DMS receipt." >&2; exit 1 ;;
+  esac
+fi
 test ! -e "$output"
 mkdir -p "$output"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}
 python3 - "$manifest" "$inputs" "$output/SOURCES" <<'PY'
@@ -34,17 +41,26 @@ repo=pathlib.Path(sys.argv[1]).resolve(); m=json.load(open(sys.argv[2]))
 patches=(repo/m.get('patchDirectory','environment/patches/dms')).resolve()
 if not patches.is_relative_to(repo/'environment/patches') or not patches.is_dir():
  raise SystemExit('Candidate patches must be a reviewed repository patch directory')
-shutil.copytree(patches,sys.argv[3])
+# Generation 10 extends F45 alone. Preserve the byte-pinned F44 build.
+legacy=m.get('releaseId')=='v2.0.0-8' and m['build'].get('fedora')==44
+shutil.copytree(patches,sys.argv[3],ignore=shutil.ignore_patterns('greyward-security-cards.patch') if legacy else None)
 plugins=(repo/m.get('firstPartyDirectory','environment/session/dankmaterialshell/plugins')).resolve()
 if not plugins.is_relative_to(repo/'environment/session') or not plugins.is_dir():
  raise SystemExit('Candidate plugins must be a reviewed repository session directory')
+staged=pathlib.Path(sys.argv[3]).parents[1]/'session/dankmaterialshell/plugins'
+shutil.copytree(plugins,staged)
+if m['build'].get('fedora')==45:
+ shutil.copytree(repo/'environment/session/dms-fedora45-plugins',staged,dirs_exist_ok=True)
+plugins=staged
 if m.get('firstPartySources'):
  actual={p.relative_to(plugins).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in plugins.rglob('*') if p.is_file()}
  if actual != m['firstPartySources']: raise SystemExit('Changed first-party plugin inputs')
-shutil.copytree(plugins,pathlib.Path(sys.argv[3]).parents[1]/'session/dankmaterialshell/plugins')
 if m.get('shellAdditions'):
  assets=repo/'environment/session/dms-2.0'
- shutil.copytree(assets,pathlib.Path(sys.argv[3]).parents[1]/'session/dms-2.0')
+ staged_assets=pathlib.Path(sys.argv[3]).parents[1]/'session/dms-2.0'
+ shutil.copytree(assets,staged_assets)
+ if legacy:
+  shutil.copyfile(repo/'environment/session/dms-fedora44/assets/greyward-settings.svg', staged_assets/'assets/greyward-settings.svg')
 PY
 tar -C "$output/input-stage" -czf "$output/SOURCES/greyward-dms-inputs.tar.gz" .
 python3 - "$manifest" "$repo/packaging/greyward-dms/greyward-dms.spec" "$output/SPECS/greyward-dms.spec" <<'PY'
@@ -68,14 +84,21 @@ if any(not re.fullmatch(r'[A-Za-z0-9_.:+-]+',str(value)) for value in [*values.v
  raise SystemExit('Invalid RPM macro or dependency value')
 prefix+=''.join(f'%global greyward_{name} {value}\n' for name,value in values.items())
 prefix+=''.join(f'Requires: {name} = {value}\n' for name,value in sorted(pins.items()))
-if 'rpmRelease' in m['build']:
+# A client correction changes executable bytes and cannot satisfy an
+# enrollment pin for the predecessor, even with an unchanged shell.
+if 'rpmRelease' in m['build'] and 'clientUpdate' not in m['build'] and m['build'].get('fedora') != 45:
  prefix+=f'Provides: greyward-dms = {version}-{match[1]}%{{?dist}}\n'
 plugin_update=m['build'].get('pluginUpdate')
 if plugin_update:
  predecessor=plugin_update.get('basePackage','')
- if (not re.fullmatch(r'greyward-dms-'+re.escape(version)+'-'+re.escape(match[1])+r'\.[1-9][0-9]*\.fc44\.x86_64',predecessor)
-     or plugin_update.get('requiresProtectedMigration') is not False):
+ if plugin_update.get('requiresProtectedMigration') is not False:
   raise SystemExit('Invalid ordinary-plugin predecessor compatibility')
+ if m['build'].get('fedora')==45:
+  if predecessor!=f'greyward-dms-{version}-{match[1]}.2.fc45.x86_64':
+   raise SystemExit('Invalid Fedora 45 plugin predecessor')
+ else:
+  if not re.fullmatch(r'greyward-dms-'+re.escape(version)+r'-'+re.escape(match[1])+r'\.[1-9][0-9]*\.fc44\.x86_64',predecessor):
+   raise SystemExit('Invalid ordinary-plugin predecessor compatibility')
  prefix+='Provides: greyward-dms = '+predecessor.removeprefix('greyward-dms-').removesuffix('.x86_64')+'\n'
 pathlib.Path(sys.argv[3]).write_text(prefix+pathlib.Path(sys.argv[2]).read_text())
 PY

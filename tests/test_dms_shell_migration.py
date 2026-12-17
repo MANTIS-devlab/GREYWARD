@@ -29,13 +29,39 @@ def sha(data):
 
 
 class DmsShellMigrationTests(unittest.TestCase):
+    def test_protected_layout_upgrade_never_replaces_local_commands(self):
+        factory = (ROOT / 'environment/session/labwc/rc.xml').read_text()
+        current = factory.replace('/usr/local/bin/greyward-session-lock', '/usr/bin/greyward-guard lock')
+        release50 = current.replace('-u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_CACHE_HOME -u XDG_DATA_DIRS ', '')
+        self.assertNotEqual(release50, current)
+        self.assertEqual(migration.decoration_update(release50.encode(), factory.encode()), current.encode())
+        start = release50.index('    <!-- The protected launcher')
+        end = release50.index('  </windowRules>', start)
+        previous = (release50[:start] + release50[end:]).encode()
+        update = migration.decoration_update
+        self.assertEqual(update(previous, factory.encode()), current.encode())
+        self.assertIsNone(update(current.encode(), factory.encode()))
+        self.assertIsNone(update(previous + b' ', factory.encode()))
+        self.assertIsNone(update(previous, factory.encode() + b' '))
+
     def test_quiescent_check_rejects_account_name_before_scanning_processes(self):
-        replies = [SimpleNamespace(stdout='49 1000 fixture-user seat0\n'),
+        replies = [SimpleNamespace(stdout='[{"session":"49","seat":"seat0"}]'),
                    SimpleNamespace(stdout='Name=fixture-user\nClass=user\nSeat=seat0\nRemote=no\n')]
         with patch.object(migration.subprocess, 'run', side_effect=replies), patch.object(Path, 'iterdir') as scan:
             with self.assertRaisesRegex(RuntimeError, 'Log out'):
                 migration.ensure_quiescent({'fixture-user'})
         scan.assert_not_called()
+
+    def test_remote_logout_race_never_requeries_unrelated_session(self):
+        for raw in ('[{"session":"138","seat":null}]', '[{"session":"138"}]'):
+            with patch.object(migration.subprocess, 'run', return_value=SimpleNamespace(stdout=raw)) as run, patch.object(Path, 'iterdir', return_value=[]):
+                if 'seat' in raw:
+                    migration.ensure_quiescent({'fixture-user'})
+                else:
+                    with self.assertRaises(RuntimeError):
+                        migration.ensure_quiescent({'fixture-user'})
+                self.assertEqual(run.call_count, 1)
+                self.assertIn('--json=short', run.call_args.args[0])
 
     def test_session_only_refresh_keeps_every_other_protected_digest(self):
         desktop={'schema':'greyward.protected-desktop/v1','files':{'verify.py':'a'*64,'session.py':'b'*64,'bin/labwc':'c'*64}}
@@ -206,11 +232,19 @@ class DmsShellMigrationTests(unittest.TestCase):
             with self.subTest(fixed_input=fixed_input):
                 self.exercise_fixed_input_migration(fixed_input)
 
-    def exercise_fixed_input_migration(self, fixed_input):
+    @unittest.skipUnless(hasattr(os, 'fork') and os.geteuid() == 0, 'requires isolated root')
+    def test_interruption_never_splits_guardian_and_admin_receipts(self):
+        for point in ('before', 'after', 'receipt', 'settled'):
+            with self.subTest(point=point):
+                self.exercise_fixed_input_migration('verify.py', point)
+
+    def exercise_fixed_input_migration(self, fixed_input, cut=None):
         with tempfile.TemporaryDirectory(prefix='greyward-verifier-migration-',
                                           dir='/root') as directory:
             root = Path(directory)
-            base, admin, source = root / 'desktop', root / 'administration', root / 'source'
+            seat = root / 'seat'
+            seat.mkdir(mode=0o755)
+            base, admin, source = seat / 'desktop', seat / 'administration', root / 'source'
             base.mkdir(mode=0o755)
             admin.mkdir(mode=0o755)
             source.mkdir(mode=0o755)
@@ -237,6 +271,14 @@ class DmsShellMigrationTests(unittest.TestCase):
             (admin / 'manifest.json').write_bytes(admin_bytes)
             (admin / 'manifest.json').chmod(0o444)
 
+            inputs = root / 'inputs.json'
+            inputs.write_bytes(b'{}')
+            receipt = root / 'transaction.json'
+            with patch.multiple(migration, BASE=base, ADMIN=admin, INPUTS=inputs):
+                receipt.write_bytes(migration.encode_record({
+                    'schema': 'greyward.installer-enrollment/v1', 'phase': 'PENDING_SESSION',
+                    'inputs': migration.seat_inputs(base, admin), 'accounts': ['synthetic-user']}))
+            receipt.chmod(0o600)
             # Ubuntu CI has chcon but no SELinux labels. Emulate only that
             # syscall boundary there; on a SELinux host retain real chcon.
             # Root ownership, atomic replacement and linked receipts remain
@@ -256,28 +298,145 @@ class DmsShellMigrationTests(unittest.TestCase):
             with patch.object(migration, 'LOCK', root / 'migration.lock'), \
                     patch.object(migration, 'ensure_quiescent'), \
                     patch.object(migration.subprocess, 'run', side_effect=copy_label):
-                result = migration.migrate_verifier_only(base, admin, source, session_only=(fixed_input == 'session.py'))
-
+                with patch.multiple(migration, BASE=base, ADMIN=admin, INPUTS=inputs, RECEIPT=receipt):
+                    self.check_publication(base, admin, source, fixed_input, cut, old_verifier,
+                                           new_verifier)
+                    self.assertEqual(json.loads(receipt.read_bytes())['inputs'], migration.seat_inputs(base, admin))
+                    self.assertFalse((root / '.seat-publication.json').exists())
+            if cut in ('after', 'receipt', 'settled'):
+                return
+            label_copies = [x for x in label_copies if Path(x[2]).parent != root]
             refreshed_desktop = json.loads((base / 'desktop.json').read_bytes())
             refreshed_admin = json.loads((admin / 'manifest.json').read_bytes())
-            self.assertIn('refreshed', result)
             self.assertEqual((base / fixed_input).read_bytes(), new_verifier)
             self.assertEqual(refreshed_desktop['files'][fixed_input], sha(new_verifier))
             self.assertEqual(refreshed_admin['desktop'], sha((base / 'desktop.json').read_bytes()))
             self.assertEqual(len(label_copies), 3)
 
+    def check_publication(self, base, admin, source, fixed_input, cut, old_verifier, new_verifier):
+        if cut:
+            exchange = migration.exchange_shell
+            write = migration.atomic_write
+            finish = migration.finish_receipt
+            def interrupt(active, candidate):
+                if cut == 'before':
+                    os._exit(47)
+                exchange(active, candidate)
+                if cut == 'after':
+                    os._exit(47)
+            def commit(path, *args):
+                write(path, *args)
+                if cut == 'receipt' and path == migration.RECEIPT:
+                    os._exit(47)
+            def settle():
+                pending = migration.RECEIPT.with_name('.seat-publication.json').exists()
+                finish()
+                if pending and cut == 'settled':
+                    os._exit(47)
+            pid = os.fork()
+            if not pid:
+                with (patch.object(migration, 'exchange_shell', side_effect=interrupt),
+                      patch.object(migration, 'atomic_write', side_effect=commit),
+                      patch.object(migration, 'finish_receipt', side_effect=settle)):
+                    migration.migrate_verifier_only(base, admin, source)
+                os._exit(1)
+            self.assertEqual(os.waitpid(pid, 0)[1], 47 << 8)
+            live = (base / 'desktop.json').read_bytes()
+            self.assertEqual(json.loads((admin / 'manifest.json').read_bytes())['desktop'], sha(live))
+            migration.trusted_tree(base, json.loads(live))
+            self.assertEqual((base / fixed_input).read_bytes(), old_verifier if cut == 'before' else new_verifier)
+            stage = migration.staging_area(base)
+            self.assertTrue(stage.is_dir())
+            for _ in range(2):
+                with migration.migration_lock(base):
+                    self.assertFalse(stage.exists())
+                    self.assertEqual((base / 'desktop.json').read_bytes(), live)
+            if cut in ('after', 'receipt', 'settled'):
+                return
+        result = migration.migrate_verifier_only(base, admin, source, session_only=(fixed_input == 'session.py'))
+        self.assertIn("refreshed", result)
+
     @unittest.skipUnless(os.name != 'nt' and hasattr(os, 'geteuid') and os.geteuid() == 0,
                          'requires root Linux ownership primitives')
+    @unittest.skipUnless(sys.platform == "linux", "Fedora filesystem exchange")
+    def test_shell_exchange_and_rollback_preserve_previous_inodes(self):
+        with tempfile.TemporaryDirectory() as root:
+            active, staged = Path(root)/'shell', Path(root)/'staged'
+            active.mkdir()
+            staged.mkdir()
+            (active/'main.qml').write_text('known')
+            (staged/'main.qml').write_text('candidate')
+            before = (active/'main.qml').stat().st_ino
+            migration.exchange_shell(active, staged)
+            self.assertEqual((active/'main.qml').read_text(), 'candidate')
+            self.assertEqual((staged/'main.qml').stat().st_ino, before)
+            migration.exchange_shell(active, staged)
+            migration.sync_path(active.parent)
+            self.assertEqual((active/'main.qml').stat().st_ino, before)
+            with self.assertRaises(OSError):
+                migration.exchange_shell(active, Path(root)/'missing')
+            self.assertEqual((active/'main.qml').read_text(), 'known')
+
     def test_atomic_write_keeps_original_when_label_copy_fails(self):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / 'verify.py'
             target.write_bytes(b'previous verifier')
-            with patch.object(migration.subprocess, 'run', side_effect=
-                              subprocess.CalledProcessError(1, 'chcon')):
+            with (patch.object(os, 'chown', create=True),
+                  patch.object(migration.subprocess, 'run', side_effect=subprocess.CalledProcessError(1, 'chcon'))):
                 with self.assertRaises(subprocess.CalledProcessError):
                     migration.atomic_write(target, b'candidate', 0o444, target)
             self.assertEqual(target.read_bytes(), b'previous verifier')
             self.assertEqual(list(Path(directory).iterdir()), [target])
+
+    @unittest.skipUnless(hasattr(os, 'geteuid') and os.geteuid() == 0, 'isolated root')
+    def test_retry_does_not_remove_an_existing_pid_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / 'receipt'
+            target.write_bytes(b'old')
+            other = target.with_name('.receipt.migration-' + str(os.getpid()))
+            other.write_bytes(b'unrelated')
+            with patch.object(migration.subprocess, 'run'):
+                migration.atomic_write(target, b'new', 0o600, target)
+            self.assertEqual(other.read_bytes(), b'unrelated')
+            self.assertEqual(target.read_bytes(), b'new')
+
+    @unittest.skipUnless(sys.platform == 'linux' and os.geteuid() == 0, 'isolated root')
+    def test_staging_cleanup_is_bounded_and_repeatable(self):
+        with tempfile.TemporaryDirectory(dir='/root') as directory:
+            root = Path(directory)
+            base = root / 'seat/desktop'
+            base.mkdir(parents=True)
+            (base / 'desktop.json').write_bytes(b'{}')
+            old = root / '.dms-migration-ztvwcunj'
+            old.mkdir(mode=0o700)
+            (old / 'assembled/shell').mkdir(parents=True)
+            (old / 'assembled/authentication.json').touch()
+            work = root / '.dms-migration-work'
+            work.mkdir(mode=0o700)
+            (work / 'dms').touch()
+            other = root / '.dms-migration-unrelated'
+            other.mkdir(mode=0o700)
+            with patch.multiple(migration, BASE=base, LOCK=root / 'lock', RECEIPT=root / 'receipt'):
+                for _ in range(2):
+                    with migration.migration_lock(base):
+                        self.assertFalse(work.exists())
+                        self.assertFalse(old.exists())
+                        self.assertTrue(other.exists())
+                work.mkdir(mode=0o700)
+                for name in ('unexpected', 'assembled'):
+                    item = work / name
+                    if name == 'unexpected':
+                        item.touch()
+                    else:
+                        item.symlink_to(base)
+                    with self.assertRaises(RuntimeError), migration.migration_lock(base):
+                        self.fail('accepted unexpected staging')
+                    item.unlink()
+                mount = f'1 2 0:1 / {work}/assembled rw - tmpfs tmpfs rw'
+                with patch.object(Path, 'read_text', return_value=mount):
+                    with self.assertRaisesRegex(RuntimeError, 'Mount in protected'):
+                        migration.discard_stage(work, assembly=True)
+                self.assertEqual((base / 'desktop.json').read_bytes(), b'{}')
 
     def test_verifier_only_migration_is_quiescent_and_updates_linked_receipts(self):
         source = SOURCE.read_text()
@@ -288,7 +447,32 @@ class DmsShellMigrationTests(unittest.TestCase):
         self.assertIn("atomic_write(base / 'verify.py', verifier_bytes", source)
         self.assertIn("atomic_write(desktop_path, new_desktop_bytes", source)
         self.assertIn("atomic_write(admin_path, new_admin_bytes", source)
-        self.assertIn("atomic_write(base / 'verify.py', previous_verifier", source)
+        self.assertIn("exchange_shell(live, candidate)", source)
+
+    def test_admin_payload_is_exact_and_never_approves_new_tool_bytes(self):
+        sources = migration.ADMIN_SOURCES
+        tools = {name: 'b' * 64 for name in ('/usr/bin/sudo', '/usr/bin/bash', '/usr/bin/unix_chkpwd')}
+        files = {name: 'a' * 64 for name in sources}
+        files['unix_chkpwd'] = 'b' * 64
+        old = dict(schema='greyward.administration/v1', files=files, tools=tools)
+        inventory = ''.join(f'{path}\t{sha(name.encode())}\n' for name, path in sources.items())
+        data = {path: name.encode() for name, path in sources.items()}
+        with (patch.object(migration, 'trusted_file', side_effect=lambda path, _: data[path]),
+              patch.object(migration.subprocess, 'check_output', return_value=inventory) as query):
+            self.assertEqual(migration.admin_inputs(old)['terminal'], b'terminal')
+            self.assertEqual(files['terminal'], 'a' * 64)
+            for bad in ('', inventory + inventory, inventory.replace(sha(b'terminal'), '0' * 64)):
+                query.return_value = bad
+                with self.assertRaisesRegex(RuntimeError, 'package mismatch'):
+                    migration.admin_inputs(old)
+            query.return_value = inventory
+            for field, key in [('tools', '/usr/bin/bash'), ('files', 'worker.py')]:
+                bad = dict(old, **{field: {k: v for k, v in old[field].items() if k != key}})
+                with self.assertRaisesRegex(RuntimeError, 'Incomplete'):
+                    migration.admin_inputs(bad)
+            files['unix_chkpwd'] = 'c' * 64
+            with self.assertRaisesRegex(RuntimeError, 'Incomplete'):
+                migration.admin_inputs(old)
 
     def test_administration_receipt_rejects_malformed_desktop_link(self):
         admin = {'schema': 'greyward.administration/v1', 'desktop': 'not-a-digest',
@@ -326,9 +510,21 @@ class DmsShellMigrationTests(unittest.TestCase):
         self.assertIn("greyward-usbguard-approval'", source)
         self.assertIn("greyward-usbguard-auth-approval'", source)
         self.assertLess(source.rindex('activate_usbguard_approval_policy(accounts)'),
-                        source.index('if payload_matches_current(desktop'))
+                        source.index('payload_matches_current(desktop', source.index('def migrate(assembler=')))
 
-    @unittest.skipUnless(hasattr(socket, 'AF_UNIX'), 'requires Unix domain sockets')
+    def label_test_runtime(self, runtime):
+        # Only the parent normally belongs to root. Keep real mode/type checks
+        # on every path in user-owned build environments too.
+        check = migration._owned_runtime_directory
+        def owned(path, uid):
+            if path == runtime.parent:
+                self.assertEqual(uid, 0)
+                uid = os.getuid()
+            return check(path, uid)
+        with patch.object(migration, '_owned_runtime_directory', side_effect=owned):
+            migration.label_existing_usbguard_runtime(runtime, os.getuid())
+
+    @unittest.skipUnless(hasattr(socket, 'AF_UNIX') and hasattr(os, 'getuid'), 'requires Unix domain sockets')
     def test_migration_relabels_only_owned_existing_usbguard_runtime_endpoints(self):
         with tempfile.TemporaryDirectory() as directory:
             runtime = Path(directory) / 'runtime'
@@ -347,7 +543,7 @@ class DmsShellMigrationTests(unittest.TestCase):
                 usb_socket.bind(str(by_id / 'ipc.sock'))
                 (by_id / 'ipc.sock').chmod(0o600)
                 with patch.object(migration.subprocess, 'run') as run:
-                    migration.label_existing_usbguard_runtime(runtime, os.getuid())
+                    self.label_test_runtime(runtime)
                 relabelled = [call.args[0][-1] for call in run.call_args_list
                               if call.args[0][0] == '/usr/sbin/restorecon']
                 self.assertEqual(set(relabelled), {
@@ -370,23 +566,99 @@ class DmsShellMigrationTests(unittest.TestCase):
             metadata.mkdir(mode=0o700)
             (metadata / 'readiness.json').symlink_to(target)
             with self.assertRaisesRegex(RuntimeError, 'Unsafe protected authentication runtime endpoint'):
-                migration.label_existing_usbguard_runtime(runtime, os.getuid())
+                self.label_test_runtime(runtime)
 
 
     def test_broker_refresh_checks_the_actual_installed_executable(self):
-        for same in (True,False):
-            with self.subTest(same=same), patch.object(migration.subprocess,'run',side_effect=[type('Result',(),{'returncode':0})(),None,type('Result',(),{'returncode':3})()]) as run, \
-                 patch.object(migration.subprocess,'check_output',return_value='123'), \
-                 patch.object(migration.os.path,'samefile',return_value=same):
-                if same:migration.refresh_installed_broker()
-                else:
-                    with self.assertRaisesRegex(RuntimeError,'installed executable'):
+        names = ('greyward-application-security-workflows', 'greyward-application-security')
+        for index, name in enumerate(names):
+            for correct in (True, False):
+                active = type('Result', (), {'returncode': 0})()
+                inactive = type('Result', (), {'returncode': 3})()
+                calls = [active, None, inactive] if not index else [inactive, active, None]
+                expected = '/usr/libexec/' + (name if correct else names[1-index])
+                with self.subTest(unit=name, correct=correct), \
+                     patch.object(migration.subprocess, 'run', side_effect=calls) as run, \
+                     patch.object(migration.subprocess, 'check_output', return_value='123'), \
+                     patch.object(migration.os.path, 'samefile', side_effect=lambda proc, binary: (
+                         proc == '/proc/123/exe' and binary == expected)):
+                    if correct:
                         migration.refresh_installed_broker()
-                self.assertEqual(run.call_args_list[1].args[0],['/usr/bin/systemctl','restart','greyward-application-security-workflows.service'])
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, 'installed executable'):
+                            migration.refresh_installed_broker()
+                    self.assertEqual(run.call_args_list[index+1].args[0],
+                                     ['/usr/bin/systemctl', 'restart', name + '.service'])
+
     def test_migration_does_not_report_success_without_an_active_broker(self):
         with patch.object(migration.subprocess,'run',return_value=type('Result',(),{'returncode':3})()):
             with self.assertRaisesRegex(RuntimeError,'not active'):
                 migration.refresh_installed_broker()
+
+
+class PendingUpgradeTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == 'linux' and os.geteuid() == 0, 'isolated root')
+    def test_lock_wait_recovers_once_and_expires(self):
+        import fcntl
+        with tempfile.TemporaryDirectory() as root, patch.object(migration, 'LOCK', Path(root) / 'lock'):
+            with migration.seat_lock():
+                with (patch('time.monotonic', side_effect=[0, 0.1, 5.1]), patch('time.sleep') as wait,
+                      self.assertRaises(BlockingIOError), migration.seat_lock()):
+                    self.fail('accepted contested lock')
+                wait.assert_called_once()
+            with (patch.object(fcntl, 'flock', side_effect=[BlockingIOError(), None]),
+                  patch('time.sleep') as wait, migration.seat_lock()):
+                wait.assert_called_once()
+
+    def exercise(self, scenario):
+        with tempfile.TemporaryDirectory() as root:
+            receipt = Path(root) / 'transaction.json'
+            marker = receipt.with_name('.seat-upgrade.json')
+            old = b'{"inputs":{"seat":"old"}}'
+            receipt.write_bytes(old)
+            if scenario in ('changed', 'aborted-changed'):
+                receipt.write_bytes(b'{"inputs":{}}')
+            elif scenario == 'published':
+                receipt.write_bytes(b'{"inputs":{"seat":"current"}}')
+            elif scenario == 'changed-account':
+                receipt.write_bytes(b'{"inputs":{"seat":"current"},"accounts":["different"]}')
+            marker.write_text(json.dumps({'schema': 2, 'retained': sha(b'{}'),
+                                          'source': ['0', '0.1.0', '122.fc45'],
+                                          'target': '0.1.0-123.fc45', 'before': sha(old)}))
+            with (patch.object(migration, 'RECEIPT', receipt),
+                  patch.object(migration, 'trusted_file', side_effect=lambda p, n: p.read_bytes()),
+                  patch.object(migration, 'seat_inputs', return_value={'seat':'current'}),
+                  patch.object(migration, 'migration_lock') as lock,
+                  patch.object(migration, 'seat_lock'),
+                  patch.object(migration, 'sync_path'),
+                  patch.object(migration, 'migrate') as migrate,
+                  patch.object(migration, 'refresh_installed_broker') as refresh,
+                  patch.object(subprocess, 'check_output', side_effect=[
+                      'old' if scenario == 'rollback' else
+                      '0.1.0-122.fc45' if scenario.startswith('aborted') else '0.1.0-123.fc45',
+                      b'Permissive' if scenario == 'permissive' else b'Enforcing']),
+                  patch.object(subprocess, 'run') as run):
+                if scenario in ('verification', 'packages', 'aborted-failed'):
+                    failure = subprocess.CalledProcessError(1, 'check')
+                    run.side_effect = [failure] if scenario == 'packages' else [None, failure]
+                if scenario in ('published', 'upgrade', 'aborted'):
+                    migration.apply_pending_upgrade()
+                    self.assertFalse(marker.exists())
+                    self.assertEqual(migrate.call_count, int(scenario == 'upgrade'))
+                    self.assertEqual(lock.call_count, int(scenario == 'published'))
+                    self.assertEqual(refresh.call_count, int(scenario != 'aborted'))
+                    self.assertEqual(run.call_args.args[0], ['/usr/libexec/greyward-enrollment', 'check'])
+                else:
+                    with self.assertRaises((RuntimeError, subprocess.CalledProcessError)):
+                        migration.apply_pending_upgrade()
+                    self.assertTrue(marker.exists())
+                    self.assertEqual(migrate.call_count, int(scenario == 'verification'))
+
+    def test_only_verified_forward_upgrade_consumes_intent(self):
+        for case in ('upgrade', 'published', 'verification', 'packages', 'changed', 'changed-account',
+                     'rollback', 'permissive', 'aborted', 'aborted-changed', 'aborted-failed'):
+            with self.subTest(case=case):
+                self.exercise(case)
 
 
 if __name__ == '__main__':

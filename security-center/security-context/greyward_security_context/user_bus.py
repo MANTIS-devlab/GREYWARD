@@ -16,7 +16,8 @@ import time
 import uuid
 from pathlib import Path
 from greyward_security_context.process_identity import event_time
-from greyward_security_context.history_evidence import BUS as HISTORY_BUS, OBJECT as HISTORY_OBJECT, SCHEMA as HISTORY_SCHEMA
+from greyward_security_context.history_evidence import (BUS as HISTORY_BUS, OBJECT as HISTORY_OBJECT,
+ LIMIT as HISTORY_LIMIT, REFERENCE as HISTORY_REFERENCE, SCHEMA as HISTORY_SCHEMA)
 try:
  from pwd import getpwuid
 except ImportError:
@@ -25,8 +26,8 @@ import dbus
 import dbus.mainloop.glib
 import dbus.service
 from gi.repository import GLib
-from greyward_security_context.usbguard import UsbGuardAdapter, UsbGuardError
-from greyward_security_context.clamav import permitted, system_status as clamav_status
+from greyward_security_context.usbguard import UsbGuardAdapter, UsbGuardError, live_inventory
+from greyward_security_context.clamav import permitted, system_status as clamav_status, with_update_health
 from greyward_security_context.sensors import PipeWireMonitor
 from greyward_security_context.persistence import PersistenceMonitor
 from greyward_security_context.summaries import weekly_summary
@@ -34,11 +35,11 @@ from greyward_security_context.provenance import _file_ref
 from greyward_security_context.safe_open import SafeOpenError, launch as launch_safe_open, monitor as monitor_safe_open, redact_error
 from greyward_security_context.notification_router import scan_context
 from greyward_security_context.shell_summary import build_shell_summary
-from greyward_security_context.privacy_capsule import PrivacyCapsule
+from greyward_security_context.privacy_capsule import PrivacyCapsule, dns_signal
 from greyward_security_context.network_flows import match_opensnitch, running_opensnitch_activity
 from greyward_security_context.telemetry import FLOW_SPOOL_PATH, FLOW_STATUS_PATH, INBOUND_SPOOL_PATH, QUERY_SCHEMA, TelemetryError, TelemetryStore, derive_device_identity, event as telemetry_event, import_root_spool, record_event, user_store
-from greyward_security_context.aggregation import build_security_digest
-from greyward_security_context.file_security import FileSecurityManager, _open_readonly_nofollow, _unlink_verified_source, file_activity_items
+from greyward_security_context.aggregation import build_security_digest, device_summary
+from greyward_security_context.file_security import _open_readonly_nofollow, _unlink_verified_source, file_activity_items
 from greyward_security_context.network_location import country_resolution_for_destination, _public_address as network_location_public
 from greyward_security_context.application_security import ApplicationSecurityReads, ApplicationReadError, unavailable_read as unavailable_application_read
 from greyward_security_context.application_workflows import ApplicationSecurityWorkflows
@@ -48,7 +49,6 @@ from greyward_security_context.arrival_scanner import ArrivalScanner
 from greyward_security_context.network_applications import installed_catalog
 BUS_NAME="systems.mantis.greyward.SecurityContext1"; OBJECT_PATH="/systems/mantis/greyward/SecurityContext1"; STATE_PATH=Path("/run/greyward-security-context/opensnitch-summary.json"); SCHEMA="greyward.security.context/v1"
 NETWORK_STATE_PATH=Path("/run/greyward-security-context/network-protection.json"); NETWORK_SCHEMA="greyward.security.network/v1"
-SECURE_DNS_STATE_PATH=Path("/run/greyward-secure-dns/state.json")
 SECURE_DNS_BUS="systems.mantis.greyward.SecureDns1"; SECURE_DNS_OBJECT="/systems/mantis/greyward/SecureDns1"; SECURE_DNS_INTERFACE="systems.mantis.greyward.SecureDns1"
 TRANSACTION_PATH=Path(os.environ.get("XDG_STATE_HOME",Path.home()/".local/state"))/"greyward-update-center"/"transaction.json"
 PROFILE_HELPER_CANDIDATES=(Path("/usr/libexec/greyward-security-profile"),Path("/usr/bin/greyward-security-profile"))
@@ -71,17 +71,15 @@ _NETWORK_HEALTH_CACHE_LOCK=threading.Lock()
 
 def _write_shell_summary_cache(encoded):
  try:
-  runtime=Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp"))
-  runtime.mkdir(mode=0o700, parents=True, exist_ok=True)
-  target=runtime/"greyward-security-shell-summary.json"
-  temporary=runtime/(f".greyward-security-shell-summary.{os.getpid()}.tmp")
-  temporary.write_text(encoded,encoding="utf-8")
-  os.chmod(temporary,0o600)
-  os.replace(temporary,target)
-  os.chmod(target,0o600)
- except OSError:
-  try: temporary.unlink()
-  except (NameError,OSError): pass
+  runtime=Path(os.environ["XDG_RUNTIME_DIR"])
+  meta=runtime.lstat()
+  if not runtime.is_absolute() or not stat.S_ISDIR(meta.st_mode) or meta.st_uid!=os.getuid() or meta.st_mode & 0o077:
+   return
+  from greyward_security_context.durable import publish_text
+  publish_text(runtime/"greyward-security-shell-summary.json", encoded)
+ except (OSError, KeyError):
+  pass
+
 def _invalidate_shared_caches():
  global _AUTHORITATIVE_POSTURE_CACHE, _NETWORK_HEALTH_CACHE
  with _AUTHORITATIVE_POSTURE_CACHE_LOCK:
@@ -93,30 +91,72 @@ def graphical_session_available():
 
 def now(): return dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
 def stamp(value): return value.isoformat().replace("+00:00","Z")
+def _validated_posture(raw, current):
+ # This projection can inform the shell. It never grants permission.
+ if len(raw)>131072:
+  raise ValueError("Oversized assessment")
+ payload=json.loads(raw)
+ if payload["schema"]!="greyward.security.posture/v1":
+  raise ValueError("Unsupported assessment")
+ summary=payload["posture"]
+ state=summary["state"]
+ observed=dt.datetime.fromisoformat(summary["evaluated_at"])
+ ttl=dt.timedelta(seconds=AUTHORITATIVE_POSTURE_CACHE_SECONDS)
+ deadline=observed+ttl
+ checks=payload["checks"]
+ if not isinstance(checks,list) or not 1<=len(checks)<=128:
+  raise ValueError("Incomplete assessment")
+ if "assessment" in payload:
+  envelope=payload["assessment"]
+  if (envelope["schema"]!="greyward.protection.snapshot/v2"
+      or envelope["boot_id"]!=Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+      or envelope["check_count"]!=len(checks) or envelope["evaluator"]!="2"):
+   raise ValueError("Assessment generation mismatch")
+  deadline=min(deadline,dt.datetime.fromisoformat(envelope["fresh_until"]))
+ if not observed<=current<deadline or state not in {"SECURE","PROTECTED","REVIEW NEEDED","UNAVAILABLE"}:
+  raise ValueError("Assessment expired")
+ seen=set()
+ projected=[]
+ for entry in checks:
+  key=entry["check_id"]
+  if (not isinstance(key,str) or not key or key in seen or len(key)>128
+      or entry["state"] not in {"ACTION_REQUIRED","REVIEW_NEEDED","PROTECTED","SECURE","UNAVAILABLE","UNKNOWN","NOT_APPLICABLE"}
+      or entry["requiredness"] not in {"REQUIRED","RECOMMENDED","INFORMATIONAL"}
+      or type(entry["accepted_deviation"]) is not bool
+      or (entry["accepted_deviation"] and entry["requiredness"]!="RECOMMENDED")):
+   raise ValueError("Invalid check")
+  seen.add(key)
+  projected.append({k:entry[k] for k in ("check_id","state","accepted_deviation","requiredness")})
+ review=payload["metrics"]["review_needed"]
+ unavailable=payload["metrics"]["unavailable"]
+ if any(type(n) is not int or not 0<=n<=len(checks) for n in (review,unavailable)):
+  raise ValueError("Invalid totals")
+ if state in {"PROTECTED","SECURE"} and (review or any(
+    not c["accepted_deviation"] and (c["state"] in {"ACTION_REQUIRED","REVIEW_NEEDED"} or
+    (c["requiredness"]=="REQUIRED" and c["state"] in {"UNKNOWN","UNAVAILABLE"})) for c in projected)):
+  raise ValueError("Contradictory protection state")
+ return {"state":state,"review_count":review,"unavailable_count":unavailable,"attention_count":review+unavailable,
+         "detail":"Posture evaluated by GREYWARD Security Center.","observed_at":stamp(observed),
+         "fresh_until":stamp(deadline),"checks":projected}
+
 def authoritative_posture():
  global _AUTHORITATIVE_POSTURE_CACHE
  with _AUTHORITATIVE_POSTURE_CACHE_LOCK:
-  current=time.monotonic()
-  if _AUTHORITATIVE_POSTURE_CACHE and current - _AUTHORITATIVE_POSTURE_CACHE[0] < AUTHORITATIVE_POSTURE_CACHE_SECONDS:
-   return dict(_AUTHORITATIVE_POSTURE_CACHE[1]) if _AUTHORITATIVE_POSTURE_CACHE[1] else None
-  posture=None
+  current=time.clock_gettime(time.CLOCK_BOOTTIME)
+  if _AUTHORITATIVE_POSTURE_CACHE and 0<=current-_AUTHORITATIVE_POSTURE_CACHE[0]<AUTHORITATIVE_POSTURE_CACHE_SECONDS:
+   cached=_AUTHORITATIVE_POSTURE_CACHE[1]
+   if cached is None:
+    return None
+   if dt.datetime.fromisoformat(cached["observed_at"])<=dt.datetime.now(dt.timezone.utc)<dt.datetime.fromisoformat(cached["fresh_until"]):
+    return dict(cached)
   try:
    result=subprocess.run(["/usr/libexec/greyward-security-posture"],capture_output=True,text=True,timeout=8,check=True)
-   payload=json.loads(result.stdout)
-   summary=payload.get("posture") or {}
-   metrics=payload.get("metrics") or {}
-   state=str(summary.get("state") or "").upper()
-   if state in {"SECURE","PROTECTED","REVIEW NEEDED","UNAVAILABLE"}:
-    review_count=max(0,int(metrics.get("review_needed",0)))
-    unavailable_count=max(0,int(metrics.get("unavailable",0)))
-    observed_at=dt.datetime.now(dt.timezone.utc)
-    posture={"state":state,"review_count":review_count,"unavailable_count":unavailable_count,"attention_count":review_count+unavailable_count,"detail":"Posture evaluated by GREYWARD Security Center.","observed_at":stamp(observed_at),"fresh_until":stamp(observed_at+dt.timedelta(seconds=AUTHORITATIVE_POSTURE_CACHE_SECONDS))}
-    if isinstance(payload.get("checks"),list):
-     posture["checks"]=[{key:check.get(key) for key in ("check_id","state","accepted_deviation","requiredness")} for check in payload["checks"][:128] if isinstance(check,dict) and isinstance(check.get("check_id"),str)]
-  except (OSError,ValueError,subprocess.SubprocessError,TypeError):
+   posture=_validated_posture(result.stdout,dt.datetime.now(dt.timezone.utc))
+  except (OSError,ValueError,KeyError,OverflowError,RecursionError,subprocess.SubprocessError,TypeError):
    posture=None
   _AUTHORITATIVE_POSTURE_CACHE=(current,posture)
   return dict(posture) if posture else None
+
 def apply_authoritative_posture(value):
  posture=authoritative_posture()
  if not posture:
@@ -317,21 +357,8 @@ def network_activity(since_sequence=0,limit=256):
  value=network_summary()
  if not isinstance(value,dict) or value.get("schema") != NETWORK_SCHEMA or not isinstance(value.get("opensnitch"),dict):
   return unavailable_network_activity("GREYWARD received an unsupported OpenSnitch network state.")
- try: since=max(0,int(since_sequence))
- except (TypeError,ValueError): since=0
- try: limit=max(1,min(256,int(limit)))
- except (TypeError,ValueError): limit=256
- events=value.get("activity") if isinstance(value.get("activity"),list) else []
- events=[event for event in events if isinstance(event,dict) and isinstance(event.get("sequence"),int)]
- ordered=sorted(events,key=lambda event:event["sequence"])
- oldest=min((event["sequence"] for event in events),default=0)
- high_water=int(value.get("activity_next_sequence",0) or 0)
- gap=bool(since and (since>high_water or (oldest and since<oldest-1)))
- reset=since == 0 or gap
- pending=[event for event in ordered if event["sequence"]>since] if not reset else []
- has_more=len(pending)>limit
- selected=list(reversed(ordered[-limit:] if reset else pending[:limit]))
- next_sequence=selected[0]["sequence"] if has_more else high_water
+ from greyward_security_context.network_merge import activity_page
+ events,selected,next_sequence,reset,gap,has_more=activity_page(value,since_sequence,limit)
  selected=assess_network([_with_network_location(event) for event in selected],observations=events,context_partial=len(events)>=4096)
  summary=value.get("activity_summary") if isinstance(value.get("activity_summary"),dict) else {"window_seconds":1800,"total":len(events),"allowed":0,"blocked":0,"unknown":0,"buckets":[]}
  opensnitch=value.get("opensnitch") or {}
@@ -341,8 +368,12 @@ def unified_network_activity(since_sequence, limit):
  # never started. Once active, display the same canonical rows as History.
  try:
   status=json.loads(FLOW_STATUS_PATH.read_text(encoding="utf-8"))
- except (OSError, ValueError):
+  if not isinstance(status,dict):
+   status={}
+ except FileNotFoundError:
   return network_activity(since_sequence,limit)
+ except (OSError,ValueError):
+  status={}
  try:
   size=max(1,min(120,int(limit)))
   store=user_store()
@@ -360,21 +391,31 @@ def unified_network_activity(since_sequence, limit):
     event["pid"]=source.get("pid")
    events.append(event)
   checked=event_time(status.get("at"))
-  available=checked is not None and 0 <= now().timestamp()-checked <= 20 and status.get("state")=="OPERATING"
+  decisions = live.get("opensnitch") or {}
+  deadline = event_time(live.get("fresh_until"))
+  current = now().timestamp()
+  complete = type(status.get("missed")) is int and status["missed"] == 0
+  tracking = checked is not None and 0 <= current-checked <= 20 and status.get("state")=="OPERATING" and complete
+  deciding = decisions.get("state")=="OPERATING" and deadline is not None and current < deadline
+  available = tracking and deciding
+  detail = ("Host flow and decision history is available." if available else
+            "Host flows are available. Application decisions are missing or stale." if tracking else
+            "Host flow evidence is delayed or incomplete.")
   return {"schema":"greyward.security.network.activity/v1","state":"OPERATING" if available else "DEGRADED",
-          "detail":"Host flow and decision history is available." if available else "Host flow evidence is delayed or incomplete.",
+          "detail":detail,
           "session_id":"unified-network-history","next_sequence":0,"reset":True,"unified_snapshot":True,
-          "gap":bool(status.get("missed")),"has_more":False,"events":assess_network(events),
+          "gap":not tracking,"has_more":False,"events":assess_network(events),
           "rule_mutation":((live.get("opensnitch") or {}).get("capabilities") or {}).get("rule_mutation","UNAVAILABLE"),
           "summary":summary}
- except (OSError,ValueError,TypeError,sqlite3.Error,TelemetryError):
-  return network_activity(since_sequence,limit)
+ except (OSError,ValueError,TypeError,sqlite3.Error,TelemetryError,AttributeError):
+  result = network_activity(since_sequence,limit)
+  return dict(result,state="DEGRADED",gap=True,detail="Host history unavailable. Showing application decisions only.")
 
 
 def history_evidence(event_ids=(), *, recent=False, category=""):
  fallback = {"schema": HISTORY_SCHEMA, "state": "UNAVAILABLE", "events": []}
  try:
-  request = {"ids": list(event_ids)[:60], "recent": recent, "category": category}
+  request = {"ids": [] if recent else list(event_ids)[:HISTORY_LIMIT], "recent": recent, "category": category}
   bus = dbus.SystemBus()
   proxy = dbus.Interface(bus.get_object(HISTORY_BUS, HISTORY_OBJECT, introspect=False), HISTORY_BUS)
   result = json.loads(str(proxy.ReadEvidence(json.dumps(request), timeout=1.5)))
@@ -392,30 +433,46 @@ def attach_history_evidence(result, filters):
   row["provenance"] = {"state": "EVIDENCE_UNAVAILABLE" if row.get("category") in {"APPLICATION_SECURITY", "FILE_SECURITY"} else "LOCAL_ACTIVITY"}
  if category not in ("", "APPLICATION_SECURITY", "FILE_SECURITY"):
   return result
+ # An invalid local ID must not suppress all independent system evidence.
  ids = [row["event_id"] for row in rows
-        if row.get("category") in {"APPLICATION_SECURITY", "FILE_SECURITY"}]
- recent = (filters.get("scope") == "SECURITY" and int(filters.get("limit", 60)) <= 60
-           and not any(filters.get(key) for key in ("cursor", "from", "to", "component", "source", "event_type")))
+        if row.get("category") in {"APPLICATION_SECURITY", "FILE_SECURITY"}
+        and isinstance(row.get("event_id"),str) and HISTORY_REFERENCE.fullmatch(row["event_id"])]
+ limit = int(filters.get("limit", HISTORY_LIMIT))
+ # Only the unfiltered first history page can include journal-only rows.
+ # Never widen a scoped request or change its SQLite continuation cursor.
+ recent = (filters.get("scope") == "SECURITY" and 1 <= limit <= HISTORY_LIMIT
+           and not any(v for k,v in filters.items() if k not in {"scope","limit","category"}))
  if not ids and not recent:
   return result
  proof = history_evidence(ids, recent=recent, category=category)
  if proof.get("state") != "AVAILABLE":
-  return result
- journal_rows = {row["event_id"]: row for row in proof["events"]}
+  return {**result, "journal_state":"UNAVAILABLE"}
+ journal_rows = {row["event_id"]: row for row in proof["events"][:HISTORY_LIMIT]}
  merged = [journal_rows.pop(row["event_id"], row) for row in rows]
  if recent:
-  merged.extend(journal_rows.values())
+  # Supplemental rows have no SQLite cursor. Keep every local page row
+  # so a burst of system events cannot push items past the cursor.
+  merged.extend(list(journal_rows.values())[:limit])
   merged.sort(key=lambda row: event_time(row.get("occurred_at") or "") or 0, reverse=True)
- return {**result, "events": merged}
+ return {**result, "events": merged, "journal_state":"AVAILABLE"}
 
 
 def telemetry_query(payload):
+ def unavailable(error):
+  return {"schema":QUERY_SCHEMA,"generated_at":stamp(now()),"events":[],"truncated":False,
+          "source_state":{"source":"greyward-sqlite-history","state":"UNAVAILABLE","reason":str(error)[:160]}}
  try:
   filters=json.loads(payload) if isinstance(payload,str) else payload
   if not isinstance(filters,dict): raise TelemetryError("Telemetry query must be an object.")
-  store=user_store(); return attach_history_evidence(store.query(filters,read_only=True), filters)
- except (TelemetryError,TypeError,ValueError,json.JSONDecodeError) as error:
-  return {"schema":QUERY_SCHEMA,"generated_at":stamp(now()),"events":[],"truncated":False,"source_state":{"source":"greyward-sqlite-history","state":"UNAVAILABLE","reason":str(error)[:160]}}
+  try:
+   result=user_store().query(filters,read_only=True)
+  except (TelemetryError,OSError,sqlite3.Error) as error:
+   result=unavailable(error)
+  return attach_history_evidence(result, filters)
+ except (TypeError,ValueError,OverflowError,RecursionError,TelemetryError) as error:
+  return unavailable(error)
+
+
 def telemetry_related(payload):
  event_id=""
  try:
@@ -434,21 +491,16 @@ def _secure_dns_call(method,payload=None):
   raw=call(timeout=DBUS_CALL_TIMEOUT) if payload is None else call(str(payload),timeout=DBUS_CALL_TIMEOUT)
   return json.loads(str(raw))
  except (OSError,TypeError,ValueError,json.JSONDecodeError,dbus.DBusException): return None
-def _secure_dns_state_file():
- value={}
- try: value=json.loads(SECURE_DNS_STATE_PATH.read_text(encoding="utf-8"))
- except (OSError,json.JSONDecodeError): pass
- if not isinstance(value,dict): value={}
- value.setdefault("schema","greyward.secure-dns/v1"); value.setdefault("desired_policy","Automatic"); value.setdefault("effective_policy","Unavailable"); value.setdefault("effective_owner","None"); value.setdefault("effective_transport","None"); value.setdefault("provider","quad9"); value.setdefault("encryption","Unknown"); value.setdefault("validation","Unknown"); value.setdefault("degradation_reason","ResolverUnreachable"); value.setdefault("runtime_mutation","DISABLED_READ_ONLY")
- return value
 def secure_dns_state():
-  value=_secure_dns_call("GetState")
-  if isinstance(value,dict):
-   return value
-  value=_secure_dns_state_file()
-  if not _service_active("greyward-secure-dns.service"):
-   value.update({"effective_policy":"Unavailable","effective_owner":"None","effective_transport":"None","encryption":"Unavailable","validation":"Unavailable","degradation_reason":"ServiceUnavailable","runtime_mutation":"DISABLED_READ_ONLY"})
+ value=_secure_dns_call("GetState")
+ if isinstance(value,dict) and value.get("schema")=="greyward.secure-dns/v1":
   return value
+ # Only the owner tracks the observation lease. A live unit or an old
+ # /run file cannot establish that the current network is protected.
+ return {"schema":"greyward.secure-dns/v1","effective_policy":"Unavailable",
+         "effective_owner":"None","effective_transport":"None","encryption":"Unknown",
+         "validation":"Unknown","degradation_reason":"ServiceUnavailable",
+         "runtime_mutation":"DISABLED_READ_ONLY","continuity":"UNKNOWN"}
 def _profile_helper():
  override=os.environ.get("GREYWARD_SECURITY_PROFILE_HELPER")
  candidates=([Path(override)] if override else [])+list(PROFILE_HELPER_CANDIDATES)
@@ -473,14 +525,12 @@ def _update_transaction():
  if not isinstance(value,dict): return {"phase":"IDLE"}
  phase=str(value.get("phase") or "IDLE").upper()
  if phase in {"RESTARTING","READY_TO_RESTART"}:
+  from greyward_security_context.update_center import offline_marker_identity, restart_matches
   try: boot_id=Path("/proc/sys/kernel/random/boot_id").read_text(encoding="utf-8").strip()
   except OSError: boot_id=""
-  if value.get("boot_id") and boot_id and value.get("boot_id") != boot_id:
-   value.update({"phase":"COMPLETE","restart_required":"UNKNOWN","error":None,"finished_at":stamp(now()),"updated_at":stamp(now())})
-  elif phase == "RESTARTING":
-   try: age=(now()-dt.datetime.fromisoformat(str(value.get("updated_at") or "").replace("Z","+00:00"))).total_seconds()
-   except (TypeError,ValueError,OverflowError): age=0
-   if age > 900: value.update({"phase":"COMPLETE","restart_required":"UNKNOWN","error":None,"finished_at":stamp(now()),"updated_at":stamp(now())})
+  # Only the updater can reconcile a new boot against root DNF history.
+  if not restart_matches(value,boot_id,offline_marker_identity()):
+   return {"phase":"FAILED","restart_required":"UNKNOWN","error":"Review the update in Update Center."}
  return value
 def _network_rules_call(member, payload, timeout=8):
  if member not in {"GetRules", "Preview", "Apply", "Cancel", "SetRule", "RemoveRule", "SetThreatException", "SetThreatIntelEnabled"}: raise ValueError("Unsupported network rule operation.")
@@ -525,11 +575,20 @@ class UsbContext:
  def device_overview(self,raw_devices=None,devices_error=None):
   raw,error=(self.devices() if raw_devices is None else (raw_devices,devices_error))
   if error: return {"source_state":"UNAVAILABLE","reason":error,"devices":[]}
+  live=live_inventory(raw)
+  try:
+   result=self._device_history(raw)
+  except (TelemetryError,OSError,sqlite3.Error):
+   result={"source_state":"UNAVAILABLE","reason":"Device history is unavailable.","devices":[]}
+  result["live_devices"]=live
+  result["observed_at"]=stamp(now())
+  return result
+ def _device_history(self,raw):
   try: previous={item.get("identity_id"):item for item in self.telemetry.list_devices().get("devices",[]) if item.get("identity_id")}
   except (TelemetryError,OSError): previous={}
   observations=[]; current_ids=set(); uncertain=[]
   for item in raw:
-   if not str(item.get("device_class") or "").startswith("EXTERNAL_"): continue
+   if item.get("controller") or not str(item.get("device_class") or "").startswith("EXTERNAL_"): continue
    identity,confidence=derive_device_identity(item.get("identity_metadata") or {})
    if not identity:
     uncertain.append({"identity_id":None,"identity_confidence":"LOW","name":item.get("name") or "External device","device_class":item.get("device_class") or "EXTERNAL_UNKNOWN","trusted":item.get("trusted",False),"reviewed":False,"connected":True,"state":item.get("state") or "UNKNOWN","first_seen":stamp(now()),"last_seen":stamp(now())})
@@ -540,8 +599,7 @@ class UsbContext:
    old=previous.get(identity)
    if not old or not old.get("connected"):
     record_event(telemetry_event(event_id=f"device-{identity}-connected-{observed}",occurred_at=observed,component="greyward-usb",source="usbguard/dbus",category="DEVICES",event_type="DEVICE_CONNECTED",action="CONNECT",outcome="SUCCESS",severity="NOTICE",assessment="NOTEWORTHY" if not item.get("trusted") else "NORMAL",details={"device_class":observation["device_class"],"identity_confidence":confidence},quality={"source_state":"AVAILABLE","attribution":"EXACT","confidence":confidence.lower()},retention_class="semantic"),self.telemetry)
-  try: result=self.telemetry.sync_devices(observations)
-  except (TelemetryError,OSError): return {"source_state":"UNAVAILABLE","reason":"Device history is unavailable.","devices":[]}
+  result=self.telemetry.sync_devices(observations)
   for old_id,old in previous.items():
    if old.get("connected") and old_id not in current_ids:
     observed=stamp(now())
@@ -554,7 +612,7 @@ class UsbContext:
   for item in devices:
    if item["device_id"] not in active or item["device_id"] in self.blocked: continue
    event_id="usbguard-"+item["device_id"]; self.events=[event for event in self.events if event["event_id"]!=event_id]
-   self.events.append({"event_id":event_id,"kind":"USB_DEVICE_BLOCKED","notification":"ACTION_REQUIRED","occurred_at":stamp(now()),"title":"USB device blocked","detail":f"{item['name']} is blocked. Review it in Security Center.","source":"usbguard/dbus"})
+   self.events.append({"event_id":event_id,"kind":"USB_DEVICE_BLOCKED","notification":"ACTION_REQUIRED","occurred_at":stamp(now()),"title":"USB device blocked","detail":f"{item['name']} is blocked. Review it in the GREYWARD taskbar panel.","source":"usbguard/dbus"})
   self.blocked=active
  def record_scan(self,value,file_ref=None,scan_context="FILE"):
   context=scan_context if scan_context in {"FILE","REMOVABLE_MEDIA","HIGH_RISK_PATH"} else "FILE"
@@ -640,7 +698,7 @@ class SecurityContext(dbus.service.Object):
 
  def __init__(self,bus,usb,sensors,persistence=None):
   self._application_bus=bus; self.application_workflows=ApplicationSecurityWorkflows()
-  super().__init__(bus,OBJECT_PATH); self.usb=usb; self.sensors=sensors; self.persistence=persistence or PersistenceMonitor(); self.safe_open_processes={}; self.file_security=FileSecurityManager(user_store()); self.privacy_capsule=PrivacyCapsule(); self._capsule_lock=threading.Lock(); self._summary_cache=None; self._summary_cache_at=0.0; self._summary_cache_lock=threading.Lock(); self.clipboard_category=None; self.clipboard_observed_at=None; self._network_notification_seen=set(); self._network_notification_initialized=False; self._network_notification_deadlines={}; self.clipboard_observer=ClipboardObserver(lambda category: GLib.idle_add(self._on_clipboard_category,category)); self.portal=PortalContext(bus,lambda: GLib.idle_add(self._on_privacy_source_changed))
+  super().__init__(bus,OBJECT_PATH); self.usb=usb; self.sensors=sensors; self.persistence=persistence or PersistenceMonitor(); self.safe_open_processes={}; self.privacy_capsule=PrivacyCapsule(); self._capsule_lock=threading.Lock(); self._summary_cache=None; self._summary_cache_at=0.0; self._summary_cache_lock=threading.Lock(); self.clipboard_category=None; self.clipboard_observed_at=None; self._network_notification_seen=set(); self._network_notification_initialized=False; self._network_notification_deadlines={}; self.clipboard_observer=ClipboardObserver(lambda category: GLib.idle_add(self._on_clipboard_category,category)); self.portal=PortalContext(bus,lambda: GLib.idle_add(self._on_privacy_source_changed))
   if graphical_session_available():
    self.sensors.start(lambda: GLib.idle_add(self._on_privacy_source_changed))
    self.clipboard_observer.start()
@@ -763,12 +821,8 @@ class SecurityContext(dbus.service.Object):
     state="ACTIVE" if str(item.get("state") or "").upper() in {"BLOCK","REJECT"} else "INFO"
     signals.append(self._capsule_signal(f"usb:{device_id}","USB_DEVICE","SUPPORTED",state,"USB device connected",detail=str(item.get("name") or "External device")[:160],device=item.get("name"),actions=["open_devices"]))
 
-  dns=secure_dns_state(); desired=str(dns.get("desired_policy") or "Automatic"); effective=str(dns.get("effective_policy") or "Unavailable"); reason=dns.get("degradation_reason")
-  strict=desired in {"Privacy","Strict","Custom"}; degraded=effective in {"Unavailable","Disconnected"} or (strict and effective in {"CompatibilityFallback","NetworkDefault"})
-  if degraded:
-   signals.append(self._capsule_signal("secure-dns","DEGRADED_PROTECTION","SUPPORTED","DEGRADED","Secure DNS degraded",detail=f"Effective state: {effective}.",reason=reason or "Protection policy is degraded.",actions=["open_network"]))
-  else:
-   signals.append(self._capsule_signal("secure-dns","DEGRADED_PROTECTION","SUPPORTED","INACTIVE","Secure DNS operating"))
+  signals.append(self._capsule_signal("secure-dns","DEGRADED_PROTECTION","SUPPORTED",
+                                      **dns_signal(secure_dns_state())))
 
   # OpenSnitch currently exposes activity but not application RX/TX counters.
   # Do not turn connection counts into a throughput claim.
@@ -858,7 +912,7 @@ class SecurityContext(dbus.service.Object):
   try:
    source_fd=_open_readonly_nofollow(transfer)
    source_metadata=os.fstat(source_fd)
-   if not stat.S_ISREG(source_metadata.st_mode) or source_metadata.st_uid != uid:
+   if not stat.S_ISREG(source_metadata.st_mode) or source_metadata.st_uid != 0 or source_metadata.st_mode & 0o027:
     raise PermissionError("The prepared restore object is unavailable.")
    descriptor,temporary=self._create_restore_temp(parent_fd)
    digest=hashlib.sha256()
@@ -1041,7 +1095,19 @@ class SecurityContext(dbus.service.Object):
  def ShellSummaryChanged(self,revision): pass
  @dbus.service.method(BUS_NAME,in_signature="",out_signature="s")
  def GetShellPresentation(self):
-  return json.dumps(self.shell_runtime.read(),sort_keys=True,separators=(",",":"))
+  view=self.shell_runtime.read()
+  view["deliveries"]=self.shell_runtime.router.bindings(view.get("notification_items", []))
+  return json.dumps(view,sort_keys=True,separators=(",",":"))
+ @dbus.service.method(BUS_NAME,in_signature="s",out_signature="s")
+ def RespondFileNotice(self,payload):
+  from .notice_response import respond
+  try:
+   state=respond(self,payload)
+  except (OSError,ValueError,TypeError,KeyError,AttributeError,dbus.DBusException):
+   state="UNCONFIRMED"
+  finally:
+   self.shell_runtime.invalidate_files()
+  return json.dumps({"state":state},separators=(",",":"))
  @dbus.service.method(BUS_NAME,in_signature="",out_signature="s")
  def GetNotificationPreferences(self):
   return json.dumps(self.shell_runtime.notice_preferences.read(),separators=(",",":"))
@@ -1146,7 +1212,16 @@ class SecurityContext(dbus.service.Object):
   if not hasattr(self,'_intelligence_slots'): self._intelligence_slots=threading.BoundedSemaphore(2)
   if not self._intelligence_slots.acquire(blocking=False): reply(unavailable); return
   def collect():
-   try: result=json.dumps(intelligence_client.snapshot(filters),separators=(',',':'))
+   def receipt(path):
+    bus=dbus.SystemBus(private=True,mainloop=dbus.mainloop.NULL_MAIN_LOOP)
+    bus.set_exit_on_disconnect(False)
+    try:
+     name='systems.mantis.greyward.ClamAvScan1'
+     proxy=dbus.Interface(bus.get_object(name,'/systems/mantis/greyward/ClamAvScan1',introspect=False),name)
+     return str(proxy.GetFileScanInfo(path,timeout=4))
+    finally: bus.close()
+   try: result=json.dumps(intelligence_client.review_file(filters,receipt),separators=(',',':'))
+   except Exception: result=unavailable
    finally: self._intelligence_slots.release()
    GLib.idle_add(reply,result)
   threading.Thread(target=collect,daemon=True).start()
@@ -1191,10 +1266,10 @@ class SecurityContext(dbus.service.Object):
    return json.dumps({"schema":QUERY_SCHEMA,"events":[],"truncated":False,"source_state":{"state":"UNAVAILABLE","reason":str(error)[:160]}},separators=(",",":"))
  @dbus.service.method(BUS_NAME,in_signature="",out_signature="s")
  def GetDeviceOverview(self):
+  # Explicit reviews must not reuse a pre-unplug snapshot.
+  self.usb._device_cache=None
   state=self.usb.device_overview()
-  store=user_store()
-  digest=build_security_digest(device_state=state,store=store,now_value=now())
-  state["summary"]=digest.get("devices",{})
+  state["summary"]=device_summary(state,now())
   return json.dumps(state,sort_keys=True,separators=(",",":"))
  @dbus.service.method(BUS_NAME,in_signature="s",out_signature="s")
  def GetCapabilityHistory(self,payload):
@@ -1235,20 +1310,18 @@ class SecurityContext(dbus.service.Object):
    return json.dumps({"state":"UNAVAILABLE","validity":"UNKNOWN","detail":"Scan information is unavailable."},separators=(",",":"))
  @dbus.service.method(BUS_NAME,in_signature="s",out_signature="s")
  def GetScanStatus(self,operation_id):
-  value=None
   try:
    proxy=dbus.Interface(dbus.SystemBus().get_object("systems.mantis.greyward.ClamAvScan1","/systems/mantis/greyward/ClamAvScan1"),"systems.mantis.greyward.ClamAvScan1")
    return proxy.GetScanStatus(operation_id,timeout=FILE_SECURITY_DBUS_TIMEOUT)
-  except dbus.DBusException: value=self.file_security.status(operation_id,owner_uid=os.getuid())
-  return json.dumps(value or {"state":"UNAVAILABLE","detail":"Scan history is unavailable."},sort_keys=True,separators=(",",":"))
+  except dbus.DBusException:
+   return json.dumps({"state":"UNAVAILABLE","detail":"Scan history is unavailable."},sort_keys=True,separators=(",",":"))
  @dbus.service.method(BUS_NAME,in_signature="s",out_signature="s")
  def CancelScan(self,operation_id):
-  value=None
   try:
    proxy=dbus.Interface(dbus.SystemBus().get_object("systems.mantis.greyward.ClamAvScan1","/systems/mantis/greyward/ClamAvScan1"),"systems.mantis.greyward.ClamAvScan1")
    return proxy.CancelScan(operation_id,timeout=FILE_SECURITY_DBUS_TIMEOUT)
-  except dbus.DBusException: value=self.file_security.cancel(operation_id,owner_uid=os.getuid())
-  return json.dumps(value or {"state":"UNAVAILABLE","detail":"Scan cancellation is unavailable."},sort_keys=True,separators=(",",":"))
+  except dbus.DBusException:
+   return json.dumps({"state":"UNAVAILABLE","detail":"Scan cancellation is unavailable."},sort_keys=True,separators=(",",":"))
  @dbus.service.method(BUS_NAME,in_signature="s",out_signature="s")
  def ListFileDetections(self,payload):
   try:
@@ -1258,8 +1331,7 @@ class SecurityContext(dbus.service.Object):
     proxy=dbus.Interface(dbus.SystemBus().get_object("systems.mantis.greyward.ClamAvScan1","/systems/mantis/greyward/ClamAvScan1"),"systems.mantis.greyward.ClamAvScan1")
     return proxy.ListFileDetections(json.dumps(request,separators=(",",":")),timeout=FILE_SECURITY_DBUS_TIMEOUT)
    except dbus.DBusException:
-    pass
-   return json.dumps({"schema":"greyward.file-security.detections/v1","state":"AVAILABLE","detections":self.file_security.detections(state=request.get("state"),limit=request.get("limit",128),owner_uid=os.getuid())},sort_keys=True,separators=(",",":"))
+    return json.dumps({"schema":"greyward.file-security.detections/v1","state":"UNAVAILABLE","detections":[]})
   except (ValueError,TypeError,json.JSONDecodeError,TelemetryError) as error:
    return json.dumps({"schema":"greyward.file-security.detections/v1","state":"UNAVAILABLE","detections":[],"detail":str(error)[:240]},separators=(",",":"))
  @dbus.service.method(BUS_NAME,in_signature="",out_signature="s")
@@ -1268,16 +1340,24 @@ class SecurityContext(dbus.service.Object):
    try:
     proxy=dbus.Interface(dbus.SystemBus().get_object("systems.mantis.greyward.ClamAvScan1","/systems/mantis/greyward/ClamAvScan1"),"systems.mantis.greyward.ClamAvScan1")
     value=json.loads(str(proxy.GetFileSecuritySummary(timeout=FILE_SECURITY_DBUS_TIMEOUT)))
+    if isinstance(value.get("clamav"),dict):
+     value["clamav"]=with_update_health(value["clamav"])
     value["arrival_scanning"]=self.arrival_scanner.snapshot()
     return json.dumps(self._merge_file_activity(value),sort_keys=True,separators=(",",":"))
    except dbus.DBusException:
-    pass
-   scans=self.file_security.reconcile_interrupted_scans(32,owner_uid=os.getuid())
-   detections=self.file_security.detections(limit=128,owner_uid=os.getuid())
-   active=next((item for item in scans if item.get("state") in {"QUEUED","SCANNING","FINALIZING"}),None)
-   return json.dumps(self._merge_file_activity({"schema":"greyward.file-security/v1","state":"UNAVAILABLE","detections_state":"AVAILABLE","active_scan":None,"latest_scan":scans[0] if scans else None,"detections":detections,"detection_review_count":self.file_security.store.count_file_detections_for_review(os.getuid()),"clamav":clamav_status()}),sort_keys=True,separators=(",",":"))
+    # Session activity is useful context but cannot attest to system scan results.
+    return json.dumps(self._merge_file_activity({"schema":"greyward.file-security/v1","state":"UNAVAILABLE",
+     "detections_state":"UNAVAILABLE","active_scan":None,"latest_scan":None,"detections":[],
+     "clamav":clamav_status()}),sort_keys=True,separators=(",",":"))
   except (TelemetryError,OSError,TypeError,ValueError,json.JSONDecodeError) as error:
    return json.dumps({"schema":"greyward.file-security/v1","state":"UNAVAILABLE","active_scan":None,"latest_scan":None,"detections":[],"detail":str(error)[:240]},separators=(",",":"))
+ @dbus.service.method(BUS_NAME,in_signature="s",out_signature="s")
+ def ReviewDetection(self,payload):
+  try:
+   proxy=dbus.Interface(dbus.SystemBus().get_object("systems.mantis.greyward.ClamAvScan1","/systems/mantis/greyward/ClamAvScan1"),"systems.mantis.greyward.ClamAvScan1")
+   return proxy.ReviewDetection(payload,timeout=FILE_SECURITY_DBUS_TIMEOUT)
+  except dbus.DBusException:
+   return json.dumps({"state":"UNAVAILABLE"})
  @dbus.service.method(BUS_NAME,in_signature="s",out_signature="s")
  def QuarantineDetection(self,detection_id):
   try:
@@ -1315,10 +1395,12 @@ class SecurityContext(dbus.service.Object):
    return json.dumps({"state":"DELETE_FAILED","detail":str(error)[:320]},separators=(",",":"))
  @dbus.service.method(BUS_NAME,in_signature="",out_signature="s")
  def GetSecureDnsState(self): return json.dumps(secure_dns_state(),sort_keys=True,separators=(",",":"))
- @dbus.service.method(BUS_NAME,in_signature="s",out_signature="s")
- def SetSecureDnsMode(self,mode): return json.dumps(_secure_dns_call("SetMode",mode) or {"ok":False,"state":"UNAVAILABLE","detail":"Secure DNS policy service is unavailable."},sort_keys=True,separators=(",",":"))
- @dbus.service.method(BUS_NAME,in_signature="s",out_signature="s")
- def SetSecureDnsProvider(self,provider): return json.dumps(_secure_dns_call("SetProvider",provider) or {"ok":False,"state":"UNAVAILABLE","detail":"Secure DNS policy service is unavailable."},sort_keys=True,separators=(",",":"))
+ @dbus.service.method(BUS_NAME,in_signature="s",out_signature="s",async_callbacks=("reply","error"))
+ def SetSecureDnsMode(self,mode,reply,error):
+  self._network_policy_async("SetMode",mode,reply)
+ @dbus.service.method(BUS_NAME,in_signature="s",out_signature="s",async_callbacks=("reply","error"))
+ def SetSecureDnsProvider(self,provider,reply,error):
+  self._network_policy_async("SetProvider",provider,reply)
  @dbus.service.method(BUS_NAME,in_signature="",out_signature="s")
  def RetrySecureDns(self): return json.dumps(_secure_dns_call("RetrySecureDns") or {"ok":False,"state":"UNAVAILABLE","detail":"Secure DNS policy service is unavailable."},sort_keys=True,separators=(",",":"))
  @dbus.service.method(BUS_NAME,in_signature="s",out_signature="s")
@@ -1347,7 +1429,15 @@ class SecurityContext(dbus.service.Object):
    reply(json.dumps({"ok":False,"state":"BUSY","detail":"Another network review is in progress."}))
    return
   def work():
-   try: result=_network_rules_call(member,str(payload),120)
+   try:
+    if member in ("SetMode","SetProvider"):
+     bus=dbus.SystemBus(private=True,mainloop=dbus.mainloop.NULL_MAIN_LOOP)
+     bus.set_exit_on_disconnect(False)
+     try:
+      proxy=bus.get_object(SECURE_DNS_BUS,SECURE_DNS_OBJECT,introspect=False)
+      result=json.loads(str(proxy.get_dbus_method(member,SECURE_DNS_INTERFACE)(str(payload),timeout=120)))
+     finally: bus.close()
+    else: result=_network_rules_call(member,str(payload),120)
    except Exception:
     result={"ok":False,"state":"UNAVAILABLE","detail":"The network policy operation did not complete."}
    finally: NETWORK_RULES_SLOTS.release()
@@ -1378,25 +1468,6 @@ class SecurityContext(dbus.service.Object):
   for item in devices:
    value=dict(item); value.pop("identity_metadata",None); safe.append(value)
   return json.dumps({"schema":SCHEMA,"devices":safe,"error":error},sort_keys=True,separators=(",",":"))
- def action(self,method,*args):
-  try:
-   rule_id=method(*args)
-   self._invalidate_caches()
-   return json.dumps({"ok":True,"rule_id":rule_id},separators=(",",":"))
-  except UsbGuardError as error: return json.dumps({"ok":False,"message":str(error)},separators=(",",":"))
- @dbus.service.method(BUS_NAME,in_signature="s",out_signature="s")
- def UsbAllowOnce(self,device_id): return self._request_legacy_usb(device_id,"once")
- @dbus.service.method(BUS_NAME,in_signature="s",out_signature="s")
- def UsbAlwaysAllow(self,device_id): return self._request_legacy_usb(device_id,"always")
- def _request_legacy_usb(self,device_id,mode):
-  devices,error=self.usb.devices()
-  device=next((x for x in devices if x["device_id"]==str(device_id)),None)
-  if error or not device: return json.dumps({"ok":False,"state":"UNAVAILABLE" if error else "REMOVED","detail":error or "Device is no longer connected."})
-  return self.RequestUsbTrust(device["connection_ref"],mode)
- @dbus.service.method(BUS_NAME,in_signature="s",out_signature="s")
- def UsbKeepBlocked(self,device_id): return self.action(self.usb.adapter.keep_blocked,device_id)
- @dbus.service.method(BUS_NAME,in_signature="ss",out_signature="s")
- def UsbRevokeTrust(self,device_id,rule_id): return self.action(self.usb.adapter.revoke,device_id,rule_id)
  def _safe_open_event(self,event_id,title,detail,file_ref=None,outcome="SUCCESS"):
   self.usb.events=[event for event in self.usb.events if event["event_id"]!=event_id]
   event={"event_id":event_id,"kind":"SAFE_OPEN_RESULT","notification":"HISTORY_ONLY","occurred_at":stamp(now()),"title":title,"detail":detail[:320],"source":"safe-open/application-guard"}

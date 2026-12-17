@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 
 
@@ -60,6 +61,24 @@ class StartupTests(unittest.TestCase):
         trace = [json.loads(line) for line in self.trace.read_text().splitlines()]
         return result, trace
 
+    def test_desktop_sink_stays_in_dms_real_proxies_are_preserved(self):
+        service = ROOT / "environment/session/greyward-dms.service"
+        inherited = dict(line.split("=", 1)[1].strip('"').split("=", 1)
+                         for line in service.read_text().splitlines()
+                         if line.startswith("Environment=") and "_proxy=" in line.lower())
+        self.assertIn("http_proxy", inherited)
+        self.cache().parent.mkdir(parents=True)
+        self.cache().write_bytes(b"warm")
+        (self.bin / "bazaar-daemon").write_text(
+            '#!/bin/sh\nprintf "%s\\n" "$http_proxy" "$HTTP_PROXY" "$https_proxy" "$ALL_PROXY" "$NO_PROXY"\n')
+        for proxy in (None, "http://proxy.example:3128", "http://127.0.0.1:9410"):
+            env = dict(self.env, **inherited, https_proxy="https://forward.example", ALL_PROXY="socks5://localhost")
+            if proxy:
+                env.update(HTTP_PROXY=proxy, http_proxy=proxy)
+            result = subprocess.run(["sh", str(HELPER)], env=env, text=True, capture_output=True, check=True)
+            self.assertEqual(result.stdout.splitlines(), [
+                proxy or "", proxy or "", env["https_proxy"], env["ALL_PROXY"], inherited["NO_PROXY"]])
+
     def test_missing_cache_forces_refresh_before_normal_launch(self):
         result, trace = self.run_helper("--extra-curated-config", "/config/with spaces.yaml")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -74,6 +93,19 @@ class StartupTests(unittest.TestCase):
         self.cache().touch()
         _, trace = self.run_helper()
         self.assertEqual(trace[0][0], "gsettings")
+
+    def test_serialized_empty_catalogue_retries_without_overwriting_it(self):
+        path = self.cache()
+        path.parent.mkdir(parents=True)
+        headers = b"categories\x00total-entries\x00\x00is-spotlight\x00"
+        path.write_bytes(headers)
+        _, trace = self.run_helper()
+        self.assertEqual(trace[0][0], "gsettings")
+        self.assertEqual(path.read_bytes(), headers)
+        self.trace.unlink()
+        path.write_bytes(headers + b"applications\x00org.example.App")
+        _, trace = self.run_helper()
+        self.assertEqual(trace, [["bazaar-daemon"]])
 
     def test_existing_cache_and_refresh_preference_are_preserved(self):
         self.cache().parent.mkdir(parents=True)
@@ -96,6 +128,39 @@ class StartupTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertIn("could not enable cold-cache Explore refresh", result.stderr)
         self.assertEqual(trace[-1], ["bazaar-daemon"])
+
+    def test_reconnect_after_long_outage_and_owner_change(self):
+        # Accelerate sleep only. Use the actual POSIX helper, flock and
+        # gdbus output grammar. Never send an action to a replacement owner.
+        self.env["XDG_RUNTIME_DIR"] = str(self.root)
+        log = self.root / "requests"
+        self.env["REQUESTS"] = str(log)
+        for name, body in (
+            ("sleep", 'echo "delay $1" >>"$REQUESTS"\n[ "$(wc -l <"$REQUESTS")" -le 10 ] || exit 1\n'),
+            ("gdbus", """
+case "$*" in
+ *GetNameOwner*)
+    if [ "$(grep -c action "$REQUESTS" 2>/dev/null || :)" = 4 ]; then
+        echo "(':1.9',)"
+    else
+        echo "(':1.8',)"
+    fi ;;
+ *sync-remotes*) echo "action $*" >>"$REQUESTS"; exit 1 ;;
+esac
+""")):
+            path = self.bin / name
+            path.write_text("#!/bin/sh\n" + body)
+            path.chmod(0o755)
+        self.run_helper()
+        for _ in range(100):
+            if log.exists() and "delay 120" in log.read_text():
+                break
+            time.sleep(.02)
+        requests = log.read_text().splitlines()
+        self.assertEqual([x for x in requests if x.startswith("delay")],
+                         ["delay 15", "delay 30", "delay 60", "delay 120"])
+        self.assertEqual(sum("--dest :1.8" in x for x in requests), 4)
+        self.assertNotIn("--dest :1.9", log.read_text())
 
     def test_application_exit_status_is_preserved(self):
         self.env["APP_EXIT"] = "23"

@@ -39,3 +39,13 @@
 ; processes, or authenticate a request forwarded through the session bus.
 (deny greyward_as_ordinary greyward_guard_dbusd_t (process (ptrace)))
 (neverallow greyward_as_ordinary greyward_guard_dbusd_t (process (ptrace)))
+; Static document type. No per-application grant may target a shared label.
+(deny greyward_as_ordinary greyward_sealed_folder_t (dir (open read search write add_name remove_name create rmdir rename reparent relabelfrom relabelto setattr)))
+(deny greyward_as_ordinary greyward_sealed_folder_t (file (open read write append execute execute_no_trans create rename unlink link relabelfrom relabelto setattr)))
+(deny greyward_as_display_t greyward_sealed_folder_t (dir (open read search write add_name remove_name create rmdir rename reparent relabelfrom relabelto setattr)))
+(deny greyward_as_display_t greyward_sealed_folder_t (file (open read write append execute execute_no_trans create rename unlink link relabelfrom relabelto setattr)))
+(neverallow greyward_as_ordinary greyward_sealed_folder_t (file (open read write)))
+(neverallow greyward_as_ordinary greyward_sealed_folder_t (dir (search read write)))
+(deny greyward_folders_t user_home_t (file (open read write append execute execute_no_trans create rename unlink link setattr)))
+(deny greyward_folders_t greyward_sealed_folder_t (file (open read write append execute execute_no_trans create rename unlink link setattr)))
+(neverallow greyward_folders_t security_t (security (load_policy setenforce)))

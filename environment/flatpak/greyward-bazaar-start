@@ -3,36 +3,70 @@
 # permissions, settings backend and application arguments.
 set -eu
 
+# DMS blocks its own plain HTTP geolocation with a loopback sink. When
+# launched from a scope, Bazaar inherits it and libproxy can select it
+# once for *all* Soup requests, even HTTPS. Drop only the DMS signature
+# here, before starting the daemon. Leave the user's other proxy settings,
+# resolver, network policy and VPN untouched.
+if [ "${http_proxy-}" = http://127.0.0.1:9 ] &&
+   [ "${HTTP_PROXY-}" = "$http_proxy" ] &&
+   [ "${no_proxy-}" = localhost,127.0.0.1,::1 ] &&
+   [ "${NO_PROXY-}" = "$no_proxy" ]; then
+    unset http_proxy HTTP_PROXY
+fi
+
 cache_root=${XDG_CACHE_HOME:-"$HOME/.cache"}
 explore_cache="$cache_root/io.github.kolunmi.Bazaar/core/flathub-cache"
 bazaar_id=io.github.kolunmi.Bazaar
 
-bazaar_running() {
-    [ "$(gdbus call --session --timeout 2 --dest org.freedesktop.DBus \
-        --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.NameHasOwner \
-        "$bazaar_id" 2>/dev/null)" = '(true,)' ]
+missing_catalogue() {
+    [ -s "$explore_cache" ] || return 0
+    # Bazaar 0.10 can write a valid GVariant containing empty category
+    # headers after every request failed. Recognize only that shape. Preserve
+    # unknown formats and partial results, and never modify the cache.
+    LC_ALL=C grep -aFq 'total-entries' "$explore_cache" &&
+        LC_ALL=C grep -aFq 'is-spotlight' "$explore_cache" &&
+        ! LC_ALL=C grep -aFq 'applications' "$explore_cache"
 }
 
-refresh_explore() {
-    # The same action as Reconnect. Bazaar coalesces an in-flight sync.
-    gdbus call --session --timeout 2 --dest "$bazaar_id" \
-        --object-path /io/github/kolunmi/Bazaar --method org.gtk.Actions.Activate \
-        sync-remotes '[]' '{}' >/dev/null 2>&1 || :
+owner() {
+    gdbus call --session --timeout 2 --dest org.freedesktop.DBus \
+        --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.GetNameOwner \
+        "$bazaar_id" 2>/dev/null | sed -n "s/^('\(:[0-9.]*\)',)$/\1/p"
 }
 
-retry_cold_start() (
+recover_explore() (
+    # Keep one recovery loop for this instance only. Never activate a closed
+    # app, and never assume the VPN is usable just because the NIC is up.
+    primary=$(owner)
+    delay=0
+    if [ -z "$primary" ]; then
+        sleep 15
+        primary=$(owner)
+        delay=15
+    fi
+    [ -n "$primary" ] || exit 0
+    # A previous owner may still be sleeping after a quick quit/reopen.
+    # D-Bus unique names are scoped to this login and never recycled.
+    exec 9>"$XDG_RUNTIME_DIR/greyward-bazaar-explore.$primary.lock"
     flock -n 9 || exit 0
-    for delay in 20 40; do
+    while missing_catalogue && [ "$(owner)" = "$primary" ]; do
+        gdbus call --session --timeout 3 --dest "$primary" \
+            --object-path /io/github/kolunmi/Bazaar --method org.gtk.Actions.Activate \
+            sync-remotes '[]' '{}' >/dev/null 2>&1 || :
+        # A long outage must not require another launch. No work on a
+        # populated catalogue and no short retry loop on upstream outages.
+        delay=$((delay * 2))
+        if [ "$delay" -lt 15 ]; then delay=15; fi
+        if [ "$delay" -gt 300 ]; then delay=300; fi
         sleep "$delay"
-        [ ! -s "$explore_cache" ] && bazaar_running || break
-        refresh_explore
     done
 )
 
 # Bazaar 0.9.7 applies its three-hour startup interval even without Explore
 # state. Allow a cold-cache launch to fetch immediately; never delete a cache
 # or reset the interval when cached content is already available.
-if [ ! -s "$explore_cache" ]; then
+if missing_catalogue; then
     if ! gsettings set "$bazaar_id" last-refresh-time 0; then
         printf '%s\n' 'GREYWARD Software: could not enable cold-cache Explore refresh.' >&2
         # Existing store/install functionality must remain available if an
@@ -47,14 +81,7 @@ if [ ! -s "$explore_cache" ]; then
         esac
     done
     if [ -n "${XDG_RUNTIME_DIR:-}" ]; then
-        retry_lock="$XDG_RUNTIME_DIR/greyward-bazaar-explore.lock"
-        if bazaar_running; then
-            # Resetting the timestamp cannot re-run initialization in the
-            # primary process. Ask it to refresh before forwarding the launch.
-            (flock -n 9 && refresh_explore) 9>"$retry_lock" || :
-        else
-            retry_cold_start 9>"$retry_lock" </dev/null >/dev/null 2>&1 &
-        fi
+        recover_explore </dev/null >/dev/null 2>&1 &
     fi
 fi
 

@@ -23,6 +23,7 @@ except ImportError:  # pragma: no cover - the packaged target is Fedora/Linux.
 
 from greyward_security_context.telemetry import event as telemetry_event
 from greyward_security_context.telemetry import record_event
+from greyward_security_context.durable import publish_json as atomic_write
 
 CONFIG_PATH = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "greyward" / "recovery-backup.json"
 STATE_PATH = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "greyward-recovery" / "backup.json"
@@ -93,17 +94,6 @@ def operation_record(kind: str, state: str, problem: str | None = None, *, start
 
 def stamp() -> str:
     return dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
-
-
-def atomic_write(path: Path, value: object) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", delete=False) as handle:
-        temporary = Path(handle.name)
-        json.dump(value, handle, sort_keys=True, separators=(",", ":"))
-        handle.write("\n")
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(temporary, path)
 
 
 def load_json(path: Path, default: object) -> object:

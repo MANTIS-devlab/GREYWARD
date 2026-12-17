@@ -1,6 +1,6 @@
 Name:           greyward-security-context
 Version:        0.1.0
-Release:        158%{?dist}
+Release:        205%{?dist}
 Summary:        GREYWARD OpenSnitch control plane and Security Context session bus
 License:        GPL-3.0-only
 Source0:        %{name}-%{version}.tar.gz
@@ -9,10 +9,12 @@ BuildArch:      noarch
 BuildRequires:  python3
 BuildRequires:  systemd-rpm-macros
 Requires:       opensnitch
+Requires:       /usr/bin/flock
 Requires:       iproute
 Requires:       conntrack-tools
 Recommends:     libmaxminddb-utils
 Requires:       python3-dbus
+Requires:       python3-rpm
 Requires:       python3-gobject-base
 Requires:       python3-systemd
 Requires:       python3-maxminddb
@@ -24,12 +26,17 @@ Requires:       fwupd
 Requires:       clamd
 Requires:       clamav
 Requires:       clamav-update
+Requires:       acl
 Requires:       pipewire-utils
 Requires:       wl-clipboard
-Requires:       greyward-security-center
+Requires:       greyward-security-center >= 0.1.0-168
+# Enrolled hosts must receive matching service domains in the transaction.
+Conflicts:      greyward-application-enrollment < 0.1.0-110
 Requires:       NetworkManager
+Requires:       wireguard-tools
 Requires:       systemd >= 256
 Requires:       systemd-resolved
+Requires:       /usr/bin/rpmkeys
 Requires:       dnf5daemon-server
 Requires:       dnf5daemon-server-polkit
 Requires:       btrfs-progs
@@ -79,6 +86,9 @@ PY
 install -Dm0644 data/greyward-security-status.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/greyward-security-status.svg
 install -d %{buildroot}%{_prefix}/lib/greyward-security-context
 cp -a security-context/greyward_security_context %{buildroot}%{_prefix}/lib/greyward-security-context/
+find %{buildroot}%{_prefix}/lib/greyward-security-context/greyward_security_context -name '*.pyc' -type f -delete
+find %{buildroot}%{_prefix}/lib/greyward-security-context/greyward_security_context -name __pycache__ -type d -empty -delete
+install -Dm0644 security-context/systemd/10-greyward-offline-integrity.conf %{buildroot}%{_unitdir}/dnf5-offline-transaction.service.d/10-greyward-offline-integrity.conf
 install -Dm0755 security-context/greyward_opensnitch_daemon_configure.py %{buildroot}%{_prefix}/lib/greyward-security-context/greyward_opensnitch_daemon_configure.py
 install -Dm0755 security-context/bin/greyward-opensnitch-control-plane %{buildroot}%{_libexecdir}/greyward-opensnitch-control-plane
 install -Dm0755 security-context/bin/greyward-opensnitch-policy %{buildroot}%{_libexecdir}/greyward-opensnitch-policy
@@ -87,12 +97,16 @@ install -Dm0755 security-context/bin/greyward-security-context-user %{buildroot}
 install -Dm0755 security-context/bin/greyward-security-context-session10 %{buildroot}%{_libexecdir}/greyward-security-context-session10
 install -Dm0755 security-context/bin/greyward-clamav-scan %{buildroot}%{_libexecdir}/greyward-clamav-scan
 install -Dm0755 security-context/bin/greyward-scan-parser %{buildroot}%{_libexecdir}/greyward-scan-parser
+install -Dm0755 security-context/bin/greyward-intelligence-provider %{buildroot}%{_libexecdir}/greyward-intelligence-provider
 install -Dm0755 security-context/bin/greyward-history-evidence %{buildroot}%{_libexecdir}/greyward-history-evidence
 install -Dm0644 security-context/systemd/greyward-history-evidence.service %{buildroot}%{_unitdir}/greyward-history-evidence.service
 install -Dm0644 security-context/dbus/systems.mantis.greyward.HistoryEvidence1.conf %{buildroot}%{_datadir}/dbus-1/system.d/systems.mantis.greyward.HistoryEvidence1.conf
 install -Dm0644 security-context/dbus/systems.mantis.greyward.HistoryEvidence1.service %{buildroot}%{_datadir}/dbus-1/system-services/systems.mantis.greyward.HistoryEvidence1.service
 install -Dm0755 security-context/bin/greyward-runtime-boundary-check %{buildroot}%{_libexecdir}/greyward-runtime-boundary-check
 install -Dm0755 security-context/bin/greyward-update-center %{buildroot}%{_libexecdir}/greyward-update-center
+install -Dm0755 security-context/bin/greyward-vpn-recovery %{buildroot}%{_libexecdir}/greyward-vpn-recovery
+install -Dm0755 security-context/bin/90-greyward-vpn %{buildroot}%{_prefix}/lib/NetworkManager/dispatcher.d/90-greyward-vpn
+install -Dm0644 security-context/systemd/greyward-vpn-recovery.service %{buildroot}%{_unitdir}/greyward-vpn-recovery.service
 install -Dm0755 security-context/bin/greyward-update-action %{buildroot}%{_libexecdir}/greyward-update-action
 install -Dm0755 security-context/bin/greyward-firmware-action %{buildroot}%{_libexecdir}/greyward-firmware-action
 install -Dm0755 security-context/bin/greyward-auto-update %{buildroot}%{_libexecdir}/greyward-auto-update
@@ -102,9 +116,9 @@ install -Dm0755 security-context/bin/greyward-secure-dns %{buildroot}%{_libexecd
 install -Dm0755 security-context/bin/greyward-feodo-update %{buildroot}%{_libexecdir}/greyward-feodo-update
 install -Dm0755 security-context/bin/greyward-geoip-update %{buildroot}%{_libexecdir}/greyward-geoip-update
 install -Dm0644 security-context/systemd/greyward-geoip-update.service %{buildroot}%{_unitdir}/greyward-geoip-update.service
-install -Dm0644 security-context/bin/greyward-network-flows %{buildroot}%{_prefix}/lib/greyward-security-context/greyward-network-flows
+install -Dm0755 security-context/bin/greyward-network-flows %{buildroot}%{_prefix}/lib/greyward-security-context/greyward-network-flows
 install -Dm0644 security-context/systemd/greyward-network-flows.service %{buildroot}%{_unitdir}/greyward-network-flows.service
-install -Dm0644 security-context/bin/greyward-inbound-network %{buildroot}%{_prefix}/lib/greyward-security-context/greyward-inbound-network
+install -Dm0755 security-context/bin/greyward-inbound-network %{buildroot}%{_prefix}/lib/greyward-security-context/greyward-inbound-network
 install -Dm0644 security-context/systemd/greyward-inbound-network.service %{buildroot}%{_unitdir}/greyward-inbound-network.service
 install -Dm0644 security-context/systemd/greyward-inbound-network.timer %{buildroot}%{_unitdir}/greyward-inbound-network.timer
 install -Dm0644 security-context/systemd/greyward-geoip-update.timer %{buildroot}%{_unitdir}/greyward-geoip-update.timer
@@ -115,12 +129,14 @@ install -Dm0644 security-context/systemd/greyward-secure-dns.service %{buildroot
 install -Dm0644 security-context/systemd/greyward-security-context-user.service %{buildroot}%{_userunitdir}/greyward-security-context-user.service
 install -Dm0644 security-context/systemd/greyward-clamav-scan.service %{buildroot}%{_unitdir}/greyward-clamav-scan.service
 install -Dm0644 security-context/systemd/10-greyward-freshclam-recovery.conf %{buildroot}%{_unitdir}/clamav-freshclam.service.d/10-greyward-freshclam-recovery.conf
+install -Dm0644 security-context/systemd/15-greyward-freshclam-dns.conf %{buildroot}%{_unitdir}/clamav-freshclam.service.d/15-greyward-freshclam-dns.conf
 install -Dm0644 security-context/systemd/greyward-opensnitch-policy.service %{buildroot}%{_unitdir}/greyward-opensnitch-policy.service
 install -Dm0644 security-context/systemd/greyward-feodo-update.service %{buildroot}%{_unitdir}/greyward-feodo-update.service
 install -Dm0644 security-context/systemd/greyward-feodo-update.timer %{buildroot}%{_unitdir}/greyward-feodo-update.timer
 install -Dm0644 security-context/systemd/greyward-auto-update.service %{buildroot}%{_unitdir}/greyward-auto-update.service
 install -Dm0644 security-context/systemd/greyward-auto-update.timer %{buildroot}%{_unitdir}/greyward-auto-update.timer
 install -Dm0644 security-context/systemd/greyward-update-center.service %{buildroot}%{_userunitdir}/greyward-update-center.service
+install -Dm0644 security-context/systemd/60-greyward-offline.conf %{buildroot}%{_unitdir}/packagekit.service.d/60-greyward-offline.conf
 install -Dm0644 security-context/systemd/greyward-update-worker.socket %{buildroot}%{_unitdir}/greyward-update-worker.socket
 install -Dm0644 security-context/systemd/greyward-update-worker@.service %{buildroot}%{_unitdir}/greyward-update-worker@.service
 install -Dm0644 security-context/dbus/systems.mantis.greyward.ClamAvScan1.conf %{buildroot}%{_sysconfdir}/dbus-1/system.d/systems.mantis.greyward.ClamAvScan1.conf
@@ -138,11 +154,12 @@ install -Dm0644 security-context/dbus/systems.mantis.greyward.SecureDns1.service
 install -Dm0644 security-context/dbus/systems.mantis.greyward.SecureDns1.conf %{buildroot}%{_sysconfdir}/dbus-1/system.d/systems.mantis.greyward.SecureDns1.conf
 install -Dm0644 security-context/systemd/10-greyward-control-plane.conf %{buildroot}%{_unitdir}/opensnitch.service.d/10-greyward-control-plane.conf
 install -Dm0644 security-context/tmpfiles.d/greyward-opensnitch.conf %{buildroot}%{_tmpfilesdir}/greyward-opensnitch.conf
+install -Dm0644 security-context/tmpfiles.d/greyward-file-security.conf %{buildroot}%{_tmpfilesdir}/greyward-file-security.conf
 install -Dm0644 security-context/tmpfiles.d/greyward-secure-dns.conf %{buildroot}%{_tmpfilesdir}/greyward-secure-dns.conf
 
 %post
 %sysusers_create %{_sysusersdir}/greyward-geoip.conf
-%tmpfiles_create %{_tmpfilesdir}/greyward-secure-dns.conf %{_tmpfilesdir}/greyward-opensnitch.conf
+%tmpfiles_create %{_tmpfilesdir}/greyward-file-security.conf %{_tmpfilesdir}/greyward-secure-dns.conf %{_tmpfilesdir}/greyward-opensnitch.conf
 %systemd_post greyward-opensnitch-control-plane.service
 %systemd_post greyward-opensnitch-policy.service
 %systemd_post greyward-feodo-update.timer
@@ -179,8 +196,7 @@ done
 %systemd_preun greyward-update-worker.socket
 
 %postun
-# Restarting this required unit also stops OpenSnitch. Activate engine changes
-# through an explicit maintenance transaction or the normal offline update boot.
+# Activate the engine and its queue owner together during maintenance.
 %systemd_postun greyward-opensnitch-control-plane.service
 %systemd_postun greyward-opensnitch-policy.service
 %systemd_postun greyward-feodo-update.timer
@@ -196,6 +212,25 @@ done
 %systemd_user_postun_with_restart greyward-security-context-user.service
 %systemd_user_postun_with_restart greyward-update-center.service
 
+%posttrans
+# The unit belongs to greyward-intelligence, but its Python implementation
+# ships here. Refresh the observer after a live transaction. Never start a
+# stopped observer, recycle the kernel sensor or interrupt network policy.
+observer=greyward-intelligence-provider.service
+if [ -d /run/systemd/system ] && /usr/bin/systemctl is-active --quiet "$observer"; then
+    /usr/bin/systemctl try-restart "$observer" ||
+        echo "GREYWARD incident observer could not be refreshed" >&2
+fi
+# A running monotonic timer can remain "elapsed" across a live change
+# to OnCalendar. A daemon reload alone leaves no next check. Rearm only
+# an enabled, exhausted timer. Keep administrative stops and masks intact.
+timer=greyward-auto-update.timer
+if [ -d /run/systemd/system ] && /usr/bin/systemctl is-enabled --quiet "$timer" &&
+   [ "$(/usr/bin/systemctl show "$timer" -p SubState --value)" = elapsed ]; then
+    /usr/bin/systemctl daemon-reload && /usr/bin/systemctl try-restart "$timer" ||
+        echo "GREYWARD automatic update timer could not be rearmed" >&2
+fi
+
 %files
 %license LICENSE
 %{_datadir}/icons/hicolor/scalable/apps/greyward-security-status.svg
@@ -210,15 +245,20 @@ done
 %{_libexecdir}/greyward-security-context-session10
 %{_libexecdir}/greyward-clamav-scan
 %{_libexecdir}/greyward-runtime-boundary-check
+%{_libexecdir}/greyward-intelligence-provider
 %{_libexecdir}/greyward-history-evidence
 %{_unitdir}/greyward-history-evidence.service
 %{_datadir}/dbus-1/system.d/systems.mantis.greyward.HistoryEvidence1.conf
 %{_datadir}/dbus-1/system-services/systems.mantis.greyward.HistoryEvidence1.service
 %{_libexecdir}/greyward-scan-parser
 %{_libexecdir}/greyward-update-center
+%{_libexecdir}/greyward-vpn-recovery
+%{_prefix}/lib/NetworkManager/dispatcher.d/90-greyward-vpn
+%{_unitdir}/greyward-vpn-recovery.service
 %{_libexecdir}/greyward-update-action
 %{_libexecdir}/greyward-firmware-action
 %{_unitdir}/greyward-update-worker.socket
+%{_unitdir}/packagekit.service.d/60-greyward-offline.conf
 %{_unitdir}/greyward-update-worker@.service
 %{_libexecdir}/greyward-auto-update
 %{_libexecdir}/greyward-recovery-point
@@ -245,6 +285,7 @@ done
 %{_userunitdir}/greyward-update-center.service
 %{_unitdir}/greyward-clamav-scan.service
 %{_unitdir}/clamav-freshclam.service.d/10-greyward-freshclam-recovery.conf
+%{_unitdir}/clamav-freshclam.service.d/15-greyward-freshclam-dns.conf
 %{_unitdir}/greyward-secure-dns.service
 %config(noreplace) %{_sysconfdir}/dbus-1/system.d/systems.mantis.greyward.ClamAvScan1.conf
 %config(noreplace) %{_sysconfdir}/dbus-1/system.d/systems.mantis.greyward.OpenSnitchPolicy1.conf
@@ -259,13 +300,134 @@ done
 %{_datadir}/dbus-1/system-services/systems.mantis.greyward.OpenSnitchPolicy1.service
 %{_datadir}/dbus-1/system-services/systems.mantis.greyward.SecureDns1.service
 %config(noreplace) %{_sysconfdir}/dbus-1/system.d/systems.mantis.greyward.SecureDns1.conf
+%dir %{_unitdir}/dnf5-offline-transaction.service.d
+%{_unitdir}/dnf5-offline-transaction.service.d/10-greyward-offline-integrity.conf
 %dir %{_unitdir}/opensnitch.service.d
 %{_unitdir}/opensnitch.service.d/10-greyward-control-plane.conf
+%{_tmpfilesdir}/greyward-file-security.conf
 %{_tmpfilesdir}/greyward-opensnitch.conf
 %{_tmpfilesdir}/greyward-secure-dns.conf
 
 
 %changelog
+* Thu Dec 17 2026 MANTIS SYSTEMS - 0.1.0-205
+- Bound receipt eviction without temporary filesystem access in the confined scanner.
+
+* Wed Dec 16 2026 MANTIS SYSTEMS - 0.1.0-204
+- Share DNF maintenance timing and retain superseded security advisories across desktop holds.
+
+* Wed Dec 16 2026 MANTIS SYSTEMS - 0.1.0-203
+- Validate consecutive sensor observations and deliver actionable alerts reliably.
+
+* Wed Dec 16 2026 MANTIS SYSTEMS - 0.1.0-202
+- Notify on microphone and camera starts by default while preserving explicit opt-outs.
+
+* Wed Dec 16 2026 MANTIS SYSTEMS - 0.1.0-201
+- Defer the stock FreshClam daemon until its mirror resolves at boot.
+
+* Wed Dec 16 2026 MANTIS SYSTEMS - 0.1.0-200
+- Keep valid Feodo data during bounded refresh retries and report failures.
+
+* Wed Dec 16 2026 MANTIS SYSTEMS - 0.1.0-199
+- Recover verified offline restarts across unattended preparation and desktop reconnects.
+
+* Wed Dec 16 2026 MANTIS SYSTEMS - 0.1.0-198
+- Distinguish confirmed idle DNS from expired, missing and inconsistent observations.
+
+* Wed Dec 16 2026 MANTIS SYSTEMS - 0.1.0-197
+- Bind driver installs to detected devices and separate diagnostics from worker events.
+
+* Wed Dec 16 2026 MANTIS SYSTEMS - 0.1.0-196
+- Preserve desktop holds and verified offline restart evidence across provider failures.
+
+* Wed Dec 16 2026 MANTIS SYSTEMS - 0.1.0-195
+- Correlate native notifications and verify scoped responses against File Security.
+
+* Wed Dec 16 2026 GREYWARD <build@greyward.local> - 0.1.0-194
+- Serialize OpenSnitch 1.8 policy requests so concurrent DNS lookups reach the control plane.
+- Bound repository refresh before checkpointing and report real offline update phases.
+- Recover silent Proton WireGuard startups without changing routes or stored profiles.
+
+* Tue Dec 15 2026 MANTIS SYSTEMS - 0.1.0-193
+- Observe live idle OpenSnitch streams and distinguish DNF solver holds from failures.
+
+* Tue Dec 15 2026 MANTIS SYSTEMS - 0.1.0-192
+- Query installed Flatpak origins, include runtimes and verify the reviewed build after updates.
+
+* Tue Dec 15 2026 MANTIS SYSTEMS - 0.1.0-182
+- Schedule validated JSON upgrades even when DNF5 returns zero.
+
+* Tue Dec 15 2026 MANTIS SYSTEMS - 0.1.0-181
+- Retry a transient repository connection failure once, before preparation only.
+
+* Tue Dec 15 2026 MANTIS SYSTEMS - 0.1.0-180
+- Require complete update inventories and independently witness live policy changes.
+
+* Tue Dec 15 2026 MANTIS SYSTEMS - 0.1.0-179
+- Read upgrade transitions from native DNF history after reboot.
+
+* Tue Dec 15 2026 MANTIS SYSTEMS - 0.1.0-178
+- Distinguish cancellation from authorization failure and sync transaction evidence.
+
+* Tue Dec 15 2026 MANTIS SYSTEMS - 0.1.0-177
+- Track policy epochs and verify live scheduling and execution-path evidence.
+
+* Tue Dec 15 2026 MANTIS SYSTEMS - 0.1.0-175
+- Include USB input peripherals in device review and reject ambiguous outbound containment.
+
+* Tue Dec 15 2026 MANTIS SYSTEMS - 0.1.0-174
+- Dispatch approved desktop recovery operations through the existing root-only worker.
+
+* Tue Dec 15 2026 MANTIS SYSTEMS - 0.1.0-173
+- Retain coverage gaps across observer restarts and age them out of the live window.
+
+* Tue Dec 15 2026 MANTIS SYSTEMS - 0.1.0-172
+- Bind runtime blocks to endpoints and extend policy continuity checks.
+
+* Tue Dec 15 2026 MANTIS SYSTEMS - 0.1.0-171
+- Preserve the exact decision timestamp and verified process for short-lived connections.
+
+* Tue Dec 15 2026 MANTIS SYSTEMS - 0.1.0-170
+- Bind offline updates to the staged transaction and recheck signatures at boot.
+- Keep unparsed detection outcomes explicit and exclude build-host bytecode.
+
+* Tue Dec 15 2026 MANTIS SYSTEMS - 0.1.0-169
+- Scan private user descriptors without granting capabilities to the parser.
+
+* Tue Dec 15 2026 MANTIS SYSTEMS - 0.1.0-168
+- Separate scanner evidence from FreshClam service and journal observation.
+
+* Tue Dec 15 2026 MANTIS SYSTEMS - 0.1.0-167
+- Keep application decisions closed through a disconnected provider.
+
+* Tue Dec 15 2026 MANTIS SYSTEMS - 0.1.0-166
+- Bind DNS changes to a fresh desktop review and display independent policy continuity.
+- Preserve the queue owner and deny undecided traffic during decision service restarts.
+
+* Tue Dec 15 2026 MANTIS SYSTEMS - 0.1.0-165
+- Verify network continuity, scope permissions and correlate incident scan records.
+
+* Tue Dec 15 2026 MANTIS SYSTEMS - 0.1.0-164
+- Bind incident response to live executable identity and verify policy continuity
+- Require the dedicated SELinux domain before serving journal evidence
+
+* Mon Dec 14 2026 MANTIS SYSTEMS - 0.1.0-163
+- Retain verified country data while offline and reject database regressions.
+
+* Mon Dec 14 2026 MANTIS SYSTEMS - 0.1.0-162
+- Preserve independent journal evidence during local history outages.
+
+* Mon Dec 14 2026 MANTIS SYSTEMS - 0.1.0-161
+- Share native posture and preserve evidence timing across protection surfaces.
+
+* Mon Dec 14 2026 MANTIS SYSTEMS - 0.1.0-160
+- Scope temporary false-positive decisions and retain quarantine evidence.
+- Recover pending deletions, retry arrival watches and verify retained recovery points.
+- Share durable state publication and refuse to replace unreadable DNS policy.
+
+* Mon Dec 14 2026 MANTIS SYSTEMS - 0.1.0-159
+- Verify offline handoff and file action results, recover interrupted quarantine and restore.
+
 * Sat Dec 12 2026 MANTIS SYSTEMS - 0.1.0-158
 - Verify the running AppSec and scan service domains and effective capability ceilings.
 

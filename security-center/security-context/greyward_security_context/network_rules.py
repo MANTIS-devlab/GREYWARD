@@ -11,11 +11,15 @@ import json
 import math
 import os
 import re
+import stat
 import tempfile
 import threading
 import time
 import uuid
 from pathlib import Path
+
+from .process_identity import grant_generation
+from .durable import publish_json, sync_directory
 
 MAX_RULES = 1024
 MAX_BYTES = 1024 * 1024
@@ -26,6 +30,10 @@ _LOCK = threading.RLock()
 
 class PolicyError(ValueError):
     pass
+
+
+class ContinuityConflict(PolicyError):
+    """Two readable authorities disagree. Do not overwrite either."""
 
 
 def boot_id():
@@ -131,8 +139,13 @@ def normalize(value, actor_uid, *, existing=None, current_time=None, current_boo
     if lifetime in ('15m', '1h'):
         if existing and existing.get('lifetime') == lifetime and not value.get('renew', False):
             result['expires_at'] = existing.get('expires_at')
+            if provider == 'application' and action == 'allow' and 'lease' in existing:
+                result['lease'] = existing['lease']
         else:
-            result['expires_at'] = now + (900 if lifetime == '15m' else 3600)
+            seconds = 900 if lifetime == '15m' else 3600
+            result['expires_at'] = now + seconds
+            if provider == 'application' and action == 'allow':
+                result['lease'] = grant_lease(seconds, current_boot, now)
     for stamp in ('created_at', 'updated_at', 'expires_at'):
         number = result[stamp]
         if number is None and stamp == 'expires_at' and lifetime not in ('15m', '1h'):
@@ -141,6 +154,14 @@ def normalize(value, actor_uid, *, existing=None, current_time=None, current_boo
             raise PolicyError('Invalid rule timestamp.')
     if provider == 'application':
         path = text(value.get('path', ''), 4096)
+        if path != value.get('path'):
+            raise PolicyError('An executable path cannot be shortened or trimmed.')
+        if (existing and action == 'allow' and existing.get('path') == path
+                and 'host_generation' in existing):
+            fingerprint = existing['host_generation']
+            if path == '*' or not isinstance(fingerprint, str) or not re.fullmatch('[0-9a-f]{64}', fingerprint):
+                raise PolicyError('Invalid executable generation.')
+            result['host_generation'] = fingerprint
         if (not path.startswith('/') and not (path == '*' and value.get('all_applications') is True)) or '..' in Path(path).parts or path.startswith('/app/'):
             raise PolicyError('Use a host executable path; ambiguous Flatpak sandbox paths are unsupported.')
         scope = value.get('scope', 'user')
@@ -203,11 +224,46 @@ def normalize(value, actor_uid, *, existing=None, current_time=None, current_boo
     return result
 
 
+def grant_lease(seconds, current_boot, now):
+    if not current_boot:
+        raise PolicyError('Cannot establish this boot for a temporary permission.')
+    return {'boot': current_boot, 'start': time.clock_gettime(time.CLOCK_BOOTTIME),
+            'issued': now, 'seconds': seconds}
+
+
+def grant_state(rule, now, boot):
+    lease = rule.get('lease')
+    seconds = {'15m': 900, '1h': 3600}.get(rule.get('lifetime'))
+    if (not seconds or not isinstance(lease, dict) or lease.get('seconds') != seconds
+            or not all(type(lease.get(k)) in (int, float) and 0 <= lease[k] <= 1e12
+                       for k in ('issued', 'start'))
+            or lease['issued'] + seconds != rule.get('expires_at')):
+        return 'REVIEW_REQUIRED'
+    elapsed = time.clock_gettime(time.CLOCK_BOOTTIME) - lease['start']
+    if (not boot or lease.get('boot') != boot or not 0 <= elapsed < seconds
+            or not lease['issued'] <= now < rule['expires_at']):
+        return 'EXPIRED'
+    return 'SAVED'
+
+
 def lifecycle(rule, *, current_time=None, current_boot=None):
     if not rule.get('enabled', True):
         return 'DISABLED'
     current_time = time.time() if current_time is None else current_time
     if rule.get('review_required'):
+        return 'REVIEW_REQUIRED'
+    exception = rule.get('tier') == 'THREAT_EXCEPTION'
+    if exception or (rule.get('action') == 'allow' and rule.get('provider') == 'application'
+                     and rule.get('lifetime') in ('15m', '1h')):
+        state = grant_state(rule, current_time, current_boot if current_boot is not None else boot_id())
+        if state != 'SAVED':
+            return state
+        if exception and (type(rule.get('uid')) is not int or not 1000 <= rule['uid'] < 65534
+                          or not rule.get('host_generation')
+                          or grant_generation(rule.get('path')) != rule['host_generation']):
+            return 'REVIEW_REQUIRED'
+    if (not exception and rule.get('host_generation')
+            and grant_generation(rule.get('path')) != rule['host_generation']):
         return 'REVIEW_REQUIRED'
     if rule.get('expires_at') is not None and current_time >= rule['expires_at']:
         return 'EXPIRED'
@@ -217,11 +273,13 @@ def lifecycle(rule, *, current_time=None, current_boot=None):
 
 
 def matches(rule, connection, *, current_time=None, current_boot=None):
-    if rule.get('provider') != 'application' or lifecycle(rule, current_time=current_time, current_boot=current_boot) != 'SAVED':
+    if rule.get('provider') != 'application' or rule.get('tier'):
         return False
     if rule['path'] not in ('*', getattr(connection, 'process_path', '')):
         return False
     if rule.get('uid') is not None and rule['uid'] != getattr(connection, 'user_id', None):
+        return False
+    if lifecycle(rule, current_time=current_time, current_boot=current_boot) != 'SAVED':
         return False
     protocol = str(getattr(connection, 'protocol', '')).lower().removesuffix('6')
     if 'any' not in rule['protocols'] and protocol not in rule['protocols']:
@@ -255,6 +313,10 @@ def matches(rule, connection, *, current_time=None, current_boot=None):
 def migrate(policy):
     if not isinstance(policy, dict) or not isinstance(policy.get('rules', []), list) or any(not isinstance(r, dict) for r in policy.get('rules', [])):
         raise PolicyError('Invalid network policy.')
+    if 'schema' in policy and policy['schema'] != SCHEMA:
+        raise PolicyError('Unsupported policy version. Update the policy reader before editing.')
+    if 'schema' not in policy and ('revision' in policy or any('provider' in r for r in policy.get('rules', []))):
+        raise PolicyError('Incomplete network policy version.')
     result = copy.deepcopy(policy)
     result.setdefault('default_action', 'allow')
     result.setdefault('default_duration', 'once')
@@ -265,13 +327,22 @@ def migrate(policy):
         raise PolicyError('Invalid default action.')
     if result.get('dns_policy', {'enforce': True, 'ports': [53, 853]}) != {'enforce': True, 'ports': [53, 853]}:
         raise PolicyError('Managed DNS policy is invalid.')
+    intel = result['threat_intel']
+    if (not isinstance(intel, dict) or type(intel.get('enabled')) is not bool
+            or intel.get('provider', 'feodo-recommended') != 'feodo-recommended'):
+        raise PolicyError('Invalid threat intelligence configuration.')
+    if result['default_duration'] != 'once' or type(result['interactive_prompts']) is not bool:
+        raise PolicyError('Invalid decision defaults.')
+    paused = result.get('paused_after_interruption', [])
+    if not isinstance(paused, list) or len(paused) > MAX_RULES or any(not isinstance(i, str) for i in paused):
+        raise PolicyError('Invalid recovery marker.')
     if result.get('schema') == SCHEMA:
         if isinstance(result.get('revision'), bool) or not isinstance(result.get('revision'), int) or result['revision'] < 0:
             raise PolicyError('Invalid policy revision.')
         identifiers = []
         for item in result['rules']:
             if item.get('tier') == 'THREAT_EXCEPTION':
-                if item.get('action') != 'allow' or not item.get('path', '').startswith('/') or not 1 <= int(item.get('port', 0)) <= 65535:
+                if 'provider' in item or item.get('action') != 'allow' or not item.get('path', '').startswith('/') or not 1 <= int(item.get('port', 0)) <= 65535:
                     raise PolicyError('Invalid threat exception.')
                 ipaddress.ip_address(item.get('ip'))
                 identifiers.append(rule_id(item))
@@ -302,7 +373,7 @@ def migrate(policy):
                                   'protocols': ['any'],
                                   'dns_exception': item.get('action') == 'allow' and item.get('port') in (53, 853),
                                   'required_host': item.get('host') if item.get('ip') else None,
-                                  'ports': [item['port']] if item.get('port') else [], 'destinations': destinations}, 0)
+                                  'ports': [item['port']] if item.get('port') else [], 'destinations': destinations}, 0, current_time=0)
             if item.get('duration', 'always') != 'always':
                 migrated['enabled'] = migrated['action'] != 'allow'
                 migrated['description'] = 'Legacy temporary scope: choose a new lifetime before enabling.'
@@ -313,40 +384,135 @@ def migrate(policy):
     return result
 
 
+def policy_digest(policy):
+    """Compare normalized content within a revision, including restored files."""
+    return hashlib.sha256(json.dumps(policy, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+NETWORK_CHECKPOINT = Path('/var/lib/greyward/network-continuity/current.json')
+
+
 class PolicyStore:
-    def __init__(self, path):
+    def __init__(self, path, *, anchor=None):
         self.path = Path(path)
+        # A separate tmpfiles subvolume survives a root snapshot rollback.
+        # Only the writer has a writable mount. Do not copy permissions here.
+        self.anchor = (NETWORK_CHECKPOINT
+                       if self.path == POLICY_PATH else anchor)
         self.last_good = None
         self.error = None
         self.signature = None
         self.backup_error = None
 
-    def read(self, copy_result=True):
+    def verify_checkpoint(self, policy):
+        # Recovery must never settle an interrupted write or bootstrap trust.
+        before = self._anchor_signature()
+        if not before or policy.get('firewall_pending'):
+            raise PolicyError('No settled checkpoint.')
+        self._accept(policy, recovery=True)
+        if before != self._anchor_signature():
+            raise PolicyError('Checkpoint changed during review.')
+
+    def _anchor_signature(self):
+        if self.anchor is None:
+            return None
         try:
-            info = self.path.stat()
-            signature = (info.st_mtime_ns, info.st_size)
-            if self.last_good is not None and self.signature == signature and self.error is None:
-                return copy.deepcopy(self.last_good) if copy_result else self.last_good
-            data = self.path.read_bytes()
-            if len(data) > MAX_BYTES:
-                raise PolicyError('Network policy exceeds its size limit.')
-            policy = migrate(json.loads(data))
-            self.last_good, self.error = copy.deepcopy(policy), None
-            self.signature = signature
-            return policy
-        except (OSError, ValueError, TypeError, KeyError) as error:
-            self.error = str(error)
-            if self.last_good is not None:
-                return copy.deepcopy(self.last_good) if copy_result else self.last_good
-            backup = self.path.with_suffix('.last-good.json')
+            info = self.anchor.lstat()
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISREG(info.st_mode) or info.st_uid or info.st_mode & 0o077 or info.st_size > 512:
+            raise PolicyError('Untrusted network continuity record.')
+        return info.st_dev, info.st_ino, info.st_ctime_ns, info.st_size
+
+    def _accept(self, policy, *, recovery=False):
+        if self.anchor is None:
+            return
+        if self._anchor_signature() is None:
+            if policy.get('continuity') or recovery:
+                raise PolicyError('Missing network continuity record.')
+            return
+        record = json.loads(self.anchor.read_bytes())
+        if (not isinstance(record, dict) or set(record) != {'schema', 'current', 'pending'}
+                or record['schema'] != 1):
+            raise PolicyError('Unreadable network continuity record.')
+        digest = policy_digest(policy)
+        pending = record['pending']
+        # A pending write may already have committed a revocation. A
+        # restored old primary cannot prove the rename never happened.
+        expected = pending if pending is not None else record['current']
+        if (recovery and pending is not None) or digest != expected:
+            raise ContinuityConflict('Network policy differs from the last verified transaction. Review required.')
+
+    @staticmethod
+    def _encode(policy):
+        return (json.dumps(policy, sort_keys=True, separators=(',', ':')) + '\n').encode()
+
+    def _recovery_bytes(self, policy):
+        # Keep the regular policy shape for older readers. Only copies from
+        # the invalidation-before-commit protocol qualify for cold recovery.
+        return self._encode(dict(policy, recovery_sha256=hashlib.sha256(self._encode(policy)).hexdigest()))
+
+    def _recovery(self):
+        with self.path.with_suffix('.last-good.json').open('rb') as stream:
+            raw = stream.read(MAX_BYTES + 129)
+        if len(raw) > MAX_BYTES + 128:
+            raise PolicyError('Oversized recovery policy.')
+        value = json.loads(raw)
+        checksum = value.pop('recovery_sha256', None) if isinstance(value, dict) else None
+        if not checksum or checksum != hashlib.sha256(self._encode(value)).hexdigest():
+            raise PolicyError('Unverified or interrupted policy recovery copy.')
+        return migrate(value)
+
+    def _anchor(self, policy, pending=None):
+        if self.anchor is None:
+            return
+        directory = self.anchor.parent
+        for parent in (directory, *directory.parents):
+            info = parent.lstat()
+            if info.st_uid or info.st_mode & 0o022 or not stat.S_ISDIR(info.st_mode):
+                raise PolicyError('Unsafe network continuity directory.')
+        value = {'schema': 1, 'current': policy_digest(policy),
+                 'pending': policy_digest(pending) if pending else None}
+        if self._anchor_signature() and json.loads(self.anchor.read_bytes()) == value:
+            if self.backup_error:
+                sync_directory(directory)
+            return
+        publish_json(self.anchor, value)
+        if self._anchor_signature() is None or json.loads(self.anchor.read_bytes()) != value:
+            raise PolicyError('Network continuity readback failed.')
+
+    def read(self, copy_result=True):
+        with _LOCK:
             try:
-                data = backup.read_bytes()
+                info = self.path.stat()
+                signature = (info.st_dev, info.st_ino, info.st_ctime_ns, info.st_size, self._anchor_signature())
+                if self.last_good is not None and self.signature == signature and self.error is None:
+                    return copy.deepcopy(self.last_good) if copy_result else self.last_good
+                with self.path.open('rb') as stream:
+                    data = stream.read(MAX_BYTES + 1)
                 if len(data) > MAX_BYTES:
-                    raise PolicyError('Backup exceeds its size limit.')
-                self.last_good = migrate(json.loads(data))
-                return copy.deepcopy(self.last_good)
-            except (OSError, ValueError, TypeError, KeyError) as backup_error:
-                raise PolicyError('Network policy unavailable; no validated last-known-good policy.') from backup_error
+                    raise PolicyError('Network policy exceeds its size limit.')
+                decoded = json.loads(data)
+                if not isinstance(decoded, dict) or 'rules' not in decoded or 'recovery_sha256' in decoded:
+                    raise PolicyError('Invalid primary policy.')
+                policy = migrate(decoded)
+                self._accept(policy)
+                self.last_good, self.error = copy.deepcopy(policy), None
+                self.signature = signature
+                return policy
+            except (OSError, ValueError, TypeError, KeyError, RecursionError, OverflowError) as error:
+                self.error = str(error)
+                # A warm reader may have missed a revocation. Never resurrect
+                # its private cache when a newer commit is indeterminate.
+                self.signature = self.last_good = None
+                if isinstance(error, ContinuityConflict):
+                    raise
+                try:
+                    backup = self._recovery()
+                    self._accept(backup, recovery=True)
+                    return backup
+                except (OSError, ValueError, TypeError, KeyError, RecursionError, OverflowError) as backup_error:
+                    raise PolicyError('Network policy unavailable; no verified recovery copy.') from backup_error
 
     @contextlib.contextmanager
     def locked(self):
@@ -363,25 +529,34 @@ class PolicyStore:
 
     def write(self, policy, expected_revision):
         previous = self.read()
+        if self.error:
+            raise PolicyError('Policy recovery is read-only. Repair the primary before editing.')
         if previous['revision'] != expected_revision:
             raise PolicyError('Policy changed. Review the current rules before applying again.')
         candidate = migrate(policy)
         candidate['revision'] = expected_revision + 1
+        if self.anchor is not None:
+            candidate['continuity'] = 1
         data = (json.dumps(candidate, sort_keys=True, separators=(',', ':')) + '\n').encode()
         if len(data) > MAX_BYTES:
             raise PolicyError('Policy exceeds its size limit; no rules were changed.')
-        previous_data = (json.dumps(previous, sort_keys=True, separators=(',', ':')) + '\n').encode()
         backup = self.path.with_suffix('.last-good.json')
-        self._replace(backup, previous_data)
+        # Invalidate the previous grants durably BEFORE committing a revocation.
+        self.backup_error = 'Recovery verification pending.'
+        self._replace(backup, b'')
         self._sync_directory()
+        self._anchor(previous, candidate)
         self._replace(self.path, data)
         self.last_good = copy.deepcopy(candidate)
         self.signature = None
         try:
             self._sync_directory()
-            self._replace(backup, data)
+            self._anchor(candidate)
+            self._replace(backup, self._recovery_bytes(candidate))
             self._sync_directory()
-        except OSError:
+            if self._recovery() != candidate:
+                raise OSError('Recovery verification failed')
+        except (OSError, ValueError, TypeError, KeyError, RecursionError, OverflowError):
             # The primary rename is visible. Returning an unapplied result
             # here would let callers roll providers back against new policy.
             self.backup_error = 'Policy saved, but its recovery copy could not be refreshed durably.'
@@ -392,23 +567,39 @@ class PolicyStore:
     def seed_recovery(self):
         with self.locked() as policy:
             if self.error is not None:
-                return
+                # Restore only a separately witnessed committed generation.
+                # Never reconstruct native firewall changes from a journal.
+                if self.anchor is None or policy.get('firewall_pending'):
+                    return False
+                self._accept(policy, recovery=True)
+                self._replace(self.path, self._encode(policy))
+                self._sync_directory()
+                if self.read() != policy or self.error:
+                    return False
             backup = self.path.with_suffix('.last-good.json')
             try:
-                with backup.open('rb') as stream:
-                    raw = stream.read(MAX_BYTES + 1)
-                if len(raw) <= MAX_BYTES and migrate(json.loads(raw)) == policy:
-                    return
-            except (OSError, ValueError, TypeError, KeyError):
-                pass
-            data = (json.dumps(policy, sort_keys=True, separators=(',', ':')) + '\n').encode()
+                self._anchor(policy)
+            except (OSError, ValueError, TypeError, KeyError, RecursionError, OverflowError):
+                self.backup_error = 'Network continuity checkpoint could not be verified.'
+                return False
             try:
-                self._replace(backup, data)
+                if self._recovery() == policy:
+                    if self.backup_error:
+                        self._sync_directory()
+                    self.backup_error = None
+                    return True
+            except (OSError, ValueError, TypeError, KeyError, RecursionError, OverflowError):
+                pass
+            try:
+                self._replace(backup, self._recovery_bytes(policy))
                 self._sync_directory()
-            except OSError:
-                self.backup_error = 'The policy recovery copy could not be refreshed durably.'
-            else:
-                self.backup_error = None
+                if self._recovery() != policy:
+                    raise OSError('Recovery verification failed')
+            except (OSError, ValueError, TypeError, KeyError, RecursionError, OverflowError):
+                self.backup_error = 'The policy recovery copy could not be verified.'
+                return False
+            self.backup_error = None
+            return True
 
     @staticmethod
     def _replace(target, content):

@@ -5,7 +5,7 @@ import argparse
 ROOT=Path(__file__).resolve().parents[1]
 STATES={
  'clean':('#A7D8B7','<path d="m43 65 14 14 29-31"/>'),
- 'review':('#E9C484','<path d="M64 43v25"/><circle cx="64" cy="83" r=".5"/>'),
+ 'review':('#E9C484','<path d="M64 43v25"/><path d="M64 83v.1"/>'),
  'threat':('#F0A3AA','<path d="m48 48 32 32m0-32L48 80"/>'),
  'neutral':('#BDCADA','<path d="M47 64h34"/>'),
 }

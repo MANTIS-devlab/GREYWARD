@@ -1,5 +1,7 @@
 # GREYWARD documentation index
 
+[0.6.0 Cicada](patch-notes/0.6.0-cicada.md) covers the Generation 2 candidate, its media digest, package changes and installation checks.
+
 [0.5.8 Sophon](patch-notes/0.5.8-sophon.md) is the current SourceForge
 installer. Its notes list the ISO, checksums, frozen build sources, package
 versions and installer test results.

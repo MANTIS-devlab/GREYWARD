@@ -4,6 +4,7 @@
 import ctypes
 import os
 import sys
+import stat
 
 
 class CapHeader(ctypes.Structure):
@@ -18,6 +19,54 @@ class CapData(ctypes.Structure):
     ]
 
 
+PRIVATE = "/run/greyward-file-security/parser"
+COPY_LIMIT = 256 * 1024 * 1024
+
+
+def prepare_input(alias, remaining, directory=PRIVATE):
+    """Keep the caller's fd number, including when DAC prevents reopening it.
+
+    ClamAV opens /proc/self/fd/N again. For a private file, copy from the
+    inherited read handle into an unnamed file *after* dropping privileges.
+    Never change ownership or permissions of the selected file.
+    """
+    prefix = "/proc/self/fd/"
+    if not alias.startswith(prefix) or not alias[len(prefix):].isdigit():
+        raise ValueError("Descriptor argument required")
+    fd = int(alias[len(prefix):])
+    info = os.fstat(fd)
+    if fd < 3 or not stat.S_ISREG(info.st_mode):
+        raise ValueError("Regular file required")
+    try:
+        probe = os.open(alias, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    except PermissionError:
+        pass
+    else:
+        os.close(probe)
+        return remaining
+    if info.st_size > remaining:
+        raise ValueError("Private scan staging limit exceeded")
+    tmp = os.open(directory, os.O_TMPFILE | os.O_RDWR | os.O_CLOEXEC, 0o600)
+    try:
+        offset = 0
+        while offset < info.st_size:
+            chunk = os.pread(fd, min(1024 * 1024, info.st_size - offset), offset)
+            if not chunk or os.write(tmp, chunk) != len(chunk):
+                raise OSError("Incomplete input")
+            offset += len(chunk)
+        final = os.fstat(fd)
+        if (info.st_size, info.st_ctime_ns) != (final.st_size, final.st_ctime_ns):
+            raise OSError("Input changed")
+        read = os.open(f"/proc/self/fd/{tmp}", os.O_RDONLY | os.O_CLOEXEC)
+        try:
+            os.dup2(read, fd, inheritable=True)
+        finally:
+            os.close(read)
+        return remaining - offset
+    finally:
+        os.close(tmp)
+
+
 def main():
     libc = ctypes.CDLL(None, use_errno=True)
     # The scanner cannot acquire a fresh permitted set on the subsequent exec.
@@ -27,8 +76,20 @@ def main():
     caps = (CapData * 2)()
     if libc.capset(ctypes.byref(header), ctypes.byref(caps)) != 0:
         return 2
-    os.environ["TMPDIR"] = "/run/greyward-file-security/parser"
-    os.execv("/usr/bin/clamscan", ["clamscan", *sys.argv[1:]])
+    os.environ["TMPDIR"] = PRIVATE
+    split = sys.argv.index("--")
+    args = ["clamscan", *sys.argv[1:split + 1]]
+    remaining = COPY_LIMIT
+    for alias in sys.argv[split + 1:]:
+        try:
+            remaining = prepare_input(alias, remaining)
+        except (OSError, ValueError):
+            print("ERROR: selected input unavailable or outside scan limits", flush=True)
+            continue
+        args.append(alias)
+    if args[-1] == "--":
+        return 2
+    os.execv("/usr/bin/clamscan", args)
 
 
 if __name__ == "__main__":

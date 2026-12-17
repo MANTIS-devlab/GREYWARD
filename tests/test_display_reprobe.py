@@ -36,7 +36,36 @@ class DisplayProbeTests(unittest.TestCase):
    if p.read_text().strip()!='disconnected':return False
    writes.append(p);p.write_text('connected\n');return True
   self.assertEqual(MODULE['recover'](self.sys,sleeps.append,probe),1)
-  self.assertEqual(writes,[missing]);self.assertEqual(present.read_text(),'connected\n');self.assertEqual(sleeps,[1.0,1.0,2.0])
+  self.assertEqual(writes,[missing]);self.assertEqual(present.read_text(),'connected\n');self.assertEqual(sleeps,[1.25,2.75])
+ def test_closed_lid_kvm_returns_in_stages_without_waiting_for_a_pair(self):
+  self.card()
+  dp=self.connector('card0-DP-2')
+  hdmi=self.connector('card0-HDMI-A-1')
+  panel=self.connector('card0-eDP-1')
+  waits=[];writes=[]
+  def probe(port):
+   if port.read_text().strip()!='disconnected':return False
+   writes.append((sum(waits),port))
+   if port==dp or sum(waits)>=3:port.write_text('connected\n')
+   return True
+  self.assertEqual(MODULE['recover'](self.sys,waits.append,probe),4)
+  self.assertEqual(writes,[(0,dp),(0,hdmi),(1.25,hdmi),(4,hdmi)])
+  self.assertEqual(panel.read_text(),'disconnected\n')
+ def test_disappearing_connector_does_not_skip_other_ports(self):
+  self.card()
+  (self.drm/'card0-DP-1').mkdir()
+  second=self.connector('card0-DP-2')
+  self.assertEqual(MODULE['connectors'](self.sys),[second])
+ def test_late_connector_is_discovered_during_settle(self):
+  self.card()
+  sleeps=[]
+  def pause(delay):
+   sleeps.append(delay)
+   if len(sleeps)==1:self.connector('card0-HDMI-A-1')
+  probe=Mock(return_value=True)
+  self.assertEqual(MODULE['recover'](self.sys,pause,probe),2)
+  self.assertEqual(sleeps,[1.25,2.75])
+
  def test_no_gpu_has_no_sleep_or_side_effect(self):
   pause=Mock();probe=Mock();self.assertEqual(MODULE['recover'](self.sys,pause,probe),0);pause.assert_not_called();probe.assert_not_called()
  def test_unplug_during_probe_does_not_fail_the_job(self):

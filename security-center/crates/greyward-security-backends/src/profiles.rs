@@ -206,11 +206,7 @@ impl SystemProfileOps {
         })
     }
     fn mac_field(&self) -> &'static str {
-        if self
-            .connection_type
-            .to_ascii_lowercase()
-            .contains("wireless")
-        {
+        if matches!(self.connection_type.as_str(), "802-11-wireless" | "wifi") {
             "802-11-wireless.cloned-mac-address"
         } else {
             "802-3-ethernet.cloned-mac-address"
@@ -257,7 +253,8 @@ impl SystemProfileOps {
         }
         Some(String::from_utf8_lossy(&output.stdout).lines().any(|line| {
             let mut fields = line.split(':');
-            matches!(fields.next(), Some(value) if value.eq_ignore_ascii_case("vpn"))
+            matches!(fields.next(), Some(value) if value.eq_ignore_ascii_case("vpn")
+                || value.eq_ignore_ascii_case("wireguard"))
                 && matches!(fields.next(), Some(value) if value.eq_ignore_ascii_case("activated"))
         }))
     }
@@ -363,6 +360,14 @@ pub fn read_actual_state() -> Result<PrivacyState, ProfileError> {
 /// operation fails, verification fails, or rollback cannot restore prior state.
 pub fn apply_native_profile(profile: PrivacyProfile) -> Result<PrivacyState, ProfileError> {
     let mut ops = SystemProfileOps::from_active()?;
+    // A tunnel can be the first active connection. Ethernet MAC policy and
+    // firewalld profile mutations only apply to the underlying access link.
+    if !matches!(
+        ops.connection_type.as_str(),
+        "802-3-ethernet" | "ethernet" | "802-11-wireless" | "wifi"
+    ) {
+        return Err(ProfileError::UnsupportedConnection);
+    }
     apply_profile(&mut ops, profile)
 }
 

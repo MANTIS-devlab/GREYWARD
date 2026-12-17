@@ -1,24 +1,75 @@
 # GREYWARD repository map
 
-The [Sophon release notes](patch-notes/0.5.8-sophon.md) describe the current installer.
-`environment/image/installer_keyboard.py` owns the keyboard step before disk
-encryption. `environment/image/installer-contract.py` checks the media contract.
-[MailCraft integration](experiments/mailcraft.md) covers the signed local feed.
+[Cicada installation and verification](patch-notes/0.6.0-cicada.md) links the [package delta](patch-notes/0.6.0-cicada-changes.tsv) with the [protected login contract](security-center/APPLICATION_SECURITY_ENROLLMENT.md#protected-desktop-startup-transition).
 
-On Fedora 45, `packaging/greyward-enrollment/sync-auth-dbus.py` runs before
-greetd through `greyward-sync-auth-dbus.service`. A private D-Bus ABI change can
-otherwise leave the protected login helper linked to an obsolete symbol.
-The service checks the installed Fedora daemon and library against the RPM
-database, checks the existing protected trees and updates only the private
-daemon and its receipt chain. A root-only intent permits resuming a verified
-partial write. It never enrolls a user, changes SELinux mode or starts a desktop.
-See `tests/test_auth_dbus_sync.py` for rejection and interruption tests.
+[Offline media inputs](architecture/ISO_REBUILD_QUICKSTART.md#required-bundle) covers signed Office releases and the installer compositor library.
 
-The Fedora 45 media defaults live in `environment/flatpak/mimeapps.list`.
-`environment/production/greyward-vlc` gives VLC 3 Qt a private rootless display
-for the player lifetime. `tests/test_vlc_desktop.py` checks the association,
-argument boundaries and display lifecycle. The desktop compositor keeps its
-existing Wayland configuration.
+[Software launch under DMS](software/FLATPAK_BAZAAR_INTEGRATION_PLAN.md#desktop-launch-and-outage-checks)
+and [Feodo delivery and enforcement](security-context/OPENSNITCH.md#feodo-threat-blocking)
+cover profile transitions, real catalogue contents and failed refreshes.
+
+[Update reminders and compatibility holds](security-center/PROTECTION_VALIDATION.md#update-reminders-and-compatibility-holds) describes DNF5 timing, delayed security fixes and recovery after a failed solve.
+
+[Offline restart handoff](security-center/PROTECTION_VALIDATION.md#offline-restart-handoff) covers automatic updates prepared outside a desktop session.
+
+[Closed-lid display recovery](architecture/DMS_MONITOR_CONFIGURATION.md#closed-lid-kvm) covers the protected desktop, hub-triggered detection, [wlroots backport](../packaging/wlroots-output/build.sh), [isolated display exercise](../tests/kvm-return.sh) and remaining hardware checks.
+
+[Update and hardware qualification](security-center/PROTECTION_VALIDATION.md#update-and-hardware-rehearsal) records signed offline upgrades, interrupted preparation, power loss during protected desktop migration, the [pre-login gate](../packaging/greyward-enrollment/README.md#protected-startup-on-fedora-45), display recovery, offline DNS status, [ISO input checks](architecture/ISO_REBUILD_QUICKSTART.md#required-bundle), [terminal upgrades](../environment/production/README.md) and release gates. [Physical testing](../HARDWARE_TESTING.md) tracks the separate machine matrix.
+
+[Unlock presentation](../branding/BRANDING.md#encrypted-unlock-presentation) covers the encrypted-guest checks. [Desktop artwork](../branding/BRANDING.md#desktop-artwork) covers the shared desktop and taskbar folder, layered Office launchers, empty and full Trash artwork, protected Settings asset and separate scan and severity generators.
+
+[Security cards](security-center/PROTECTION_IMPLEMENTATION.md#security-cards) share the Security Context projection and the existing DMS publisher. The [desktop exercise](../tests/security-notices/check.sh) covers temporary exceptions, revocation and quarantine. The [paired provider exercise](../tests/security-notices/check-pair.sh) repeats those clicks across a private system bus. [Branding](../branding/BRANDING.md#desktop-artwork) owns the source vectors.
+
+[Connectivity recovery](security-center/PROTECTION_VALIDATION.md#connectivity-recovery) covers paired DNS decisions, VPN startup, catalogue retries and offline update scheduling.
+
+[Generation 2 protection](security-center/PROTECTION_ARCHITECTURE.md) covers incident review, observer isolation, runtime identity and encrypted policy comparison. [Page benchmark](../tests/benchmark_generation2.py) compares equivalent local evidence workloads. [Recovery comparison](../tests/compare_generation2_recovery.py) exercises independent policy readers and interrupted saves. [Installed checks](../tests/qualify_installed_generation2.py) verify running evidence after migration.
+[Guest measurements](../tests/measure_generation2_guest.py) and the [isolated VPN fixture](../tests/fixtures/generation2/peer.sh) cover service costs and tunnel DNS recovery.
+See the [implementation queue](security-center/PROTECTION_IMPLEMENTATION.md) and [validation record](security-center/PROTECTION_VALIDATION.md).
+[Private folder](security-center/PROTECTION_ARCHITECTURE.md#owner-folder-locks)
+uses `environment/production/provision.sh` for initial account and skeleton
+setup, `security-center/tauri/src-tauri/src/folders.rs` for the native shortcut,
+and the existing protected folder broker. See `tests/test_private_folder.py`.
+
+[Production authority](security-center/PROTECTION_ARCHITECTURE.md#production-authority-and-failure-boundaries) distinguishes session isolation, folder coverage and permission to change SELinux policy.
+Protected desktop publication and interruption recovery live in `packaging/greyward-enrollment/migrate-dms-shell.py` and `packaging/greyward-enrollment/sync-auth-dbus.py`. The update calendar belongs to Security Context. See the [installed contract](security-center/PROTECTION_ARCHITECTURE.md#installed-contract--1711835197117).
+
+[Protection review 160](security-center/PROTECTION_REVIEW_160.md) maps service boundaries,
+file review grants, persistence, portal ownership and guest validation.
+
+[Security Center interactions](security-center/DESIGN.md#security-center-interaction-contract) map to the [frontend](../security-center/tauri/frontend/app.js), [shared materials](../security-center/tauri/frontend/materials.css), [window interactions](../security-center/tauri/frontend/window-chrome.js) and [workflow checks](../security-center/tauri/frontend/ux-contract.test.mjs). See [navigation measurements](security-center/PERFORMANCE.md#menu-navigation) for the read-only benchmark.
+
+[Desktop visual assets](../branding/BRANDING.md#encrypted-unlock-presentation) cover the encrypted unlock mask, application icon family and shared Fedora 45 security views. The [DMS build notes](../packaging/greyward-dms/README.md#fedora-45-security-views) describe their package boundary.
+
+[Public IP country flags](../packaging/greyward-dms/README.md#fedora-45-public-ip-flags)
+use the Security Center artwork in the Fedora 45 DMS plugin overlay.
+
+[Security Center desktop review](security-center/README.md#desktop-assessment-and-navigation)
+documents the Rust assessment deadline and the corresponding WebKit views.
+Release 158 adds the network activity inspector and firmware review expiry.
+
+[Protected desktop and update checks](security-center/PROTECTION_VALIDATION.md)
+cover the GRUB success timer, DMS helper discovery, the enrollment lock
+policy and package verification before ISO composition.
+
+[0.5.5 Sophon notes](patch-notes/0.5.5-sophon.md) own the current download,
+frozen sources, selected package tuple, checksums and acceptance limits.
+[Publication](PUBLICATION.md) records the verified upload. Public main can
+contain changes newer than the image's frozen input.
+
+Backup & recovery uses Context's `recovery.py` for Btrfs point creation and
+readback, and `restic_backup.py` for personal backup, verification and staged
+restores pinned to a snapshot. The Center Tauri commands and Recovery workspace
+own the native dialogs and workflow; the Center RPM requires Zenity. TPM is
+read by the devices adapter only. The Center persists a per-user guide
+acknowledgement separate from accepted policy deviations. See
+[Recovery V1](recovery/RECOVERY_V1.md) and Context's `test_recovery.py`.
+
+Security Center audit follow-up: Context's `telemetry.py` owns detection
+ownership and retention independently of scan history; `file_security.py`
+enforces that ownership before remediation. The Rust posture policy controls
+which recommendations can be ignored. The Secure DNS reconciler owns cached
+provider state; Update Center's native helper and user service share the
+offline restart marker contract. See [Security Center validation](../security-center/README.md#security-center-audit-follow-up).
 
 Network country data and risk priority: Context's `network_location.py` and
 `geoip_update.py`, its fixed updater/timer/sysuser and Context RPM own local
@@ -119,6 +170,23 @@ records installed 85/87 and remaining physical login acceptance. The
 28 October record (private development evidence) remains historical
 manual cleanup evidence, not a persistent source correction. No authentication
 or policy boundary is relaxed.
+
+On Fedora 45, `packaging/greyward-enrollment/sync-auth-dbus.py` runs before
+greetd through `greyward-sync-auth-dbus.service`. A private D-Bus ABI change can
+otherwise leave the protected login helper linked to an obsolete symbol.
+The service checks the installed Fedora daemon and library against the RPM
+database, checks the existing protected trees and updates only the private
+daemon and its receipt chain. A root-only intent permits resuming a verified
+partial write. It never enrolls a user, changes SELinux mode or starts a desktop.
+See `tests/test_auth_dbus_sync.py` for rejection and interruption tests.
+
+The Fedora 45 media defaults live in `environment/flatpak/mimeapps.list`.
+`environment/production/greyward-vlc` gives VLC 3 Qt a private rootless display
+for the player lifetime. [Media codecs](../environment/production/media/README.md)
+documents the signed Fedora 45 codec set, its update scope and playback checks.
+`tests/test_vlc_desktop.py` checks the association,
+argument boundaries and display lifecycle. The desktop compositor keeps its
+existing Wayland configuration.
 
 Local workspace containment: local workspace (private development evidence)
 owns machine-local directory ownership and the consolidation evidence. `.gitignore`
@@ -322,8 +390,9 @@ templates document explicit DMS 2.0 selection without changing the active
 validated manifest.
 
 Security/privacy notification transitions: `security-center/security-context/greyward_security_context/security_notices.py`
-owns verified Update Center notices and optional per-application sensor starts. `shell_runtime.py` composes
-them, `notification_router.py` owns deduplication/daily delivery, and the existing
+owns verified Update Center notices and per-application sensor start alerts (on by default). `shell_runtime.py` composes
+them, `notification_router.py` owns deduplication, burst limits and sound requests,
+`notice_response.py` rechecks file decisions and their outcomes, and the existing
 Security Center Privacy page owns the boolean preference through typed Rust and
 session-bus calls. The canonical contract is
 [`LIVE_PRIVACY_CAPSULE.md`](security-context/LIVE_PRIVACY_CAPSULE.md#security-and-privacy-notifications);
@@ -481,6 +550,12 @@ publication, installation, session changes or ISO composition.
 The separate physical-trial manifest explicitly retains incomplete release
 acceptance. `packaging/greyward-dms/verify.py` validates that classification and
 the installed dependency tuple; it does not authorize the activation window.
+Strata's first-launch preferences live in
+`environment/session/desktop/strata-settings.toml`. The Files RPM packages the
+template and `greyward-files-seed` fits new profiles to the smallest enabled
+logical display once. [Sizing rules](../packaging/greyward-files/README.md)
+and `tests/test_desktop_defaults.py` cover scaling and offline fallback.
+Image staging checks both inputs.
 Strata security actions use the native literal-argv manifests under
 `environment/session/desktop/actions`, seeded without overwriting preferences
 by `greyward-files-seed`. The existing file-context companion owns bounded
@@ -523,6 +598,15 @@ are owned by `environment/image/build.sh` and
 live in `environment/production/production-acceptance.sh`. Validate with
 `tests/test_installed_rpm_import.py`, `tests/static.ps1`, and
 `tools/validate-repository.ps1`. Contract: [ISO creation](architecture/ISO_CREATION.md).
+
+[Terminal and Bazaar window controls](../environment/production/README.md#terminal-and-bazaar-window-controls)
+share `environment/production/blackbox/gtk.css`. The installer seeds separate
+host and Flatpak styles. `tests/test_terminal_controls.py` checks scope and palette.
+
+[Terminal welcome](../environment/production/README.md#terminal-welcome) is owned by
+`environment/production/zsh/zshrc` and `greyward-terminal-brief.py`. The release
+comes from the production manifest and protection states from Security Context's
+existing shell summary. Coverage lives in `security-center/security-context/tests/test_terminal_brief.py`.
 
 The first-boot login boundary and account preparation order are owned by
 `environment/image/installer.ks.tmpl`,
@@ -610,7 +694,9 @@ Authority: [native window placement](architecture/WINDOW_MANAGEMENT.md).
 
 Native file-icon integration ownership: `packaging/greyward-files/strata-native-icons.patch`,
 `strata-preview-mode.patch`, pinned `source.json`, offline `prepare-vendor.py`
-and `environment/session/desktop/strata-launcher`. Shared semantic artwork is
+and `environment/session/desktop/strata-launcher`. The Files 1.3.1 source compiles
+the GREYWARD icon assets into Rune's catalog and disables Strata's updater and
+runtime installers in the RPM build. Shared semantic artwork is
 owned by `branding/source/greyward-icon-family.json` and
 `tools/generate-file-icons.py`. The derived executable uses native MIME/launcher
 artwork and the existing isolated per-operation renderer. Validation:
@@ -618,6 +704,12 @@ artwork and the existing isolated per-operation renderer. Validation:
 RPM `%check` and separate installed desktop acceptance. Files 17 is installed;
 normal-window icon/preview and synthetic file/Trash checks pass, as do installed
 helper/registered-secret denials. Remaining migration/image gates stay explicit. Authority: [file manager integration](architecture/FILE_MANAGER_DESKTOP.md).
+
+Strata window controls are styled by
+`packaging/greyward-files/strata-window-controls.patch` using the active and
+inactive colours and 22-pixel logical size of the GREYWARD Labwc theme.
+Text scaling affects toolbar actions independently. Rune still owns the button actions
+and keyboard focus.
 
 Preview runtime dependency ownership: `packaging/greyward-files/greyward-files.spec`
 declares the pinned upstream helper's external commands as RPM file requirements.
@@ -857,7 +949,7 @@ pinned signing-key digest before staging the descriptor.
 | Pre-release architecture and build audit with approved execution backlog | `environment/production/`, `environment/image/`, `packaging/`, `security-center/` | `docs/architecture/FINAL_ARCHITECTURE_AUDIT.md`, `docs/architecture/BUILD_ISO_AUDIT.md`, `docs/plans/PRE_RELEASE_IMPROVEMENTS.md` | `environment/production/dms-release.json`, `versions.json` | `tests/static.ps1` | `tests/static.ps1`, `tools/validate-repository.ps1`; read-only Fedora runtime/package inspection | `docs/STATUS.md`, `docs/architecture/ISO_CREATION.md` |
 | Publication licensing, clean history, and third-party provenance | `tools/export-public-repository.ps1`, repository root, and vendored asset directories | `docs/PUBLICATION.md`, `LICENSING.md`, `THIRD_PARTY_NOTICES.md`, `branding/PROVENANCE.md` | `branding/`, `security-center/data/fonts/`, `security-center/tauri/frontend/assets/network-icons/`, `security-center/vendor/` | `tests/static.ps1`, manual license/provenance review, external secret scan of the publication candidate | Run both repository gates; initially export one unrelated root commit, then update the existing clean public checkout with reviewed current-tree changes. Verify receipts, checksums, license texts and secret-scan results before publication. | `README.md`, `branding/BRANDING.md`, `docs/decisions/DANK_UPSTREAM.md` |
 | Public contribution and vulnerability reporting | Repository root | `CONTRIBUTING.md`, `SECURITY.md` | `LICENSE`, `LICENSING.md` | Documentation-link validation | `pwsh -NoProfile -File .\\tools\\validate-repository.ps1` | `README.md`, `docs/STATUS.md`, `security-center/README.md` |
-| GREYWARD unattended system updates | `security-center/security-context/bin/greyward-auto-update`, `security-center/security-context/systemd/greyward-auto-update.service`, `security-center/security-context/systemd/greyward-auto-update.timer` | `docs/architecture/UPDATE_CENTER_ARCHITECTURE.md`, `security-center/README.md` | `security-center/packaging/greyward-security-context.spec`, `environment/production/provision.sh` | `security-center/security-context/tests/test_auto_update.py`, `tests/static.ps1` | `pwsh -NoProfile -File .\\tests\\static.ps1`, `PYTHONPATH=security-center/security-context python3 -m unittest test_auto_update.py` | `security-center/security-context/bin/greyward-update-action` |
+| GREYWARD unattended system updates ([release 159 verification](security-center/PROTECTION_REVIEW_159.md)) | `security-center/security-context/bin/greyward-auto-update`, `security-center/security-context/systemd/greyward-auto-update.service`, `security-center/security-context/systemd/greyward-auto-update.timer` | `docs/architecture/UPDATE_CENTER_ARCHITECTURE.md`, `security-center/README.md` | `security-center/packaging/greyward-security-context.spec`, `environment/production/provision.sh` | `security-center/security-context/tests/test_auto_update.py`, `tests/static.ps1` | `pwsh -NoProfile -File .\\tests\\static.ps1`, `PYTHONPATH=security-center/security-context python3 -m unittest test_auto_update.py` | `security-center/security-context/bin/greyward-update-action` |
 
 | Protected desktop Administration and targeted SELinux usability | `security-center/crates/greyward-application-security/src/administration.rs`, `security-center/packaging/application-security/administration/`, build-time canonical SVG embedder and protected desktop/authentication assembly, Context `application_workflows.py`/`usbguard.py`, Tauri facade/frontend | `docs/security-center/APPLICATION_SECURITY_ENROLLMENT.md`, `docs/security-center/PRIVILEGE_MODEL.md` | `environment/production/selinux/greyward-administration.te`, `greyward-administration.cil`, `greyward-application-metadata.te`/`.fc`; experimental package, no automatic image enrollment | `tests/test_administration.py`, `tests/test_administration_branding.py` (closed SVG inputs and LF-only sudo-handoff shebang), `tests/test_administration_render.c` (native artwork/cell pixels), `test_application_authentication.py`, Context workflow/USB tests, frontend UX contracts | Focused native renderer compile/run (Security Center README), Cargo/Python/Node and both repository gates; `tools/greyward-dev/administration-kernel-check.py`, `administration-visual-check.py`; normal-seat activation passed; full desktop rollback acceptance still required | `docs/history/security-center/2026-10-09-practical-administration.md`, existing DMS/PAM/typed Polkit/recovery owners |
 
@@ -916,6 +1008,11 @@ and the installed receipt (private development evidence).
 Regression coverage: `test_scan_notices.py`, `test_notification_router.py`,
 `test_shell_experience.py`, `tests/test_strata_file_actions.py`, generator
 `--check`, native Center RPM checks and both repository gates.
+
+[FreshClam startup](security-center/FILE_SECURITY.md#freshclam-startup) uses
+`security-center/security-context/systemd/15-greyward-freshclam-dns.conf`
+and the existing retry interval in `10-greyward-freshclam-recovery.conf`.
+See `security-center/security-context/tests/test_clamav.py` for offline and custom mirrors.
 
 The [refined scan window](security-center/FILE_SECURITY.md#contextual-scan-window)
 is composed in `security-center/file-context/greyward-file-context.py`: native

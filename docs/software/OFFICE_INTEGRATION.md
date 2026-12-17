@@ -27,7 +27,8 @@ from 6 November, not the installed generation 9 or revision-6 packages in 0.5.2.
 Installed and channel acceptance is recorded separately below.
 
 The application SVG family is `branding/source/greyward-{writer,sheets,pdf,slides}.svg`:
-coordinated graphite tiles with independent blue, green, red and copper marks.
+each graphite face overlaps a coloured sheet. The Writer lines, Sheets grid,
+Slides chart and PDF bookmark use the same palette as their foreground marks.
 Librsvg renders the embedded window and launcher/dock PNGs from those sources.
 The former revision-5 artwork is retained byte-for-byte as
 `greyward-{writer,sheets,pdf,slides}-document.svg`. It belongs to documents rather
@@ -542,7 +543,7 @@ No update apply/reboot, physical new-version GUI acceptance or ISO is claimed.
   RPM/SRPM family is about 675 MiB, exceeding Free's 500 MiB artifact allowance.
   A serialized reusable workflow builds one app, transfers its unsigned files
   into a private tracked release draft, deletes its Actions artifact, then starts
-  the next app. A 350 MiB per-app ceiling leaves space for the small candidate.
+  the next app. A 450 MiB per-app ceiling leaves space for the small candidate.
   The final signing job downloads that complete staging set, checks the family
   and signs it; all staging assets are deleted before the release becomes public.
   Do not run overlapping pilot/manual groups or unrelated artifact-producing
@@ -555,6 +556,52 @@ No update apply/reboot, physical new-version GUI acceptance or ISO is claimed.
   tests for unrelated releases, partial uploads, reruns and interrupted cleanup.
 
 ### Implementation and commissioning evidence
+
+The [30 November publisher repair](https://github.com/MANTIS-devlab/GREYWARD-office-updates/commit/028eaf7961e3d8e5f3ca89146b5f1a2775a868d3)
+separates optional presentation edits from required window identity, update
+routing and packaging checks. The candidate reports skipped presentation
+edits. GREYWARD supplies the icons and marks at build time. Moved license
+notices must match their reviewed bytes and asset references. A changed
+source lock gets one immediate attempt while repeated failures retain the
+daily backoff. The six-day cycle and signed DNF promotion still apply.
+
+The [Fedora 44 builder follow-up](https://github.com/MANTIS-devlab/GREYWARD-office-updates/commit/346361a1a877bd8665ad26166fef222f13eb8b47)
+declares the dependencies required by the new Linux builds and checks the
+resolved license inventory before compilation. The
+[release-discovery follow-up](https://github.com/MANTIS-devlab/GREYWARD-office-updates/commit/26b3998c51f4f6840ec08fb8f4c963a065122a4e)
+uses the read-only Actions token on the official GitHub API endpoints and
+gets a separate quota from unauthenticated runner traffic.
+
+The [offline Cargo cache follow-up](https://github.com/MANTIS-devlab/GREYWARD-office-updates/commit/4633f4016ccf76d27a4198a104e949937836c195)
+keeps distinct locked Git revisions when two crates share the same name and
+version. PDF 0.23.0 resolved all 978 dependencies, including both revisions
+of `winprint`, from a relocated archive with Cargo in offline mode on the
+Fedora 44 development host. The
+[recovery follow-up](https://github.com/MANTIS-devlab/GREYWARD-office-updates/commit/6d5b061f8a24da509fde33eb2ef4478487e54491)
+keeps only the locked Git commit trees in the cache and measured a 255 MiB
+compressed PDF source estimate before building either RPM. A subsequent
+check can recover a private draft once GitHub confirms the exact owning
+workflow failed. Published releases and the signed channel are outside this
+early recovery path.
+
+PDF passed the RPM build, document round-trip and graphical tests before
+reaching the original 350 MiB Actions upload limit.
+[The transfer follow-up](https://github.com/MANTIS-devlab/GREYWARD-office-updates/commit/51ca83cba3bb396afa37e39f0cc0e80eab71d4c9)
+allows up to 450 MiB for one application and reports the measured bytes.
+
+The [production run](https://github.com/MANTIS-devlab/GREYWARD-office-updates/actions/runs/46543164469)
+passed all four build, graphical, document round-trip and transfer checks
+and promoted [signed generation 40](https://github.com/MANTIS-devlab/GREYWARD-office-updates/releases/tag/office-f44-x86_64-g40).
+The native DNF test accepted the real upgrade and rejected untrusted RPM and
+metadata signatures. The Fedora 44 development host's installed Update
+Center provider returned all four offers after refreshing the separate
+DNF5 daemon metadata cache. The existing Office cache normally expires
+after six hours. Packages were left installed at the previous generation
+for this discovery check.
+
+Installation media should use the recipe and RPMs from a signed generation
+after native DNF verification.
+Keep the generation-specific source lock with its corresponding RPMs.
 
 Canonical implementation is `packaging/greyward-office/automation/`:
 `model.py` owns pure cadence, retention and exact transformations; `candidate.py`

@@ -100,6 +100,7 @@ pub fn evaluate_facts_with_deviations(
         updates: FirmwareUpdateState::Unknown,
     };
     let mut updates = SecurityUpdatesFacts {
+        within_update_window: false,
         backend: UpdateBackendState::Unknown,
         available_count: None,
     };
@@ -123,6 +124,7 @@ pub fn evaluate_facts_with_deviations(
         unknown_devices: 0,
     };
     let mut network = NetworkFacts {
+        profile_uuid: None,
         active_connection: None,
         interface: None,
         connection_type: None,
@@ -259,6 +261,7 @@ pub fn evaluate_facts_with_deviations(
             _ => RuntimeAvailability::Failed,
         },
         match updates.available_count {
+            Some(_) if updates.within_update_window => PredicateResult::Satisfied,
             Some(0) => PredicateResult::Satisfied,
             Some(_) => PredicateResult::ImprovementRecommended,
             None => PredicateResult::Indeterminate,

@@ -4,6 +4,7 @@
     clippy::map_unwrap_or
 )]
 use crate::facts::*;
+use crate::storage::mount_state;
 use chrono::Utc;
 use greyward_security_domain::{CollectionIssue, CollectionIssueCategory, LocalizedMessage};
 use std::fs;
@@ -32,14 +33,12 @@ pub fn collect_core_facts() -> (Vec<AdapterFacts>, Vec<CollectionIssue>) {
     let mode = match fs::read_to_string("/sys/fs/selinux/enforce") {
         Ok(v) if v.trim() == "1" => SelinuxMode::Enforcing,
         Ok(v) if v.trim() == "0" => SelinuxMode::Permissive,
-        Ok(_) => SelinuxMode::Unknown,
-        Err(_) => SelinuxMode::Disabled,
+        _ => SelinuxMode::Unknown,
     };
     let boot = BootFacts {
-        firmware: if fs::metadata("/sys/firmware/efi").is_ok() {
-            FirmwareMode::Uefi
-        } else {
-            FirmwareMode::Legacy
+        firmware: match fs::metadata("/sys/firmware/efi") {
+            Ok(info) if info.is_dir() => FirmwareMode::Uefi,
+            _ => FirmwareMode::Unknown,
         },
         secure_boot: secure_boot(),
     };
@@ -118,28 +117,12 @@ pub fn collect_tpm_capability() -> TpmCapability {
 }
 fn secure_boot() -> SecureBootState {
     match fs::read("/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c") {
-        Ok(v) if v.len() >= 5 => {
-            if v[4] == 1 {
-                SecureBootState::Enabled
-            } else {
-                SecureBootState::Disabled
-            }
-        }
-        Ok(_) => SecureBootState::Unknown,
-        Err(_) => SecureBootState::Unsupported,
-    }
-}
-fn mount_state(m: &str) -> EncryptionState {
-    let s = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
-    match s.lines().find(|l| {
-        l.split(" - ")
-            .next()
-            .map(|x| x.split_whitespace().any(|p| p == m))
-            .unwrap_or(false)
-    }) {
-        Some(l) if l.contains("/dev/mapper") || l.contains("crypt") => EncryptionState::Encrypted,
-        Some(_) => EncryptionState::Plain,
-        None => EncryptionState::Unknown,
+        Ok(v) if v.len() >= 5 => match v[4] {
+            1 => SecureBootState::Enabled,
+            0 => SecureBootState::Disabled,
+            _ => SecureBootState::Unknown,
+        },
+        _ => SecureBootState::Unknown,
     }
 }
 fn collect_firmware() -> FirmwareFacts {
@@ -309,6 +292,21 @@ fn firmware_updates_from_json(value: &serde_json::Value) -> FirmwareUpdateState 
         _ => FirmwareUpdateState::Unknown,
     }
 }
+fn within_update_window() -> bool {
+    // Same root-installed clock as the Update1 snapshot. Missing/old Context
+    // packages never suppress an existing security advisory.
+    bounded_output(
+        "/usr/bin/python3",
+        &[
+            "-I",
+            "/usr/lib/greyward-security-context/greyward_security_context/update_window.py",
+        ],
+    )
+    .is_ok_and(|output| {
+        output.status.success() && matches!(output.stdout.as_slice(), b"QUIET\n" | b"NOTIFY\n")
+    })
+}
+
 fn collect_security_updates() -> SecurityUpdatesFacts {
     // This is a read-only query. DNF5 otherwise prompts for its separate
     // metadata keyring even when the configured RPM key is already trusted.
@@ -327,10 +325,14 @@ fn collect_security_updates() -> SecurityUpdatesFacts {
             };
             SecurityUpdatesFacts {
                 backend,
+                within_update_window: backend_operational
+                    && count.is_some_and(|n| n > 0)
+                    && within_update_window(),
                 available_count: if backend_operational { count } else { None },
             }
         }
         Err(_) => SecurityUpdatesFacts {
+            within_update_window: false,
             backend: UpdateBackendState::Unavailable,
             available_count: None,
         },
@@ -354,7 +356,7 @@ fn security_update_count(exit_code: Option<i32>, stdout: &[u8]) -> Option<u32> {
     None
 }
 pub fn collect_network_facts() -> NetworkFacts {
-    collect_network_facts_with(bounded_output, collect_firewall_state)
+    collect_network_facts_with(bounded_output, collect_firewall_state, interface_zone)
 }
 
 fn collect_firewall_state() -> FirewallState {
@@ -378,9 +380,33 @@ fn collect_firewall_state() -> FirewallState {
     }
 }
 
+// A read-only native query. Starting Python/firewall-cmd for each
+// status refresh burns most of the shell's latency budget on Fedora.
+fn interface_zone(iface: &str) -> (FirewallState, TrustZone) {
+    let Ok(bus) = dbus::blocking::Connection::new_system() else {
+        return (FirewallState::Unavailable, TrustZone::Unknown);
+    };
+    let proxy = bus.with_proxy(
+        "org.fedoraproject.FirewallD1",
+        "/org/fedoraproject/FirewallD1",
+        Duration::from_secs(3),
+    );
+    let reply: Result<(String,), _> = proxy.method_call(
+        "org.fedoraproject.FirewallD1.zone",
+        "getZoneOfInterface",
+        (iface,),
+    );
+    match reply {
+        Ok((zone,)) if !zone.is_empty() => (FirewallState::Available, parse_zone(&zone)),
+        Ok(_) => (FirewallState::Error, TrustZone::Unknown),
+        Err(_) => (FirewallState::Unavailable, TrustZone::Unknown),
+    }
+}
+
 fn collect_network_facts_with(
     mut read: impl FnMut(&str, &[&str]) -> std::io::Result<std::process::Output>,
     mut firewall_state: impl FnMut() -> FirewallState,
+    zone_for: impl FnOnce(&str) -> (FirewallState, TrustZone),
 ) -> NetworkFacts {
     let active = read(
         "nmcli",
@@ -389,13 +415,14 @@ fn collect_network_facts_with(
             "-e",
             "no",
             "-f",
-            "NAME,DEVICE,TYPE,STATE",
+            "NAME,UUID,DEVICE,TYPE,STATE",
             "connection",
             "show",
             "--active",
         ],
     );
     let mut active_connection = None;
+    let mut profile_uuid = None;
     let mut interface = None;
     let mut connection_type = None;
     let mut disconnected = false;
@@ -405,9 +432,9 @@ fn collect_network_facts_with(
     {
         disconnected = true;
         for line in text.lines().filter(|line| !line.is_empty()) {
-            // NAME may contain colons. The three trailing fields are fixed.
-            let fields: Vec<_> = line.rsplitn(4, ':').collect();
-            if fields.len() != 4 || fields.iter().any(|field| field.is_empty()) {
+            // NAME may contain colons. The four trailing fields are fixed.
+            let fields: Vec<_> = line.rsplitn(5, ':').collect();
+            if fields.len() != 5 || fields.iter().any(|field| field.is_empty()) {
                 disconnected = false;
                 break;
             }
@@ -416,7 +443,8 @@ fn collect_network_facts_with(
             }
             disconnected = false;
             if fields[0] == "activated" {
-                active_connection = Some(fields[3].to_owned());
+                active_connection = Some(fields[4].to_owned());
+                profile_uuid = Some(fields[3].to_owned());
                 interface = Some(fields[2].to_owned());
                 connection_type = Some(fields[1].to_owned());
             }
@@ -431,6 +459,7 @@ fn collect_network_facts_with(
         let firewall = firewall_state();
         return NetworkFacts {
             active_connection,
+            profile_uuid,
             interface,
             connection_type,
             disconnected,
@@ -438,17 +467,10 @@ fn collect_network_facts_with(
             trust_zone: TrustZone::Unknown,
         };
     };
-    let zone_output = read("firewall-cmd", &["--get-zone-of-interface", iface]);
-    let (firewall, trust_zone) = match zone_output {
-        Ok(output) if output.status.success() => (
-            FirewallState::Available,
-            parse_zone(String::from_utf8_lossy(&output.stdout).trim()),
-        ),
-        Ok(_) => (FirewallState::Error, TrustZone::Unknown),
-        Err(_) => (FirewallState::Unavailable, TrustZone::Unknown),
-    };
+    let (firewall, trust_zone) = zone_for(iface);
     NetworkFacts {
         active_connection,
+        profile_uuid,
         interface,
         connection_type,
         disconnected,
@@ -480,22 +502,30 @@ mod network_tests {
     fn collector_distinguishes_offline_from_failed_or_malformed_reads() {
         for (text, status, offline) in [
             ("", 0, true),
-            ("lo:lo:loopback:activated\n", 0, true),
+            (
+                "lo:11111111-2222-3333-4444-555555555555:lo:loopback:activated\n",
+                0,
+                true,
+            ),
             ("", 1, false),
             ("invalid\n", 0, false),
-            ("wifi:wlan0:802-11-wireless:activating\n", 0, false),
-            ("Office: LAN:eth0:802-3-ethernet:activated\n", 0, false),
+            (
+                "wifi:11111111-2222-3333-4444-555555555555:wlan0:802-11-wireless:activating\n",
+                0,
+                false,
+            ),
+            (
+                "Office: LAN:11111111-2222-3333-4444-555555555555:eth0:802-3-ethernet:activated\n",
+                0,
+                false,
+            ),
         ] {
             let mut commands = Vec::new();
             let facts = collect_network_facts_with(
                 |program, args| {
                     commands.push((program.to_owned(), args.join(" ")));
-                    let (code, stdout) = if program == "nmcli" {
-                        (status, text)
-                    } else {
-                        assert_eq!(args, ["--get-zone-of-interface", "eth0"]);
-                        (0, "public\n")
-                    };
+                    assert_eq!(program, "nmcli");
+                    let (code, stdout) = (status, text);
                     Ok(Output {
                         status: ExitStatus::from_raw(code << 8),
                         stdout: stdout.as_bytes().to_vec(),
@@ -503,17 +533,22 @@ mod network_tests {
                     })
                 },
                 || FirewallState::Available,
+                |iface| {
+                    assert_eq!(iface, "eth0");
+                    (FirewallState::Available, TrustZone::Public)
+                },
             );
             assert_eq!(facts.disconnected, offline);
             assert_eq!(facts.firewall, FirewallState::Available);
-            assert_eq!(
-                commands.len(),
-                if facts.interface.is_some() { 2 } else { 1 }
-            );
+            assert_eq!(commands.len(), 1);
             assert!(!commands.iter().any(|(_, args)| args == "--state"));
             if text.starts_with("Office:") {
                 assert_eq!(facts.active_connection.as_deref(), Some("Office: LAN"));
                 assert_eq!(facts.interface.as_deref(), Some("eth0"));
+                assert_eq!(
+                    facts.profile_uuid.as_deref(),
+                    Some("11111111-2222-3333-4444-555555555555")
+                );
             }
         }
         for state in [FirewallState::Error, FirewallState::Unavailable] {
@@ -527,6 +562,7 @@ mod network_tests {
                     })
                 },
                 || state.clone(),
+                |_| unreachable!(),
             );
             assert!(facts.disconnected);
             assert_ne!(facts.firewall, FirewallState::Available);
@@ -644,8 +680,6 @@ fn collect_flatpak_scope(scope: &str, deadline: Instant) -> Result<Vec<FlatpakAp
                         let before = flatpak_commit(&reference, &scope_flag, deadline);
                         let (mut permissions, mut permissions_state) =
                             flatpak_permissions(&reference, scope_flag.as_str(), deadline);
-                        let overrides =
-                            flatpak_overrides(&descriptor.application_id, &scope_flag, deadline);
                         let after = flatpak_commit(&reference, &scope_flag, deadline);
                         let (deployment_commit, identity_state) = match (before, after) {
                             (Some(first), Some(second)) if first == second => {
@@ -662,7 +696,6 @@ fn collect_flatpak_scope(scope: &str, deadline: Instant) -> Result<Vec<FlatpakAp
                             permissions_state,
                             deployment_commit,
                             identity_state,
-                            overrides,
                             app_id: descriptor.application_id.clone(),
                             name: descriptor.name.unwrap_or(descriptor.application_id),
                             scope: app_scope,
@@ -717,17 +750,6 @@ fn flatpak_permissions(
         Ok(records) => (records, FlatpakAvailability::Available),
         Err(state) => (Vec::new(), state),
     }
-}
-fn flatpak_overrides(app_id: &str, scope_flag: &str, deadline: Instant) -> Vec<String> {
-    crate::provider_process::bounded_output_until(
-        "/usr/bin/flatpak",
-        &["override", scope_flag, "--show", app_id],
-        deadline,
-    )
-    .ok()
-    .filter(|output| output.status.success())
-    .and_then(|output| crate::flatpak_permissions::permission_records(&output.stdout).ok())
-    .unwrap_or_default()
 }
 pub fn collect_portal_facts() -> PortalFacts {
     let (desktop, documents, permission_store) = thread::scope(|scope| {

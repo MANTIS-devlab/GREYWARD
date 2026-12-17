@@ -47,8 +47,10 @@ impl GuardClient {
     /// Returns an error on provider change, failed admission or a D-Bus failure.
     pub fn start_desktop(&self) -> Result<(), GuardClientError> {
         self.current()?;
+        let budget = crate::development_bus::desktop_reply_budget();
         let (started,): (bool,) = self
-            .proxy()
+            .connection
+            .with_proxy(&self.owner, BROKER_PATH, budget)
             .method_call(BROKER_INTERFACE, "StartDesktop", ())?;
         self.current()?;
         if !started {

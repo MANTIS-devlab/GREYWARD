@@ -13,11 +13,12 @@ import subprocess
 import threading
 import time
 
+from .process_identity import shared_runtime
+
 _LIMIT = 256
 _CACHE = None
 _LOCK = threading.Lock()
 _SEARCH_PATH = '/usr/local/bin:/usr/bin:/usr/sbin'
-_RUNTIME = {'sh', 'bash', 'zsh', 'python', 'python3', 'node', 'java', 'ruby', 'perl', 'flatpak', 'bwrap', 'env'}
 
 
 def launch_target(command):
@@ -37,7 +38,7 @@ def launch_target(command):
     target = args[0]
     if Path(target).name in ('flatpak', 'bwrap'):
         return None, 'flatpak'
-    if Path(target).name in _RUNTIME or Path(target).name.startswith(('python3.', 'python2.')):
+    if shared_runtime(target):
         return None, 'shared_runtime'
     path = target if target.startswith('/') else shutil.which(target, path=_SEARCH_PATH)
     return path, None if path else 'unavailable'
@@ -50,7 +51,7 @@ def elf_target(path):
         if not stat.S_ISREG(info.st_mode) or not info.st_mode & 0o111:
             return None
         with resolved.open('rb') as stream:
-            return str(resolved) if stream.read(4) == b'\x7fELF' else None
+            return str(resolved) if not shared_runtime(resolved) and stream.read(4) == b'\x7fELF' else None
     except (OSError, ValueError, TypeError):
         return None
 

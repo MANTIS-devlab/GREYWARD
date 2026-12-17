@@ -33,20 +33,18 @@ def request_trust(reference, mode, adapter=None):
             return {"ok": False, "state": "REFUSED", "detail": "USB host controllers cannot be approved here."}
         if device.get("state") not in {"BLOCK", "REJECT"}:
             return {"ok": False, "state": "STALE", "detail": "The device state changed. Refresh and try again."}
-        if mode == "always":
-            if not device.get("can_persist"):
-                return {"ok": False, "state": "REFUSED", "detail": "This device has no stable identity for persistent trust."}
-            adapter.always_allow(device["device_id"])
-        else:
-            adapter.allow_once(device["device_id"])
+        if mode == "always" and not device.get("can_persist"):
+            return {"ok": False, "state": "REFUSED", "detail": "This device has no stable identity for persistent trust."}
+        adapter.approve(reference, device["device_id"], mode == "always")
 
         confirmed = next((item for item in adapter.list_devices()
                           if item.get("device_id") == device.get("device_id")
+                          and item.get("connection_ref") == reference
                           and item.get("identity_metadata") == device.get("identity_metadata")), None)
         if not confirmed:
             return {"ok": False, "state": "REMOVED", "detail": "The device changed before USBGuard could confirm approval."}
         if not confirmed.get("authorized") or (mode == "always" and not confirmed.get("trusted")):
-            return {"ok": False, "state": "FAILED", "detail": "USBGuard did not confirm approval. The device remains blocked."}
+            return {"ok": False, "state": "INDETERMINATE", "detail": "USBGuard did not confirm the requested permission. Refresh to check current access."}
         detail = "Trusted for future connections." if mode == "always" else "Allowed until disconnected."
         return {"ok": True, "state": "COMPLETE", "detail": detail}
     except UsbGuardError as error:

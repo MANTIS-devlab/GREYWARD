@@ -27,6 +27,11 @@ SOURCES = {
             "FILE_SCAN_PARTIAL": ("SCAN", "PARTIAL"),
             "FILE_SCAN_CANCELLED": ("SCAN", "CANCELLED"),
             "FILE_SCAN_FAILED": ("SCAN", "FAILURE"),
+            "FILE_QUARANTINED": ("QUARANTINE", "SUCCESS"),
+            "FILE_RESTORED": ("RESTORE", "SUCCESS"),
+            "FILE_DELETED": ("DELETE", "SUCCESS"),
+            "FILE_REVIEW_ALLOWED": ("ALLOW_24H", "SUCCESS"),
+            "FILE_REVIEW_REVOKED": ("REVOKE", "SUCCESS"),
         },
     ),
 }
@@ -124,6 +129,31 @@ def query(uid, request, *, open_journal=None):
     return list(rows.values())
 
 
+def definition_update_result(*, open_journal=None):
+    """Project one fixed fact. No client filters, raw journal text or paths."""
+    if open_journal is None:
+        from systemd import journal
+        open_journal = lambda: journal.Reader(flags=journal.LOCAL_ONLY | journal.SYSTEM)
+    with open_journal() as reader:
+        reader.this_boot()
+        reader.add_match(_SYSTEMD_UNIT="clamav-freshclam.service", _EXE="/usr/bin/freshclam")
+        reader.seek_tail()
+        for _ in range(64):
+            row = reader.get_previous()
+            if not row:
+                break
+            message = row.get("MESSAGE")
+            if not isinstance(message, str):
+                continue
+            line = message[:1024]
+            if re.search(r"\b(ERROR|FAILED)\b", line, re.I):
+                return "FAILED"
+            # Success for main or bytecode alone cannot clear a daily failure.
+            if re.search(r"\bdaily(?:\.(?:cvd|cld))?(?: database)?(?: is)? (?:updated|up[ -]to[ -]date)\b", line, re.I):
+                return "DAILY_CURRENT"
+    return "UNKNOWN"
+
+
 def serve():
     import dbus
     import dbus.mainloop.glib
@@ -131,6 +161,13 @@ def serve():
     from gi.repository import GLib
 
     class EvidenceService(dbus.service.Object):
+        @dbus.service.method(BUS, in_signature="", out_signature="s")
+        def GetDefinitionUpdateResult(self):
+            try:
+                return definition_update_result()
+            except (OSError, ValueError, TypeError, ImportError):
+                return "UNKNOWN"
+
         @dbus.service.method(BUS, in_signature="s", out_signature="s", sender_keyword="sender")
         def ReadEvidence(self, payload, sender=None):
             unavailable = {"schema": SCHEMA, "state": "UNAVAILABLE", "events": []}

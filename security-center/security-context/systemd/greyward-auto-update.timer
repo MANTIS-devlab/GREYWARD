@@ -2,8 +2,7 @@
 Description=GREYWARD unattended system-update check
 
 [Timer]
-OnBootSec=15min
-OnUnitActiveSec=2d
+OnCalendar=*-*-01/2 10:00:00
 RandomizedDelaySec=30min
 AccuracySec=1min
 Persistent=true

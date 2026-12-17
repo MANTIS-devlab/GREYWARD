@@ -1,7 +1,6 @@
 #!/usr/bin/python3 -I
 """Synchronize the protected D-Bus copy before greetd, never at login."""
 import base64
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -147,15 +146,12 @@ def sync():
 def main():
     require(os.geteuid() == 0 and Path('/sys/fs/selinux/enforce').read_text().strip() == '1',
             'SELinux enforcing and root required')
-    lock = os.open(migration['LOCK'], os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    try:
-        st = os.fstat(lock)
-        require(stat.S_ISREG(st.st_mode) and not st.st_uid and not st.st_mode & 0o077
-                and st.st_nlink == 1, 'Unsafe migration lock')
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with migration['seat_lock']():
+        pending = receipt.with_name('.seat-upgrade.json')
+        require(not pending.exists() and not pending.is_symlink(),
+                'The protected desktop upgrade is incomplete')
+        migration['finish_receipt']()
         sync()
-    finally:
-        os.close(lock)
 
 
 if __name__ == '__main__':

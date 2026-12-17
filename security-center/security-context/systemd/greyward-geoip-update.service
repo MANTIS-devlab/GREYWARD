@@ -4,6 +4,8 @@ After=network-online.target
 
 [Service]
 Type=oneshot
+# EX_TEMPFAIL means a deferred network refresh, never a new receipt.
+SuccessExitStatus=75
 ExecStart=/usr/libexec/greyward-geoip-update
 User=greyward-geoip
 Group=greyward-geoip

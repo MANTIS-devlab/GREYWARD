@@ -57,6 +57,7 @@ test -r "$stage/firstboot-status.service"
 test -r "$stage/greyward-start-labwc"
 test -r "$stage/desktop-entry-overrides/rygel-preferences.desktop"
 test -r "$stage/desktop-entry-overrides/com.raggesilver.BlackBox.desktop"
+test -r "$stage/blackbox/gtk.css"
 test -r "$stage/blackbox/schemes/greyward-obsidian.json"
 test -r "$stage/blackbox/schemes/dark-pastel.json"
 test -r "$stage/blackbox/schemes/paraiso-dark.json"
@@ -87,6 +88,10 @@ if [[ "$target_install" == 1 || "${GREYWARD_LOCAL_FINALIZE:-0}" != 1 ]]; then
     install -m 0644 "$stage/offline/keys/"*.gpg /etc/pki/rpm-gpg/
     install -m 0644 "$stage/offline/update-repos/"*.repo /etc/yum.repos.d/
   else
+    if grep -Fxq libavcodec-freeworld "$packages_file"; then
+      install -Dm0644 "$stage/media/greyward-rpmfusion-free.gpg" /etc/pki/rpm-gpg/greyward-rpmfusion-free.gpg
+      install -Dm0644 "$stage/media/greyward-codecs.repo" /etc/yum.repos.d/greyward-codecs.repo
+    fi
     dnf -y install dnf-plugins-core
     mapfile -t repositories < <(grep -Ev '^[[:space:]]*(#|$)' "$repositories_file")
     for repository in "${repositories[@]}"; do
@@ -354,12 +359,12 @@ test -r "$flatpak/brave-flags.conf"
 install -d -m 0755 /etc/xdg /etc/xdg-desktop-portal /usr/share/greyward/bazaar /usr/share/greyward/dms \
   /usr/local/libexec /usr/local/share/applications
 install -D -m 0755 "$stage/production-acceptance.sh" /usr/local/libexec/greyward-production-acceptance
-install -D -m 0644 "$flatpak/labwc-portals.conf" /etc/xdg-desktop-portal/labwc-portals.conf
-install -D -m 0644 "$flatpak/labwc-portals.conf" /etc/xdg-desktop-portal/greyward/labwc-portals.conf
-install -D -m 0644 "$flatpak/greyward-portal-backends.conf" /usr/lib/systemd/user/xdg-desktop-portal.service.d/greyward-backends.conf
-for backend in gtk wlr; do
-    ln -sfn "/usr/share/xdg-desktop-portal/portals/$backend.portal" "/etc/xdg-desktop-portal/greyward/$backend.portal"
-done
+# Use the installed session's backend policy. Never overwrite an RPM-owned
+# route or add capture interfaces the protected compositor will refuse.
+portal=/etc/xdg-desktop-portal/greyward/labwc-portals.conf
+test -r "$portal"
+test -e /etc/xdg-desktop-portal/greyward/gtk.portal
+ln -sfnT greyward/labwc-portals.conf /etc/xdg-desktop-portal/labwc-portals.conf
 install -D -m 0644 "$flatpak/bazaar-main-runtime.yaml" /usr/share/greyward/bazaar/main.yaml
 install -D -m 0644 "$flatpak/greyward-privacy-runtime.yaml" /usr/share/greyward/bazaar/greyward-privacy.yaml
 install -D -m 0644 "$flatpak/greyward-software-banner.svg" /usr/share/greyward/bazaar/greyward-software-banner.svg
@@ -371,6 +376,18 @@ install -D -m 0644 "$flatpak/software-runtime.desktop" /usr/local/share/applicat
 install -D -m 0644 "$flatpak/mimeapps.list" /etc/xdg/mimeapps.list
 if grep -Fxq vlc "$packages_file"; then
   rpm -q vlc vlc-plugin-ffmpeg vlc-plugin-pulseaudio xwayland-satellite
+  if grep -Fxq libavcodec-freeworld "$packages_file"; then
+    rpm -q ffmpeg-free libavcodec-freeworld vlc-plugins-freeworld
+    cmp "$stage/media/greyward-codecs.repo" /etc/yum.repos.d/greyward-codecs.repo
+    cmp "$stage/media/greyward-rpmfusion-free.gpg" /etc/pki/rpm-gpg/greyward-rpmfusion-free.gpg
+    # A packetizer or OpenH264 alone does not provide full software decoding.
+    # Report codec regressions without blocking access to the desktop.
+    decoders=$(LC_ALL=C /usr/bin/ffmpeg -hide_banner -decoders) || decoders=''
+    for codec in h264 hevc av1 vp9 aac ac3 eac3 dca; do
+      grep -Eq "^[[:space:]]*[VA][^[:space:]]*[[:space:]]+$codec[[:space:]]" <<<"$decoders" ||
+        echo "Warning: missing FFmpeg decoder for VLC: $codec" >&2
+    done
+  fi
   test -x /usr/bin/vlc && test -x /usr/bin/xwayland-satellite
   install -Dm0755 "$stage/greyward-vlc" /usr/local/libexec/greyward-vlc
   # Preserve Fedora's translated names, icon, MIME declarations and actions.
@@ -465,6 +482,49 @@ if test -f /usr/local/share/applications/greyward-terminal.desktop; then
   install -m 0644 "$stage/desktop-entry-overrides/com.raggesilver.BlackBox.desktop" /usr/local/share/applications/greyward-terminal.desktop
   printf '\nNoDisplay=true\n' >> /usr/local/share/applications/greyward-terminal.desktop
 fi
+# The host stylesheet must stay scoped to Black Box. Only Bazaar's private
+# Flatpak profile can use the same palette without the Black Box selector.
+seed_window_controls() {
+  python3 -I - "$stage/blackbox/gtk.css" "$1" "$2" "$3" <<'PYCSS'
+import grp
+import os
+from pathlib import Path
+import pwd
+import sys
+
+source, home, owner, group = sys.argv[1:]
+css = Path(source).read_text()
+if os.geteuid() == 0:
+    uid = int(owner) if owner.isdigit() else pwd.getpwnam(owner).pw_uid
+    gid = int(group) if group.isdigit() else grp.getgrnam(group).gr_gid
+    os.setgroups([])
+    os.setgid(gid)
+    os.setuid(uid)
+
+def seed(relative, content):
+    directory = Path(home)
+    if directory.is_symlink():
+        return
+    for part in Path(relative).parts:
+        directory /= part
+        if directory.is_symlink():
+            return
+        try:
+            directory.mkdir(mode=0o700, exist_ok=True)
+        except FileExistsError:
+            return
+    try:
+        with (directory / "gtk.css").open("x") as output:
+            output.write(content)
+    except FileExistsError:
+        pass  # Includes dangling symlinks. Never replace a personal style.
+
+seed(".config/gtk-4.0", css)
+seed(".var/app/io.github.kolunmi.Bazaar/config/gtk-4.0",
+     css.replace("#blackbox-main-window .custom-headerbar ", "").replace("GREYWARD Black Box", "GREYWARD Bazaar"))
+PYCSS
+}
+seed_window_controls /etc/skel root root
 install -D -m 0644 "$stage/blackbox/schemes/greyward-obsidian.json" \
   /usr/share/blackbox/schemes/greyward-obsidian.json
 install -D -m 0644 "$stage/blackbox/schemes/dark-pastel.json" \
@@ -482,6 +542,8 @@ install -D -m 0755 "$stage/configure-zsh.sh" \
 # The current Security Context RPM owns this unit; never replace it with
 # staged source to conceal a stale package.
 rpm -qf /usr/lib/systemd/user/greyward-security-context-user.service >/dev/null
+# Retain the release identity after removal of the installer payload.
+install -D -m 0644 "$stage/manifest.json" /usr/share/greyward/production.json
 install -D -m 0755 "$stage/zsh/greyward-terminal-brief.py" \
   /usr/local/libexec/greyward-terminal-brief
 install -D -m 0644 "$stage/zsh/sources.env" \
@@ -500,6 +562,11 @@ if [[ "${GREYWARD_OFFLINE_INSTALL:-0}" == 1 ]]; then
   gitstatus_stage=$(mktemp -d /usr/share/greyward/zsh/.gitstatus-stage.XXXXXX)
   cp -a "$stage/offline/gitstatus/." "$gitstatus_stage/"
   chmod -R a+rX "$gitstatus_stage"
+  # ISO media can strip executable bits. Restore only the pinned daemon
+  # verified by the offline builder, never a link or an arbitrary cache file.
+  daemon="$gitstatus_stage/gitstatusd-linux-x86_64"
+  test -f "$daemon" && test ! -L "$daemon" || exit 1
+  chmod 0755 "$daemon"
   while IFS= read -r -d '' staged_file; do
     relative=${staged_file#"$gitstatus_stage/"}
     target_file="$gitstatus_target/$relative"
@@ -530,6 +597,35 @@ test -s "$desktop_wallpaper"
 rm -f /etc/skel/.config/DankMaterialShell/greyward-wallpaper.png
 ln -s /usr/share/backgrounds/greyward/greyward-wallpaper-black-art-4k.jpg /etc/skel/.config/DankMaterialShell/greyward-wallpaper.png
 
+# New accounts and pre-created Anaconda accounts share the same private
+# landing folder. Never adopt, traverse or chmod an existing GREYWARD tree.
+seed_private_folder() {
+  python3 -I - "$1" "$2" "$3" <<'PYPRIVATE'
+import os
+import sys
+
+home, uid, gid = sys.argv[1:]
+uid, gid = int(uid), int(gid)
+flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
+os.umask(0o077)
+os.setgroups([])
+os.setgid(gid)
+os.setuid(uid)
+base = os.open(home, flags)
+if os.fstat(base).st_uid != uid:
+    sys.exit("Unexpected account home owner")
+try:
+    os.mkdir("GREYWARD", 0o700, dir_fd=base)
+except FileExistsError:
+    sys.exit(0)
+parent = os.open("GREYWARD", flags, dir_fd=base)
+if os.fstat(parent).st_uid != uid:
+    sys.exit("Unexpected new directory owner")
+os.mkdir("Private", 0o700, dir_fd=parent)
+PYPRIVATE
+}
+seed_private_folder /etc/skel 0 0
+
 # Anaconda creates the real account before the first-boot provisioner runs,
 # so /etc/skel is no longer consumed for that account. Seed the actual human
 # account(s) with the same canonical DMS/Labwc configuration while the
@@ -556,6 +652,9 @@ if [[ "$target_install" != 1 ]]; then
     else
       /usr/local/libexec/greyward-configure-zsh "$production_user"
     fi
+    if ! seed_private_folder "$production_home" "$(id -u "$production_user")" "$(id -g "$production_user")"; then
+      printf 'GREYWARD: could not prepare the optional private folder for %s\n' "$production_user" >&2
+    fi
     # Anaconda or an earlier package may have created .local as root before
     # the account was finalized.  DMS writes its session state below
     # .local/state, so repair only the user-owned session roots here without
@@ -572,6 +671,7 @@ if [[ "$target_install" != 1 ]]; then
       "$production_home/.config/uwsm" \
       "$production_home/.config/greyward" \
       "$production_home/.local/share/themes/Greyward/labwc"
+    seed_window_controls "$production_home" "$production_user" "$production_group"
     if [[ ! -e "$production_home/.config/DankMaterialShell/settings.json" ]]; then
     install -o "$production_user" -g "$production_group" -m 0644 \
       "$dms/settings.json" "$production_home/.config/DankMaterialShell/settings.json"
@@ -662,8 +762,13 @@ getent passwd greeter >/dev/null
 getent group greeter >/dev/null
 install -d -o greeter -g greeter -m 2770 /var/cache/dms-greeter
 install -o greeter -g greeter -m 0644 "$dms/settings.json" /var/cache/dms-greeter/settings.json
-install -D -m 0755 "$stage/greyward-start-dms-greeter" \
-  /usr/local/libexec/greyward-start-dms-greeter
+# Session owns the launcher across upgrades. Never overwrite the RPM with
+# an older staged copy when provisioning is retried.
+test -x /usr/local/libexec/greyward-start-dms-greeter
+[[ "$(rpm -qf --qf '%{NAME}' /usr/local/libexec/greyward-start-dms-greeter)" == greyward-session ]] || {
+  echo "The installed session package must own the greeter launcher." >&2
+  exit 1
+}
 install -d -m 0755 /usr/share/greyward/dms-greeter-ui
 cp -a "$stage/dms-greeter-ui/." /usr/share/greyward/dms-greeter-ui/
 chown -R root:root /usr/share/greyward/dms-greeter-ui
@@ -808,6 +913,10 @@ else
       continue
     fi
     if ! timeout --foreground 120s systemctl enable --now "$required_service"; then
+      if [[ "$required_service" == clamav-freshclam ]] &&
+         /usr/local/libexec/greyward-production-acceptance --freshclam-dns-retry; then
+        continue
+      fi
       greyward_record_failure 1 "systemctl enable --now $required_service" "${BASH_LINENO[0]:-0}"
       printf 'GREYWARD provisioning: required service failed: %s\n' "$required_service" >&2
       systemctl status --no-pager --full "$required_service" >&2 || true
@@ -815,6 +924,10 @@ else
       exit 1
     fi
     if ! timeout --foreground 30s systemctl is-active --quiet "$required_service"; then
+      if [[ "$required_service" == clamav-freshclam ]] &&
+         /usr/local/libexec/greyward-production-acceptance --freshclam-dns-retry; then
+        continue
+      fi
       greyward_record_failure 1 "systemctl is-active --quiet $required_service" "${BASH_LINENO[0]:-0}"
       printf 'GREYWARD provisioning: required service is not active after start: %s\n' "$required_service" >&2
       systemctl status --no-pager --full "$required_service" >&2 || true

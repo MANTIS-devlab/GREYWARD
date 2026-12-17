@@ -8,7 +8,7 @@ test('route mounting retains chrome and marks the correct parent destination',()
  const root={setAttribute:(k,v)=>root[k]=v},frame={},status={};
  const buttons=['overview','system','activity'].map(page=>({dataset:{page},classList:{toggle:(k,v)=>{}},setAttribute(k,v){this[k]=v;}}));
  const app={querySelector:s=>({'.app-shell':root,'.content-frame':frame,'[data-live-status]':status})[s],querySelectorAll:()=>buttons};
- const c=extract('function mountPage(','function pageHeader(',{app,currentPage:'devices',pageParents:{devices:'system'},normalizePage:v=>v,deviationState:{feedback:'Readback complete'},shell:()=>{throw Error('Chrome rebuilt');}});
+ const c=extract('function mountPage(','function pageHeader(',{document:{activeElement:null},app,currentPage:'devices',pageParents:{devices:'system'},normalizePage:v=>v,deviationState:{feedback:'Readback complete'},shell:()=>{throw Error('Chrome rebuilt');}});
  c.mountPage('new route',{busy:true});assert.equal(frame.innerHTML,'new route');assert.equal(root['aria-busy'],'true');assert.equal(buttons[1]['aria-current'],'page');assert.equal(buttons[0]['aria-current'],'false');assert.equal(status.textContent,'Readback complete');
  c.currentPage='activity';c.mountPage('activity');assert.equal(root['aria-busy'],'false');assert.equal(buttons[2]['aria-current'],'page');assert.equal(buttons[1]['aria-current'],'false');
 });
@@ -49,7 +49,7 @@ test('Live polling is rearmed after entering a page in History and switching bac
  let callback,cleared=0,reads=0;
  const c=extract('function startNetworkActivityPolling()','async function loadNetworkHistory(',{updatePoll:42,currentPage:'activity',networkActivityState:{mode:'history'},window:{clearInterval:()=>cleared++,setInterval:(f,ms)=>{assert.equal(ms,2000);callback=f;return 43;}},refreshNetworkActivity:()=>reads++});
  c.startNetworkActivityPolling();assert.equal(c.updatePoll,null);assert.equal(reads,0);
- c.networkActivityState.mode='live';c.startNetworkActivityPolling();assert.equal(c.updatePoll,43);assert.equal(reads,1);callback();assert.equal(reads,2);
+ c.networkActivityState.mode='live';c.startNetworkActivityPolling();assert.equal(c.updatePoll,43);assert.equal(reads,0);callback();assert.equal(reads,1);
  c.startNetworkActivityPolling();assert.equal(cleared,2);assert.equal(c.networkActivityState.assessmentRefreshAt,0);
  const binding=source.slice(source.indexOf('app.querySelectorAll("[data-activity-mode]")'),source.indexOf('bindOnce(app.querySelector("[data-activity-load-more]")'));
  assert.match(binding,/startNetworkActivityPolling\(\)/);
@@ -113,4 +113,48 @@ test("background ticks while paused skip expensive list construction",()=>{
   networkActivitySummaryMarkup:()=>"",syncNetworkActivityControls(){}
  });
  c.renderNetworkActivityView({renderRows:false});
+});
+
+test("loading keeps the route title and sibling navigation without old evidence or actions", () => {
+ const context = {
+  copy: k => k, pageName: id => id, contextNavigation: id => "siblings:" + id,
+  pageHeader: (_, title, intro) => " heading:" + title + " " + intro,
+  networkRules: {heading: () => " rules heading"}, loadingState: text => " pending:" + text,
+ };
+ const c = extract("const pageIntro =", "function pageFailure(", context);
+ assert.equal(c.pageLoading("network"), "siblings:network heading:network.protection network.protection.copy pending:ui.readingEvidence");
+ assert.equal(c.pageLoading("network-rules"), "siblings:network-rules rules heading pending:ui.readingEvidence");
+ assert.match(c.pageLoading("recovery"), /heading:recovery workspace.recovery.copy/);
+});
+
+test("fast repeat clicks do not restart a pending page or block another destination", () => {
+ const clicks = {}, calls = [];
+ const buttons = ["overview", "network"].map(page => ({
+   dataset:{page}, addEventListener(type, cb) {clicks[page]=cb;},
+ }));
+ let busy = true;
+ const app = {querySelector:s=>s.includes("aria-busy") && busy, querySelectorAll:()=>buttons};
+ const c = extract("function bind(pending", "function bindPageLinks(", {
+   app, currentPage:"overview", loadPage:page=>calls.push(page), normalizePage:id=>id,
+   window:{__greywardStartupInteractive:true}, bindPageLinks(){}, bindContent(){assert.fail("pending view has no actions");},
+ });
+ c.bind(true);
+ clicks.overview();
+ clicks.network();
+ busy = false;
+ clicks.overview();
+ assert.deepEqual(calls, ["network","overview"]);
+});
+
+test("a background webview retains the active subpage on the next mount", () => {
+ const root={setAttribute(){}}, status={}, focus=[];
+ const document={activeElement:{closest:()=>({dataset:{page:"devices"}})}};
+ const frame={querySelector:s=>({focus:options=>focus.push([s,options.preventScroll])})};
+ const app={querySelector:s=>({'.app-shell':root,'.content-frame':frame,'[data-live-status]':status})[s],querySelectorAll:()=>[]};
+ const c=extract('function mountPage(','function pageHeader(',{app,document,CSS:{escape:String},deviationState:{feedback:""}});
+ c.mountPage("devices");
+ assert.deepEqual(focus,[['.context-navigation [data-page="devices"]',true]]);
+ document.activeElement.closest=()=>null;
+ c.mountPage("other view");
+ assert.equal(focus.length,1);
 });

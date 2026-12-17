@@ -7,6 +7,7 @@ import threading
 from pathlib import Path
 
 from .shell_experience import item
+from .update_center import restart_matches, offline_marker_identity
 
 DAY = 86400
 
@@ -36,6 +37,8 @@ class NoticePreferences:
             try:
                 value = json.loads(self.path.read_text(encoding='utf-8'))
                 enabled = isinstance(value, dict) and value.get('sensor_start') is True
+            except FileNotFoundError:
+                enabled = True  # No preference yet. Keep an explicit opt-out across upgrades.
             except (OSError, ValueError):
                 enabled = False
         return {'sensor_start': enabled}
@@ -78,7 +81,7 @@ class SensorStarts:
             app = str(active[key].get('application') or 'Unidentified application')[:120]
             identity = hashlib.sha256(key.encode()).hexdigest()[:20]
             self.pending[key] = (current + 15, item(f'sensor-start:{identity}:{self.sequence}', 'sensor-start', 'INFO',
-                label + ' started', app + ' is using your ' + label.lower() + '.', 'privacy', timeout_ms=6000))
+                label + ' started', app + ' is using your ' + label.lower() + '.', 'privacy', application=app, sensor='camera' if camera else 'microphone', timeout_ms=6000))
         return [v[1] for v in self.pending.values()]
 
 
@@ -88,14 +91,14 @@ def update_notices(snapshot, current, boot_id):
         return []
     notices = []
     transaction = mapping(snapshot.get('transaction'))
-    if transaction.get('phase') == 'READY_TO_RESTART' and transaction.get('restart_required') == 'REQUIRED' and boot_id and transaction.get('boot_id') == boot_id:
+    if transaction.get('phase') == 'READY_TO_RESTART' and restart_matches(transaction, boot_id, offline_marker_identity()):
         notices.append(item('updates-restart', 'update-notice', 'INFO', 'Restart required',
             'Update Center has prepared updates. Restart when convenient to finish installing them.', 'updates', reminder_seconds=DAY))
     if not recent(snapshot.get('generated_at'), current) or snapshot.get('snapshot_error'):
         return notices
     if transaction.get('phase') not in {None, 'IDLE', 'COMPLETE', 'FAILED', 'CANCELLED'}:
         return notices
-    count = 0
+    count = held = ordinary = 0
     records = snapshot.get('records')
     if not isinstance(records, list):
         return notices
@@ -105,13 +108,36 @@ def update_notices(snapshot, current, boot_id):
             continue
         provider = mapping(providers.get(record.get('provider')))
         health = mapping(record.get('provider_health'))
-        if (record.get('update_available') is True and record.get('security_relevance') == 'SECURITY_FIX'
-                and not mapping(record.get('metadata')).get('compatibility_hold')
+        system = record.get('provider') == 'DNF5'
+        # Neither a system upgrade nor a desktop hold dismisses independent
+        # firmware notices, failed operations or a prepared restart.
+        if system and snapshot.get('update_window') == 'QUIET':
+            continue
+        deferred = mapping(record.get('metadata')).get('compatibility_hold') is True
+        pending = record.get('update_available') is True and not deferred
+        waiting = system and deferred and record.get('update_available') is False
+        if ((pending or waiting)
                 and provider.get('state') == 'AVAILABLE' and health.get('state') == 'AVAILABLE'
                 and recent(provider.get('last_successful_at'), current)
                 and recent(record.get('observed_at'), current)):
-            count += 1
-    if count:
-        notices.append(item('updates-security', 'update-notice', 'INFO', 'Security updates available',
-            f'Update Center verified {count} available security update(s). Review them when convenient.', 'updates', reminder_seconds=DAY))
+            if record.get('security_relevance') == 'SECURITY_FIX':
+                if waiting:
+                    held += 1
+                else:
+                    count += 1
+            elif (pending and system and record.get('category') == 'system'
+                  and snapshot.get('update_window') in ('NOTIFY', 'REVIEW')):
+                ordinary += 1
+    if count or held:
+        title = 'Security updates available' if count else 'Security updates deferred'
+        detail = f'{count} security update(s) available. ' if count else ''
+        if held:
+            detail += f'{held} waiting for compatible versions.'
+        notices.append(item('updates-security', 'update-notice', 'INFO', title,
+                            detail.strip(), 'updates', reminder_seconds=DAY))
+    elif ordinary:
+        # Share the daily quota with security updates instead of stacking popups.
+        notices.append(item('updates-security', 'update-notice', 'INFO', 'System updates available',
+                            f'{ordinary} system update(s) available in Security Center.',
+                            'updates', reminder_seconds=DAY))
     return notices

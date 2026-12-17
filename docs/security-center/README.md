@@ -11,6 +11,95 @@ OpenSnitch remains the enforcement owner; GREYWARD owns only the fixed-feed
 snapshot, policy tiering, activity projection, and notification handoff.
 The upstream OpenSnitch GUI is not part of GREYWARD.
 
+Threat Protection distinguishes a delayed Feodo refresh from an expired
+list. It rechecks a failed report locally while visible, respecting the
+original expiry deadline. The [updater and decision path](../security-context/OPENSNITCH.md#feodo-threat-blocking)
+own retries and enforcement.
+
+## Generation 2
+
+Read [architecture](PROTECTION_ARCHITECTURE.md), [implementation](PROTECTION_IMPLEMENTATION.md)
+and [validation](PROTECTION_VALIDATION.md) together. The status of a candidate
+does not describe what is installed on a workstation.
+
+## Candidate 160
+
+[Protection review and validation](PROTECTION_REVIEW_160.md) updates the 159
+release gates. See [File Security](FILE_SECURITY.md#detection-lifecycle) for
+time-limited false-positive review and interrupted deletion.
+
+## Release 159 review
+
+[File Security](FILE_SECURITY.md#quarantine-and-restore) covers recovery,
+access and rechecking a review copy. [Update Center](../architecture/UPDATE_CENTER_ARCHITECTURE.md)
+describes the unattended handoff. [Protection review](PROTECTION_REVIEW_159.md)
+records what was tested and what remains before deployment.
+
+## Desktop assessment and navigation
+
+The desktop overview uses the Tauri posture summary. The Rust evaluator
+(version 2) includes actionable optional checks in the review decision. The
+desktop ranks action-required findings before other review items and exposes
+the earliest evidence expiry as `fresh_until`. The DMS interface is unchanged.
+The perimeter around the mark follows the order of the labelled domain rows.
+It conveys the individual states without assigning a percentage or score.
+
+The overview and system checks require dated observations. When evidence
+expires, the desktop drops the old assessment and requests a fresh one.
+A failed refresh offers a retry. Accepted deviations remain visible separately.
+Unavailable file counts, incomplete scans and expired observations must not
+produce a clean result. A partially available update check still lists known
+updates, with a coverage warning. Firmware remains a separate review.
+The file-copy call allows 40 seconds on D-Bus and 45 in the view for the
+existing 30-second worker limit. A timeout does not establish that the worker
+cancelled the operation.
+
+Use Ctrl+K to find a page in English or French. Search ignores accents.
+Arrow keys select a result, Enter opens it and Escape closes the dialog.
+Navigation and presentation are unprivileged. The existing typed services own
+authorization, access decisions, revision checks and installation.
+
+Hover a perimeter segment or focus a domain row to see the corresponding
+check. An incomplete assessment directs the user to the underlying checks.
+
+The network inspector captures one observation before table filters. A rolling
+30-minute window can span 31 minute buckets. Keep both partial endpoints and
+distinguish missing observations from zero events. Use the arrow keys to move
+one interval or Home and End to compare the edges. Restoring a hidden activity
+view resumes polling. A paused snapshot keeps its original observation time.
+
+Firmware has its own review even when no ordinary updates are available.
+The desktop starts its five-minute countdown when it requests the review
+and checks both elapsed time and the wall clock before submission. The
+service still owns expiry, release validation and authorization. Update
+calls run off the UI thread, with conflicting actions disabled while pending.
+
+### Regression checks
+
+- Exercise minimum and default window sizes in WebKitGTK with unavailable,
+  expired and current observations. Open the file tools and search dialog.
+- Delay a request, change pages, then complete the first request. The active
+  view must keep its own result. Force a refresh failure and retry.
+- Change the rules revision or actor during a read. Discard outdated reviews.
+  Verify that a failed read clears the previous selection and export.
+- Run the Rust workspace checks and frontend tests. The isolated renderer can
+  validate layout and interaction with fixtures. A release still needs a
+  signed package test inside an enrolled session, including policy prompts,
+  scan completion and a separate firmware review with a test provider.
+
+The Network Protection view shows the configured OpenSnitch default, custom-rule
+count, and whether fresh engine evidence confirms the current revision.
+The packaged OpenSnitch v1.8.0 bindings use the native protobuf runtime.
+Administrators can inspect full rule details. Ordinary users receive their own
+application rules and aggregate policy status. The policy store maintains a
+validated recovery copy and reports degraded durability after a partial save.
+
+The file workspace creates separate metadata-stripped copies. Supported images
+retain orientation and transparency. The PDF rewrite removes document-level
+Info and XMP metadata. The operation has file, pixel, memory and time limits and
+refuses encrypted PDFs, signed PDFs and multi-frame images. Safe Open and
+malware scanning remain separate actions.
+
 This directory is the complete planning authority for the standalone GREYWARD
 Security Center. It is the production GREYWARD-specific security/privacy surface
 alongside DMS Settings, which owns general desktop/system settings. The former

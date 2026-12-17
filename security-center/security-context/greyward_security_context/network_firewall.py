@@ -154,6 +154,34 @@ class Firewall:
                             'present': native in snapshots[key], 'expires_at': old_expiry.get((zone, native, plane))})
         return records
 
+    def reconcile_interruption(self, records, rules):
+        """Withdraw affected grants together across families and planes.
+
+        A crash loses the review context. Reinstating an old allow entry
+        could undo a revocation. Keep that rule disabled for fresh review.
+        """
+        affected = {(r['zone'], r['rule'], r['plane']) for r in records}
+        desired = {}
+        for record in records:
+            key = record['zone'], record['rule'], record['plane']
+            if record['present'] and not record['rule'].endswith(' drop'):
+                # Never add even an externally owned grant from the journal.
+                continue
+            desired[key] = record
+        for position, item in enumerate(r for r in rules if r.get('provider') == 'incoming'):
+            if not item['enabled'] or item['action'] != 'allow':
+                continue
+            entries = [(item['zone'], native, plane)
+                       for native in rich_rules(item, position)
+                       for plane in (('runtime', 'permanent') if item['lifetime'] == 'permanent' else ('runtime',))]
+            if affected.isdisjoint(entries):
+                continue
+            item['enabled'] = False
+            for zone, native, plane in entries:
+                desired[zone, native, plane] = dict(zone=zone, rule=native, plane=plane,
+                                                   present=False, expires_at=None)
+        self.restore(list(desired.values()))
+
     def restore(self, records):
         errors = []
         for record in reversed(records):

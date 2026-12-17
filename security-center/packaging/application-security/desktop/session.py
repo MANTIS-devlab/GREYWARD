@@ -52,7 +52,7 @@ def requires_software_renderer(dmi_root=Path('/sys/class/dmi/id'),
     identities = []
     for name in ('sys_vendor', 'product_name', 'board_vendor'):
         try:
-            identities.append((dmi_root / name).read_text().casefold())
+            identities.append((dmi_root / name).read_text(encoding='ascii', errors='replace').casefold())
         except OSError:
             continue
     if any(re.search(r'vmware|hyper-?v|virtual machine', value)
@@ -61,7 +61,7 @@ def requires_software_renderer(dmi_root=Path('/sys/class/dmi/id'),
 
     for vendor_file in drm_root.glob('card*/device/vendor'):
         try:
-            vendor = vendor_file.read_text().strip().casefold()
+            vendor = vendor_file.read_text(encoding='ascii', errors='replace').strip().casefold()
         except OSError:
             continue
         if re.fullmatch(r'(?:0x)?(?:15ad|1414)', vendor):

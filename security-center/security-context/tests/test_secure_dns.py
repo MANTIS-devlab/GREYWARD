@@ -45,13 +45,62 @@ class SecureDnsOwnershipTests(unittest.TestCase):
             service._finish_refresh(service._policy_generation, {'effective_policy': 'SecureProvider'})
             self.assertEqual(schedule.call_count, 2)
             self.assertEqual(json.loads(service.GetState())['effective_policy'], 'SecureProvider')
-            write.assert_called_once()
+            write.assert_not_called()
             clock.return_value = 115
             self.assertEqual(json.loads(service.GetState())['degradation_reason'], 'ObservationStale')
-            write.assert_called_once()
+            write.assert_not_called()
             reconcile.assert_not_called()
 
-    def state_fixture(self, domains, devices=None, probe_error=None):
+    def test_unreadable_policy_never_mutates_or_claims_automatic_and_recovers(self):
+        from greyward_security_context import secure_dns_reconciler as dns
+        with (tempfile.TemporaryDirectory() as root,
+              patch.object(dns, "POLICY_PATH", Path(root)/"policy.json"),
+              patch.object(dns, "CHECKPOINT", Path(root)/"checkpoint.json"),
+              patch.object(dns.dbus.service.Object, "__init__", return_value=None),
+              patch.object(dns.GLib, "timeout_add", return_value=1),
+              patch.object(dns.GLib, "timeout_add_seconds"),
+              patch.object(dns, "_mutation_enabled", return_value=True),
+              patch.object(dns.threading, "Thread") as worker):
+            self.assertEqual(dns._policy()["desired_policy"], "Automatic")
+            for raw in (b"{", b"[]", b'{"desired_policy":"Privacy","provider":[]}', b"x"*16385):
+                dns.POLICY_PATH.write_bytes(raw)
+                service = dns.SecureDnsService(Mock())
+                service._scheduled_refresh()
+                self.assertEqual(json.loads(service.GetState())["degradation_reason"], "PolicyUnreadable")
+                self.assertFalse(json.loads(service._change_policy("desired_policy", "NetworkDefault"))["ok"])
+                self.assertEqual(dns.POLICY_PATH.read_bytes(), raw)
+            worker.assert_not_called()
+            dns._write(dns.POLICY_PATH, {"desired_policy":"Privacy", "provider":"controld"}, 0o640)
+            service._scheduled_refresh()
+            worker.assert_called_once()
+            self.assertEqual(json.loads(service.GetState())["desired_policy"], "Privacy")
+            with patch.object(dns, "_write", side_effect=OSError("disk full")):
+                self.assertFalse(json.loads(service._change_policy("desired_policy", "NetworkDefault"))["ok"])
+                self.assertEqual(dns._policy()["desired_policy"], "Privacy")
+
+    def test_checkpoint_survives_mirror_rollback_corruption_and_loss(self):
+        from greyward_security_context import secure_dns_reconciler as dns
+        with (tempfile.TemporaryDirectory() as root,
+              patch.object(dns, "POLICY_PATH", Path(root)/"policy.json"),
+              patch.object(dns, "CHECKPOINT", Path(root)/"checkpoint.json"),
+              patch.object(dns, "_mutation_enabled", return_value=True)):
+            dns._write(dns.POLICY_PATH, {"desired_policy":"Privacy", "provider":"controld"})
+            self.assertEqual(dns._reconcile_copy(dns._policy()), "REPAIRED")
+            authority = dns.CHECKPOINT.read_bytes()
+            # Simulate root rollback to an older, less restrictive preference.
+            dns._write(dns.POLICY_PATH, {"desired_policy":"NetworkDefault"})
+            self.assertEqual(dns._policy()["desired_policy"], "Privacy")
+            with patch.object(dns, "_write", side_effect=OSError("read-only")):
+                self.assertEqual(dns._reconcile_copy(dns._policy()), "DEGRADED")
+            self.assertEqual(dns.CHECKPOINT.read_bytes(), authority)
+            self.assertEqual(dns._reconcile_copy(dns._policy()), "REPAIRED")
+            self.assertEqual(dns._reconcile_copy(dns._policy()), "CURRENT")
+            dns.CHECKPOINT.write_bytes(b"{")
+            self.assertIsNone(dns._policy())
+            dns.CHECKPOINT.unlink()
+            self.assertIsNone(dns._policy())
+
+    def state_fixture(self, domains, devices=None, probe_error=None, repeated=False):
         from greyward_security_context import secure_dns_reconciler as dns
         props = {'DNSEx': [(2, [172, 26, 144, 1], 0, '')],
                  'CurrentDNSServerEx': (2, [172, 26, 144, 1], 0, ''),
@@ -74,12 +123,42 @@ class SecureDnsOwnershipTests(unittest.TestCase):
              patch.object(dns, '_mutation_enabled', return_value=True), \
              patch('greyward_security_context.secure_dns_split.restore'), \
              patch.object(dns, '_link', side_effect=lambda *args: props), \
+             patch.object(dns, '_props', return_value={'DNSEx': [(4, *props['DNSEx'][0])],
+                                                       'Domains': [(4, *row) for row in domains]}), \
              patch.object(dns, '_read', return_value={}), \
              patch.object(dns, '_write') as write, \
              patch.object(dns, '_probe', return_value=(True, True, probe_error)), \
              patch.object(dns, '_restore_link', return_value=True):
-            value = dns._state()
+            if repeated:
+                with patch.object(dns, '_probe', side_effect=[
+                    (False, False, 'unreachable'), (True, True, None),
+                    (True, True, None), (True, True, None),
+                    (False, False, 'unreachable'), (True, True, None)
+                ]) as probe:
+                    value = dns._state()
+                    self.assertEqual(value['provider'], list(PROVIDERS)[1])
+                    manager.reset_mock()
+                    for _ in range(2):
+                        value = dns._state(previous=value)
+                        self.assertEqual(value['provider'], list(PROVIDERS)[1])
+                    manager.SetLinkDNSEx.assert_not_called()
+                    self.assertEqual(probe.call_count, 4)
+                    value = dns._state(previous=value)
+                    manager.SetLinkDNSEx.assert_called_once()
+                    self.assertEqual(probe.call_count, 6)
+            else:
+                value = dns._state()
         return value, props, manager, write
+
+    def test_fallback_is_revalidated_without_rewriting_a_healthy_link(self):
+        value, props, _, _ = self.state_fixture([], repeated=True)
+        self.assertEqual(value['provider'], 'quad9')
+        self.assertEqual(value['effective_policy'], 'SecureProvider')
+        from greyward_security_context import secure_dns_reconciler as dns
+        family, address, _, name = props['CurrentDNSServerEx']
+        for ip, port, sni in (([1, 1, 1, 1], 853, name), (address, 53, name), (address, 853, 'other')):
+            props['CurrentDNSServerEx'] = (family, ip, port, sni)
+            self.assertFalse(dns._matches_provider(props, PROVIDERS['quad9']))
 
     def test_public_link_reconciles_to_verified_provider(self):
         value, props, manager, write = self.state_fixture([])
@@ -135,6 +214,31 @@ class SecureDnsOwnershipTests(unittest.TestCase):
         self.assertEqual(PROVIDERS["controld"]["sni"], "p2.freedns.controld.com")
         self.assertEqual(PROVIDERS["adguard"]["sni"], "dns.adguard-dns.com")
         self.assertTrue(all(len(PROVIDERS[key]["addresses"]) >= 2 for key in PROVIDERS))
+
+    def test_competing_dns_routes_are_not_owned_by_the_tunnel(self):
+        from greyward_security_context import secure_dns_reconciler as dns
+        table = {"DNSEx": [(4,), (0,), (7,)], "Domains": []}
+        props = {"DefaultRoute": True}
+        with patch.object(dns, "_props", return_value=table):
+            self.assertFalse(dns._vpn_route_observed(None, 4, props))
+            props["Domains"] = [(".", True)]
+            table["Domains"] = [(4, ".", True), (7, ".", True)]
+            self.assertFalse(dns._vpn_route_observed(None, 4, props))
+            table["Domains"][1] = (7, "lab.test", True)
+            self.assertTrue(dns._vpn_route_observed(None, 4, props))
+            table["DNSEx"] = []
+            self.assertFalse(dns._vpn_route_observed(None, 4, props))
+
+    def test_vpn_scope_requires_resolver_and_public_routing(self):
+        from greyward_security_context import secure_dns_reconciler as dns
+        tunnel = {"interface":"prtnqa", "ifindex":4, "vpn":True}
+        for links in ([tunnel], [tunnel, dict(tunnel, ifindex=5)]):
+            with patch.object(dns, "_server", return_value=None if len(links)==1 else {"address":"10.0.0.1"}):
+                result, _, manager, _ = self.state_fixture([], devices=links)
+            self.assertTrue(result["tunnel_detected"])
+            self.assertEqual(result["degradation_reason"], "VpnDnsUnconfirmed")
+            self.assertEqual(result["dns_owner_observed"], "UNKNOWN")
+            manager.SetLinkDNSEx.assert_not_called()
 
     def test_vpn_ownership_does_not_claim_unmeasured_guarantees(self):
         value, _, _, _ = self.state_fixture([], devices=[{'interface':'tun0', 'ifindex':4, 'vpn':True}])

@@ -13,6 +13,13 @@ CapabilityBoundingSet=
 PrivateDevices=yes
 PrivateTmp=yes
 ProtectHome=yes
+# The persistent journal and unrelated logs share the var_log_t type.
+TemporaryFileSystem=/var/log:ro
+BindReadOnlyPaths=-/var/log/journal
+PrivateNetwork=yes
+ProtectProc=invisible
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
 ProtectSystem=strict
 ProtectClock=yes
 ProtectKernelLogs=yes

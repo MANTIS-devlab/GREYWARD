@@ -14,6 +14,16 @@ BOUNDARIES = {
 }
 
 
+EXTENDED = {
+    "greyward-history-evidence.service": ("greyward_history_t", 0),
+    "greyward-intelligence-provider.service": ("greyward_intelligence_t", 0),
+    "greyward-opensnitch-policy.service": ("greyward_policy_t", 0),
+    "greyward-opensnitch-control-plane.service": ("greyward_plane_t", 1),
+    "greyward-secure-dns.service": ("greyward_dns_t", 0),
+    "greyward-intelligence-sensor.service": ("greyward_sensor_t", 0xC401000006),
+}
+
+
 def systemd_state(unit):
     result = subprocess.run(
         ["/usr/bin/systemctl", "show", "-p", "MainPID", "-p", "ActiveState", unit],
@@ -41,10 +51,28 @@ def process_state(directory):
 
 def accepted(state, domain, allowed):
     return (
-        state["type"] == domain
+        bool(domain) and state["type"] == domain
         and not ((state["effective"] | state["bounding"]) & ~allowed)
         and state["no_new_privileges"]
+        and (domain != "greyward_intelligence_t" or state.get("read_only_sensor") is True)
     )
+
+
+def sensor_export_read_only(directory):
+    """Check mount options in the running observer namespace, including children."""
+    target = "/var/lib/greyward/intelligence/sensor"
+    found = False
+    for line in (directory / "mountinfo").read_text().splitlines():
+        fields = line.split()
+        if len(fields) < 10:
+            return False
+        mount = fields[4]
+        if mount == target or mount.startswith(target + "/"):
+            options = fields[5].split(",")
+            if "ro" not in options or "rw" in options:
+                return False
+            found |= mount == target
+    return found
 
 
 def inspect_unit(unit, domain, allowed):
@@ -55,6 +83,8 @@ def inspect_unit(unit, domain, allowed):
     directory = Path("/proc") / str(pid)
     start = (directory / "stat").read_text().rsplit(")", 1)[1].split()[19]
     state = process_state(directory)
+    if unit == "greyward-intelligence-provider.service":
+        state["read_only_sensor"] = sensor_export_read_only(directory)
     end = (directory / "stat").read_text().rsplit(")", 1)[1].split()[19]
     if start != end or systemd_state(unit) != before:
         raise ValueError("The service changed while its main process was inspected")
@@ -64,17 +94,35 @@ def inspect_unit(unit, domain, allowed):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report", action="store_true", help="Report findings without enforcing the gate")
+    parser.add_argument("--extended", action="store_true", help="Require all protection service domains and capability ceilings")
     args = parser.parse_args()
     enforce = Path("/sys/fs/selinux/enforce")
     enforcing = enforce.is_file() and enforce.read_text().strip() == "1"
     rows = []
-    for unit, (domain, allowed) in BOUNDARIES.items():
+    contracts = dict(BOUNDARIES)
+    if args.extended:
+        contracts.update(EXTENDED)
+        # Conntrack is optional. Failed, active or enabled observers must
+        # pass the same live-process test as mandatory protection services.
+        unit = "greyward-network-flows.service"
         try:
-            rows.append(inspect_unit(unit, domain, allowed))
+            if (systemd_state(unit).get("ActiveState") != "inactive" or
+                    subprocess.run(["/usr/bin/systemctl", "is-enabled", "--quiet", unit],
+                                   timeout=5).returncode == 0):
+                contracts[unit] = ("greyward_flows_t", 0x1001)
+        except (OSError, subprocess.SubprocessError):
+            contracts[unit] = ("greyward_flows_t", 0x1001)
+    for unit, (domain, allowed) in contracts.items():
+        try:
+            row = inspect_unit(unit, domain, allowed)
+            rows.append(row)
         except (OSError, ValueError, KeyError, IndexError, subprocess.SubprocessError) as error:
             rows.append({"unit": unit, "accepted": False, "error": str(error)})
     ok = enforcing and all(row["accepted"] for row in rows)
-    print(json.dumps({"enforcing": enforcing, "ok": ok, "services": rows}, sort_keys=True))
+    print(json.dumps({"enforcing": enforcing, "ok": ok, "services": rows,
+                      "all_domains_verified": ok and args.extended,
+                      "unverified_domains": sorted((set(EXTENDED) - contracts.keys()) |
+                          {row["unit"] for row in rows if not row["accepted"]})}, sort_keys=True))
     return 0 if args.report or ok else 1
 
 

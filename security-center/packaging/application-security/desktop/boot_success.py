@@ -8,6 +8,7 @@ import re
 import stat
 import subprocess
 import time
+import traceback
 
 STATE = Path('/run/greyward-application-security')
 BASE = Path('/usr/lib/greyward/application-security/desktop')
@@ -71,13 +72,20 @@ def eligible(path):
 
 
 def main():
-    if DONE.exists() or Path('/sys/fs/selinux/enforce').read_text().strip() != '1':
-        return
+    if DONE.exists():
+        return 0
+    if Path('/sys/fs/selinux/enforce').read_text().strip() != '1':
+        return 1
     for path in STATE.glob('seat-*.json'):
         try:
             if not eligible(path):
                 continue
         except (FileNotFoundError, ProcessLookupError):
+            continue
+        except subprocess.CalledProcessError:
+            # logind can retire the session during the property query.
+            if path.exists():
+                raise
             continue
         subprocess.run(['/usr/sbin/grub2-set-bootflag', 'boot_success'], check=True, timeout=10)
         values = subprocess.check_output(['/usr/bin/grub2-editenv', '-', 'list'], text=True, timeout=5)
@@ -85,8 +93,19 @@ def main():
             raise RuntimeError('GRUB did not record successful boot')
         DONE.touch(mode=0o600)
         print('Protected login observed, GRUB boot success verified.')
-        return
+        return 0
+    return 1
+
+
+def condition():
+    # systemd treats 1..254 as a skipped condition. Never hide a GRUB,
+    # evidence or readback failure as a normal wait for login.
+    try:
+        return main()
+    except Exception:
+        traceback.print_exc()
+        return 255
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(condition())

@@ -46,17 +46,19 @@ def _event_summary(item: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _devices(device_state: Mapping[str, Any] | None, current: dt.datetime) -> dict[str, Any]:
+def device_summary(device_state: Mapping[str, Any] | None, current: dt.datetime) -> dict[str, Any]:
     value = device_state if isinstance(device_state, Mapping) else {}
     source_state = _text(value.get("source_state"), 32).upper() or "UNAVAILABLE"
     records = [item for item in value.get("devices", []) if isinstance(item, Mapping)]
+    live = value.get("live_devices")
+    count = len(live) if isinstance(live, list) else None
     if source_state != "AVAILABLE":
-        return {"source_state": source_state, "connected_external": None, "new_unknown": [], "new_unknown_count": None}
+        return {"source_state": source_state, "connected_external": count, "new_unknown": [], "new_unknown_count": None}
     cutoff = current - dt.timedelta(days=7)
     external = [item for item in records if _text(item.get("device_class"), 48).upper().startswith("EXTERNAL_")]
     unknown = [item for item in external if not item.get("trusted") and not item.get("reviewed") and _time(item.get("first_seen")) >= cutoff]
     return {
-        "source_state": "AVAILABLE", "connected_external": sum(1 for item in external if item.get("connected")),
+        "source_state": "AVAILABLE", "connected_external": count if count is not None else sum(1 for item in external if item.get("connected")),
         "new_unknown": [{key: item.get(key) for key in ("identity_id", "name", "device_class", "first_seen", "last_seen", "connected", "identity_confidence", "state") } for item in unknown[:32]],
         "new_unknown_count": len(unknown),
     }
@@ -84,7 +86,7 @@ def build_security_digest(summary: Mapping[str, Any] | None = None, *, network: 
         or _text(item.get("assessment"), 32).upper() in {"DEGRADED", "FAILED", "POTENTIALLY_SUSPICIOUS"}
         or _text(item.get("outcome") or item.get("state"), 32).upper() in {"FAILURE", "FAILED", "ERROR"}
     ][:16]
-    device = _devices(device_state, current)
+    device = device_summary(device_state, current)
     try:
         findings = telemetry.list_findings(unresolved_only=True, read_only=True) if source_state["state"] == "AVAILABLE" else []
     except (TelemetryError, OSError):

@@ -2,6 +2,7 @@ import copy
 import datetime as dt
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from greyward_security_context.security_notices import NoticePreferences, SensorStarts, update_notices
@@ -36,12 +37,18 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(update_notices(original, NOW + 901, 'boot'), [])
         self.assertEqual(update_notices(original, NOW - 1, 'boot'), [])
 
-    def test_restart_requires_ready_transaction_and_current_boot(self):
+    @unittest.mock.patch("greyward_security_context.security_notices.offline_marker_identity", return_value=[123])
+    def test_restart_requires_ready_transaction_and_current_boot(self, marker):
         value = self.snapshot()
         value['records'] = []
-        value['transaction'] = {'phase': 'READY_TO_RESTART', 'restart_required': 'REQUIRED', 'boot_id': 'boot'}
+        value['transaction'] = {'phase': 'READY_TO_RESTART', 'restart_required': 'REQUIRED', 'boot_id': 'boot',
+                                'id':'dnf5-1','operation':'apply','restart_marker':[123],
+                                'provider_results':[{'provider':'DNF5','state':'SUCCESS'}]}
         self.assertEqual(update_notices(value, NOW, 'boot')[0]['id'], 'updates-restart')
         self.assertEqual(update_notices(value, NOW, 'different-boot'), [])
+        marker.return_value = None
+        self.assertEqual(update_notices(value, NOW, 'boot'), [])
+        marker.return_value = [123]
         for state in ('UNKNOWN', 'NOT_REQUIRED'):
             value['transaction']['restart_required'] = state
             self.assertEqual(update_notices(value, NOW, 'boot'), [])
@@ -93,10 +100,16 @@ class SensorTests(unittest.TestCase):
         self.assertEqual(starts.collect({'signals': [sensor(state='STALE')]}, True, 6), [])
         self.assertEqual(starts.collect(active, True, 7), [])
 
-    def test_preferences_default_off_persist_and_reject_non_boolean(self):
+    def test_preferences_default_on_persist_opt_out_and_reject_non_boolean(self):
         with tempfile.TemporaryDirectory() as directory:
             prefs = NoticePreferences(Path(directory) / 'nested/settings.json')
-            self.assertEqual(prefs.read(), {'sensor_start': False})
+            self.assertEqual(prefs.read(), {'sensor_start': True})
+            self.assertFalse(prefs.path.exists())
+            self.assertEqual(prefs.set_sensor_start(False), {'sensor_start': False})
+            self.assertEqual(NoticePreferences(prefs.path).read(), {'sensor_start': False})
+            for invalid in ('not JSON', '{}', '{"sensor_start":"true"}'):
+                prefs.path.write_text(invalid)
+                self.assertEqual(prefs.read(), {'sensor_start': False})
             self.assertEqual(prefs.set_sensor_start(True), {'sensor_start': True})
             self.assertEqual(NoticePreferences(prefs.path).read(), {'sensor_start': True})
             for value in (1, 'true', None, {}):

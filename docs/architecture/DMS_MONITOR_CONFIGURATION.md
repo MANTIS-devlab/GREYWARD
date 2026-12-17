@@ -1,5 +1,58 @@
 # DMS monitor configuration on protected Labwc
 
+## Closed-lid KVM
+
+16 December 2026 · Fedora 45 test packages. Zero outputs are valid for as long
+as the KVM is switched away. The compositor retains placement and sends leave
+events, and DMS discards obsolete surface timers and ignores unnamed Qt screens.
+No dummy display, forced panel, polling service or lock exception is required.
+The laptop's lid and idle policies remain independent. Check the actual lid
+policy when qualifying a different laptop.
+
+- Session 55 starts the existing Nouveau probe immediately after authorized hub
+  return. The two remaining pauses are 1.25 s and 2.75 s. Kernel hotplug can
+  resume the session without waiting for retries. Only disconnected external
+  ports are queried for redetection. Other drivers retain native hotplug.
+- Enrollment 131 pairs protected Labwc with AppSec 103 and DMS 2.0.0-12.
+  A known multi-monitor profile gets a 100 ms settling interval and a single
+  normal-delay re-evaluation on failure. Single and unfamiliar combinations
+  keep the 400 ms delay. No auto-apply runs at zero heads. A named Labwc head
+  with modes may have no EDID identity. The saved mode must be available or
+  match the size already running. A different refresh can retain that timing.
+  An incompatible profile leaves the live outputs alone. No temporary mode
+  replaces the saved profile. A newly captured layout needs no write to DRM.
+- The upstream wlroots fix is essential. On 0.20.2-2.fc45 a persistent output
+  manager and a second client binding while an output was disabled could abort
+  Labwc on re-enable (head_send_state assertion). DMS alone cannot repair
+  this crash. Qualify an official fixed provider when available. In the interim
+  the isolated set uses 0.20.2-2.fc45.greyward.1. No Fedora version lock is added.
+
+### Reproducing the display tests
+
+Use the [signed Fedora source RPM](https://kojipkgs.fedoraproject.org/packages/wlroots/0.20.2/2.fc45/data/signed/f577861e/src/wlroots-0.20.2-2.fc45.src.rpm)
+and [upstream per-client mode patch](https://gitlab.freedesktop.org/wlroots/wlroots/-/commit/0866c182e3e3aaa5afc347471ce0ec8a4f8d1253.patch).
+As an unprivileged user in a Fedora 45 builder with the distribution key and
+build dependencies, run `bash packaging/wlroots-output/build.sh wl.signed.src.rpm modes.patch /new/output`.
+It verifies both pins and the source signature before rebuilding the Fedora
+spec. The output is a local QA package. Include this runtime or a verified
+fixed successor when testing the package group.
+
+Run `bash tests/kvm-return.sh DMS_RPM ENROLLMENT_RPM WLROOTS_RPM` on a Fedora
+Wayland test host with bubblewrap, wlr-randr, Zenity, Python, D-Bus, the RPM
+extraction tools and desktop dependencies. It runs the packaged binaries with
+a private bus and synthetic outputs. This path explicitly sets the modes.
+
+To test automatic restoration, extract the pinned GREYWARD 0.20.3 Labwc
+source tar from the Enrollment build into a disposable directory. Apply
+`packaging/greyward-enrollment/labwc-zero-outputs.patch` and then
+`tests/kvm-replug.patch` with `patch -p1 --fuzz=0`. Run
+`meson setup build --buildtype=release --wrap-mode=nofallback -Dman-pages=disabled -Dxwayland=disabled`
+and `ninja -C build`. Supply this absolute path to `build/labwc` as a fourth
+argument. The extra patch is strictly for the private fixture. It uses signals
+to destroy and recreate headless connectors. Never ship this executable.
+The test observes the saved profile without writing a mode after connection.
+See the [qualification record](../security-center/PROTECTION_VALIDATION.md#closed-lid-desktop-qualification).
+
 ## KVM return recovery — 29 October 2026
 
 The physical reference reproduced a missed return event with Nouveau: both

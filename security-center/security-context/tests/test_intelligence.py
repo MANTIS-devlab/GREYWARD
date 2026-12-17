@@ -28,6 +28,46 @@ class IntelligenceTests(unittest.TestCase):
         self.assertEqual(value['classification'],'NORMAL')
         self.assertEqual(self.engine.snapshot(1000)['incidents'],[])
         self.assertNotIn('secret-password',json.dumps(self.engine.snapshot(1000)))
+    def test_brief_is_scoped_recent_minimal_and_only_links_to_retained_evidence(self):
+        from greyward_security_context.intelligence import stamp, WINDOW
+        from unittest.mock import patch
+        self.engine.set_health('ACTIVE')
+        for uid in (1000, 1001):
+            for i in range(4):
+                eid = f'private-{uid}-{i}'
+                sample = event(eid, '/tmp/item', uid, kind='process_kprobe', policy='greyward-persistence')
+                sample['time'] = stamp()
+                self.engine.ingest(sample)
+        def brief():
+            return self.engine.snapshot(1000, {'view':'incident_brief', 'owner_uid':1001})
+        result = brief()
+        self.assertEqual(len(result['incidents']), 4)
+        self.assertEqual(result['sensor']['state'], 'ACTIVE')
+        self.assertNotIn('/tmp/', json.dumps(result))
+        self.assertNotIn('private-', json.dumps(result))
+        for row in result['incidents']:
+            self.assertEqual(set(row), {'id','application','last_seen','classification','reason'})
+            self.assertEqual(row['reason'], 'PERSISTENCE_ATTEMPT')
+            self.assertTrue(self.engine.snapshot(1000, {'incident_id':row['id']})['events'])
+            self.assertFalse(self.engine.snapshot(1001, {'incident_id':row['id']})['events'])
+        self.engine.health_checked_at -= 60
+        self.assertEqual(brief()['sensor']['state'], 'UNAVAILABLE')
+        self.engine.db.execute('DELETE FROM evidence WHERE incident=?', (row['id'],))
+        self.assertEqual(len(brief()['incidents']), 3)
+        with patch('time.time', return_value=time.time()+WINDOW+1):
+            self.assertFalse(brief()['incidents'])
+        self.engine.boot='new'
+        self.assertFalse(brief()['incidents'])
+
+    def test_conflict_withdraws_process_only_metadata(self):
+        from unittest.mock import patch
+        with patch('greyward_security_context.intelligence.instance_key', return_value='b'*40):
+            self.engine.ingest(event('key','/usr/bin/a'))
+            self.engine.ingest(event('key','/usr/bin/b'))
+            for row in self.engine.snapshot(1000)['events']:
+                self.assertEqual(row['attribution'], 'PARTIAL')
+                self.assertFalse(row.get('process_key'))
+
     def test_exact_chain_independent_factors_and_dedup(self):
         self.engine.ingest(event('parent','/tmp/tool'))
         self.engine.ingest(event('child','/usr/bin/sh',parent='parent'))

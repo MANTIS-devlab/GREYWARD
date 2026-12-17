@@ -4,7 +4,7 @@ After=systemd-journald.service systemd-tmpfiles-setup.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/python3 -I -B /usr/lib/greyward-security-context/greyward-inbound-network
+ExecStart=/usr/lib/greyward-security-context/greyward-inbound-network
 RuntimeDirectory=greyward-inbound-network
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
@@ -23,7 +23,10 @@ ProtectKernelLogs=yes
 ProtectKernelModules=yes
 ProtectKernelTunables=yes
 ProtectSystem=strict
-ReadWritePaths=/run/greyward-security-context
+ReadWritePaths=/run/greyward-inbound-evidence
+TemporaryFileSystem=/var/log:ro
+BindReadOnlyPaths=-/var/log/journal
+MemoryDenyWriteExecute=yes
 RestrictAddressFamilies=AF_UNIX
 RestrictNamespaces=yes
 RestrictRealtime=yes

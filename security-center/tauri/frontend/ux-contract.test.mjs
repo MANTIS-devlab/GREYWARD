@@ -10,6 +10,40 @@ const index = readFileSync(new URL("./index.html", import.meta.url), "utf8");
 const i18nSource = readFileSync(new URL("./i18n.js", import.meta.url), "utf8");
 const iconCatalog = readFileSync(new URL("./assets/network-icons/catalog.js", import.meta.url), "utf8");
 
+test("private folder shortcut reviews a fixed target without trusting a pathname", async()=>{
+  const calls=[];
+  const context={applicationSecurity:{locksCurrent:value=>value?.current,invalidateFolders(){}},
+    copy:key=>key,esc:String,icon:()=>"",currentPage:"protected-data",requestSequence:1,
+    app:{querySelectorAll:()=>[]},setStatus(){},loadPage:async()=>{},confirmAction:async()=>false,
+    invokeBounded:async(name,params)=>{
+      calls.push([name,params]);
+      return name==="review_folder"?{token:"review",folder:"GREYWARD/Private",entries:2}:"CANCELLED";
+    }};
+  const part=source.slice(source.indexOf("let lockBusy"),source.indexOf("async function reviewFolder("));
+  const review=source.slice(source.indexOf("async function reviewFolder(")).split("\n}")[0]+"\n}";
+  vm.runInNewContext(part+review,context);
+  const locks={current:true,rows:[],privateFolder:"GREYWARD/Private"};
+  const html=context.folderLocksMarkup({locks});
+  assert.match(html,/data-folder-action="LOCK" data-folder-id="private"/);
+  assert.doesNotMatch(html,/locks.LOCKED/);
+  assert.doesNotMatch(context.folderLocksMarkup({locks:{...locks,current:false}}),/GREYWARD|data-folder-action/);
+  await context.reviewFolder({dataset:{folderAction:"LOCK",folderId:"private"}});
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)),[
+    ["review_folder",{action:"LOCK",id:"private"}],["finish_folder_review",{token:"review",approve:false}]]);
+});
+
+test("missing sensor preferences never look like a confirmed off setting", () => {
+  const context = {copy:String, esc:String};
+  vm.runInNewContext(source.slice(source.indexOf("function sensorPreferenceMarkup("), source.indexOf("function privacyMarkup(")), context);
+  for (const prefs of [null, {}, {sensor_start:"false"}]) {
+    const markup = context.sensorPreferenceMarkup(prefs);
+    assert.doesNotMatch(markup, /<input/);
+    assert.match(markup, /privacy.notifications.unavailable/);
+  }
+  assert.match(context.sensorPreferenceMarkup({sensor_start:true}), /<input[^>]*checked/);
+  assert.match(context.sensorPreferenceMarkup({sensor_start:false}), /role="switch"/);
+});
+
 test("sensor-start preference requires confirmed readback and rolls back failed changes", async () => {
   const cached = {data: {notification_preferences: {sensor_start: false}}};
   let success = true;
@@ -23,14 +57,20 @@ test("sensor-start preference requires confirmed readback and rolls back failed 
   };
   vm.createContext(context);
   vm.runInContext(source.slice(source.indexOf("async function setSensorStartNotifications("), source.indexOf("function setPrivacyProfilePendingDom(")), context);
-  const control = {checked: true, disabled: false};
-  await context.setSensorStartNotifications({target: control});
+  const control = {checked: true, disabled: false,
+    setAttribute(k, v) { this[k] = v; }, removeAttribute(k) { delete this[k]; }};
+  const pending = context.setSensorStartNotifications({target: control});
+  assert.equal(control.disabled, true);
+  assert.equal(control["aria-busy"], "true");
+  await pending;
+  assert.equal(control["aria-busy"], undefined);
   assert.equal(cached.data.notification_preferences.sensor_start, true);
   assert.equal(control.disabled, false);
   success = false;
   control.checked = false;
   await context.setSensorStartNotifications({target: control});
   assert.equal(control.checked, true);
+  assert.equal(control["aria-busy"], undefined);
   assert.equal(cached.data.notification_preferences.sensor_start, true);
   assert.equal(control.disabled, false);
 });
@@ -87,6 +127,7 @@ test("resource controller requests only typed owner-scoped reads and preserves u
     ["get_application_security_coverage",null],
     ["list_application_security_resources",{query:{limit:100,revision:null,after:null}}],
     ["list_application_security_grants",null],
+    ["list_locked_folders",null],
   ]);
   assert.equal(controller.live(value.envelope).policy_revision,1);
   const expired=guardEnvelope({resources:[]});expired.fresh_until=new Date(9999).toISOString();
@@ -118,7 +159,7 @@ test("empty registration metadata cannot produce a Protected badge",()=>{
   const value={coverage:guardEnvelope({protection:{health:"UNKNOWN",effective_profile:null}}),
     envelope:guardEnvelope({resources:[],policy_revision:1})};
   const rendered=context.guardInventoryMarkup(value,"resources");
-  assert.match(rendered,/guard\.health\.UNKNOWN/);assert.match(rendered,/guard\.empty\.copy/);
+  assert.match(rendered,/guard\.health\.UNKNOWN/);assert.match(rendered,/guard\.empty\.readOnly/);
   assert.doesNotMatch(rendered,/PROTECTED|data-.*allow/);
 });
 
@@ -510,8 +551,8 @@ test("Updates renders package and provider separators without mojibake", () => {
   const start = source.indexOf("function updatesMarkup(");
   const end = source.indexOf("function contextNavigation(", start);
   const context = {
-    UPDATE_PAGE_SIZE: 50, updateListState: {limit: 50}, updatePhase: "", reviewedFirmware: null,
-    updatePresentation: data => ({available: data.items, ordinaryCount: data.items.length, held: [], driverIssues: [], state: "AVAILABLE", action: "apply"}),
+    UPDATE_PAGE_SIZE: 2, updatePhase: "", reviewedFirmware: null,
+    updatePresentation: data => ({available: data.items, ordinaryCount: data.items.length, held: data.held || [], driverIssues: [], state: "AVAILABLE", action: "apply"}),
     copy: key => key, esc: value => String(value),
     status: () => "", actionButton: () => "", pageHeader: () => "", emptyState: () => "",
     technicalDisclosure: (_title, _count, markup) => markup, updateHistoryMarkup: () => "",
@@ -524,6 +565,41 @@ test("Updates renders package and provider separators without mojibake", () => {
   });
   assert.ok(markup.includes("SYSTEM \u00b7 DNF5"));
   assert.ok(markup.includes("DNF5 \u00b7 last operation"));
+  const app = {category:"application", provider:"Flatpak", name:"App"};
+  const items = [
+    app, {...app, name:"Runtime"}, {...app, name:"Translation"},
+    {category:"system", name:"System", provider:"DNF5", current_version:"0:1.0", available_version:"1:2.0"},
+    {category:"system", name:"Library", provider:"DNF5", security_relevance:"SECURITY_FIX",
+      metadata:{advisories:[{type:"security", name:"FEDORA-001"}]}},
+  ];
+  const updates = context.updatesMarkup({items});
+  const mixed = context.updatesMarkup({held:[{...app, name:"DeferredPackage"}], items:[app]});
+  assert.ok(mixed.includes(">App<") && mixed.indexOf(">App<") < mixed.indexOf("DeferredPackage"));
+  assert.match(updates, /data-package-group="security" open/);
+  assert.match(updates, /FEDORA-001/);
+  assert.doesNotMatch(updates, /Runtime/);
+  assert.equal((updates.match(/class="update-row package-row"/g) || []).length, 1);
+  assert.match(updates, /3–3 \/ 3/);
+  const pages = Array.from(updates.matchAll(/data-view-key="([^"]+)" data-package-group="([^"]+)" data-package-offset="(\d+)"/g),
+    ([, key, packageGroup, packageOffset]) => ({
+      key, dataset: {packageGroup, packageOffset}, open: false, isConnected: true, rows: {innerHTML: ""},
+      querySelector() {return this.rows;},
+      addEventListener(type, cb) {this[type] = cb;}, removeEventListener(type) {delete this[type];},
+    }));
+  assert.deepEqual(pages.filter(p => p.dataset.packageGroup === "apps").map(p => p.key), ["packages-apps-0", "packages-apps-2"]);
+  context.app = {querySelectorAll: () => pages};
+  context.pageCache = new Map([["updates", {data: {items}}]]);
+  context.bindPackagePages();
+  for (const page of pages) {
+    assert.equal(page.rows.innerHTML, "");
+    page.open = true;
+    page.toggle();
+    assert.equal(page.toggle, undefined);
+  }
+  const expanded = updates + pages.map(p => p.rows.innerHTML).join("");
+  assert.match(expanded, /Runtime/);
+  assert.equal((expanded.match(/class="update-row package-row"/g) || []).length, 5);
+  assert.ok(!expanded.includes("0:1.0") && expanded.includes("1:2.0"));
   assert.doesNotMatch(markup, /\u00c3|\u00c2|\ufffd/);
 });
 
@@ -736,7 +812,7 @@ test("Overview waits for real coverage before its initial protection projection"
   const coverage = new Promise(resolve => { finishCoverage = resolve; });
   const context = {pageDataRequests: new Map(), window: {__greywardStartupOverviewRequested: true},
     startupMarkOnce: () => {}, invokeBounded: async () => ({state: "PROTECTED"}),
-    applicationSecurity: {coverage: () => coverage}};
+    applicationSecurity: {overview: async () => ({coverage: await coverage,locks:null})}};
   vm.createContext(context);
   vm.runInContext(source.slice(source.indexOf("function getPageData("), source.indexOf("async function refreshUpdates(")), context);
   let complete = false;
@@ -775,7 +851,8 @@ test("keeps cold provider reads page-specific and Flatpak inspection bounded", (
   assert.match(adapters, /pub fn collect_flatpak_facts\(\)[\s\S]*thread::scope/);
   assert.match(adapters, /descriptors\.chunks\(4\)/);
   assert.match(adapters, /flatpak_permissions\(&reference, scope_flag\.as_str\(\), deadline\)/);
-  assert.match(adapters, /flatpak_overrides\(&descriptor\.application_id, &scope_flag, deadline\)/);
+  assert.doesNotMatch(adapters, /flatpak_overrides\(/);
+  assert.match(adapters, /let before = flatpak_commit[\s\S]*flatpak_permissions[\s\S]*let after = flatpak_commit/);
   assert.match(adapters, /pub fn collect_portal_facts\(\)[\s\S]*thread::scope/);
 });
 
@@ -1028,7 +1105,8 @@ test("renders File Security safely while the local status is still loading", () 
 test("polls file scans by operation without replacing the whole page", () => {
   assert.match(source, /get_file_security_scan_status/);
   assert.match(source, /file-security-operation/);
-  assert.match(source, /operation\.innerHTML = fileSecurityOperationMarkup\(result\)/);
+  assert.match(source, /template\.innerHTML = fileSecurityOperationMarkup\(result\)/);
+  assert.match(source, /current\?\.dataset\.fileOperation === operationId/);
   assert.doesNotMatch(source, /setInterval\(\(\) => loadPage\("files"\)/);
   assert.match(source, /pollDelayMs = Math\.min\(fileSecurityState\.pollDelayMs \+ 500, 3000\)/);
   assert.match(source, /scheduleFileSecurityPolling\(\)/);
@@ -1342,20 +1420,34 @@ test("recovery queue shows real pending work without inventing an idle checklist
   }
 });
 
-test("file review keeps actionable detections separate from contained and missing-source history", () => {
+test("file review keeps missing sources unresolved and allows review copies to be scanned again", () => {
   const context = {copy: String, esc: String, icon: () => "", status: String, stateLabel: String, localizedTime: String, pageHeader: () => "", actionButton: (a,b,c,attrs) => `<button ${attrs}>${a}</button>`, emptyState: (a) => a, technicalDisclosure: (title,count,body) => `<details><summary>${title}</summary>${body}</details>`, fileSecurityState: {feedback: ""}, fileSecurityOperationMarkup: () => "ACTIVE_SCAN", activityMarkup: () => ""};
   vm.runInNewContext(source.slice(source.indexOf("function filesMarkup("), source.indexOf("function privacyMarkup(")), context);
   const data = {state: "AVAILABLE", clamav: {status: "CURRENT", engine_version: "1"}, detections: [{state: "DELETED", detection_name: "Old deleted", detection_id: "old"}, {state: "DETECTED", detection_name: "Unresolved", detection_id: "pending"}, {state: "QUARANTINED", detection_name: "Contained", detection_id: "contained"}]};
-  const html = context.filesMarkup(data);
+  const html = context.filesMarkup({...data, administrator:true});
+  const ordinary = context.filesMarkup({...data, administrator:false});
+  assert.doesNotMatch(ordinary, /data-file-(restore|delete|quarantine|scan-system)/);
+  assert.match(ordinary, /file.adminHint/);
   assert.ok(html.indexOf("Unresolved") < html.indexOf("Old deleted"));
   assert.match(html, /<details><summary>design.files.resolved<\/summary>[\s\S]*Old deleted/);
   assert.match(html, /data-file-quarantine="pending"/);
+  const candidate = {state:"DETECTED", detection_id:"det-1", file_hash:"a".repeat(64), source_status:"PRESENT", detection_name:"Test"};
+  const draw = (administrator, changes) => context.filesMarkup({...data,administrator,detections:[{...candidate,...changes}]});
+  assert.doesNotMatch(draw(false, {}), /data-file-review/);
+  assert.doesNotMatch(draw(true, {file_hash:null}), /data-file-review/);
+  assert.match(draw(true, {}), /data-decision="ALLOW_24H"/);
+  assert.match(draw(true, {allowed_until:"2099-01-01T00:00:00Z",source_status:"MISSING"}), /data-decision="REVOKE"/);
+  assert.doesNotMatch(draw(true, {allowed_until:"2000-01-01T00:00:00Z"}), /data-decision="REVOKE"/);
   assert.match(html, /data-file-restore="contained"/);
   assert.match(html, /data-file-delete="contained"/);
   const historyStart = html.indexOf('<details><summary>design.files.resolved');
   assert.ok(html.indexOf('Contained') > historyStart);
   const handled = context.filesMarkup({...data, detections: [data.detections[0], data.detections[2], {state: 'DETECTED', source_status: 'MISSING', detection_name: 'Missing source', detection_id: 'missing'}]});
-  assert.doesNotMatch(handled, /file.protection.review|data-file-quarantine="missing"/);
+  assert.match(handled, /file.protection.review/);
+  assert.doesNotMatch(handled, /data-file-quarantine="missing"/);
+  const review = context.filesMarkup({...data, clamav: {...data.clamav, definitions_state:"CURRENT", database_age_seconds:3},
+    detections:[{state:"RESTORED", restore_staging_path:"/home/review/sample", detection_id:"copy"}]});
+  assert.match(review, /data-file-recheck="\/home\/review\/sample"/);
   assert.match(handled, /SOURCE_MISSING/);
   for (const item of [{state: 'DETECTED', source_status: 'UNKNOWN'}, {state: 'QUARANTINE_FAILED', source_status: 'MISSING'}, {state: 'RESTORED'}, {state: 'RESTORE_FAILED'}, {state: 'DELETE_FAILED'}]) {
     const unresolved = context.filesMarkup({...data, detections: [{...item, detection_name: 'Needs action', detection_id: 'retry'}]});
@@ -1382,8 +1474,40 @@ test("busy buttons keep their original label through repeated refresh requests",
   assert.equal(button.innerHTML, "Refresh");
   assert.equal(button.disabled, false);
   button.disabled = true;
+  context.beginButton(button, "Reading");
+  context.endButton(button);
+  assert.equal(button.disabled, true, "an unavailable action stays unavailable after a refresh");
   context.endButton(button);
   assert.equal(button.disabled, true, "ending an unrelated refresh must not enable an unavailable action");
+});
+
+test("manual refresh feedback expires and yields immediately to another request", () => {
+  const timers = new Set(), classes = new Set();
+  const glyph = {innerHTML:"arrow"};
+  const label = {textContent:"Actualiser", setAttribute(){}, removeAttribute(){}};
+  const button = {
+    dataset:{}, isConnected:true, disabled:false, setAttribute(){}, removeAttribute(){},
+    querySelector: key => key === ".action-icon" ? glyph : label,
+    classList:{contains:k=>classes.has(k),add:k=>classes.add(k),remove:k=>classes.delete(k)},
+    get innerHTML(){return glyph.innerHTML + "/" + label.textContent;},
+    set innerHTML(value){[glyph.innerHTML, label.textContent] = value.split("/");},
+  };
+  const context = vm.createContext({app:{querySelector:()=>button}, icon:k=>k, copy:k=>k,
+    window:{setTimeout(fn){timers.add(fn);return fn;},clearTimeout:fn=>timers.delete(fn)}});
+  vm.runInContext(source.slice(source.indexOf("const refreshFeedback ="),source.indexOf("function setRefreshBusy(")) +
+    source.slice(source.indexOf("function beginButton("),source.indexOf("async function reviewUpdates(")), context);
+  context.confirmRefresh();
+  assert.equal(button.innerHTML, "check/ui.refreshed");
+  [...timers][0]();
+  assert.equal(button.innerHTML, "arrow/Actualiser");
+  context.confirmRefresh();
+  context.beginButton(button, "Lecture");
+  assert.equal(timers.size, 0);
+  assert.equal(label.textContent, "Lecture");
+  context.confirmRefresh();
+  assert.equal(timers.size, 0);
+  context.endButton(button);
+  assert.equal(button.innerHTML, "arrow/Actualiser");
 });
 
 test("disclosure continuity distinguishes identical labels in different applications", () => {
@@ -1538,7 +1662,22 @@ test("updates distinguish incomplete checks, held packages and separate firmware
   }
   const firmware = {category:"firmware",update_available:true};
   const held = {update_available:true,metadata:{compatibility_hold:true}};
-  assert.equal(present({records:[held]}).state,"REVIEW");
+  assert.equal(present({records:[held]}).state,"HELD");
+  const fix = {...held,update_available:false,security_relevance:"SECURITY_FIX"};
+  for (const update_window of ["QUIET","NOTIFY","REVIEW","UNKNOWN",undefined]) {
+    const base = {update_window,records:[fix]};
+    assert.equal(present(base).state, ["QUIET","NOTIFY"].includes(update_window) ? "HELD" : "REVIEW");
+    assert.equal(present({...base,records:[fix,{update_available:true}]}).action,"apply");
+    assert.equal(present({...base,transaction:{phase:"FAILED"}}).state,"FAILED");
+    assert.equal(present({...base,snapshot_error:"timeout"}).state,"DEGRADED");
+    assert.equal(present({...base,transaction:{phase:"READY_TO_RESTART"}}).action,"restart");
+  }
+  const installable = {update_available:true, provider:"DNF5", category:"system"};
+  for (const update_window of ["QUIET","NOTIFY","REVIEW"]) {
+    const ready = present({records:[installable,held],update_window});
+    assert.equal(ready.action,"apply");
+    assert.equal(ready.stateKey,update_window === "REVIEW" ? "updates.phase.review" : "updates.phase.available");
+  }
   assert.equal(present({records:[firmware,held]}).ordinaryCount,0);
   assert.equal(present({records:[firmware,held]}).action,"check");
   assert.equal(present({records:[firmware,{update_available:true}]}).ordinaryCount,1);
@@ -1614,4 +1753,178 @@ test("firmware review is single use and expires on either clock before authoriza
   await Promise.all([c.installFirmware(button),c.installFirmware(button)]);
   assert.deepEqual(calls,[["apply_firmware_update",id]]);
   assert.equal(c.updateCommandBusy,false);
+});
+
+test("remediation requires completion for the selected detection", () => {
+  const ctx = {copy: String};
+  vm.runInNewContext(source.slice(source.indexOf("function requireDetectionResult("), source.indexOf("async function quarantineFileSecurityDetection(")), ctx);
+  for (const state of ["DELETED", "RESTORED", "QUARANTINED"]) {
+    for (const value of [null, {}, {state, detection_id:"other"}, {state:"UNAVAILABLE", detection_id:"a"}, {state:"RESTORE_PENDING", detection_id:"a"}])
+      assert.throws(() => ctx.requireDetectionResult(value, "a", state));
+    ctx.requireDetectionResult({state, detection_id:"a"}, "a", state);
+  }
+});
+
+test("recovery comparison makes conflicts, missing evidence and update review visible", () => {
+  const block = source.slice(source.indexOf("function comparisonMarkup"), source.indexOf("async function comparePoint"));
+  const compare = vm.runInNewContext(block + "\ncomparisonMarkup", {copy:k=>k,esc:k=>k,status:k=>k});
+  const data = {schema:"greyward.recovery.review/v1", automatic_restore:false,requires_reconciliation:true,
+    encrypted_receipt:"MISMATCH", checks:{usb:"CHANGED",dns:"MATCH",network_rules:"<bad>"}};
+  const text = compare(data);
+  for (const key of ["MISMATCH","CHANGED","UNKNOWN","MATCH","warning"]) assert.ok(text.includes("backup.compare."+key));
+  assert.ok(!text.includes("<bad>"));
+  assert.ok(!compare({...data,automatic_restore:true}).includes("compare.MATCH"));
+  assert.match(text,/checkpoint.UNKNOWN/);
+  assert.match(compare({...data,network_checkpoint:"CONFLICT"}),/checkpoint.CONFLICT/);
+  assert.match(compare({...data,network_checkpoint:"MATCH",automatic_restore:true}),/checkpoint.UNKNOWN/);
+});
+
+test("network status expires at its source deadline and rejects future or missing observations", () => {
+  const context = {};
+  vm.runInNewContext(source.slice(source.indexOf("function networkEvidenceDeadline("),
+    source.indexOf("function networkProtectionMarkup(")), context);
+  const now = 1700000000000;
+  const iso = offset => new Date(now + offset).toISOString();
+  const current = {generated_at:iso(-20), fresh_until:iso(5)};
+  assert.equal(context.networkEvidenceDeadline("network",current,now), now + 5);
+  for (const change of [{fresh_until:iso(0)}, {fresh_until:null}, {generated_at:iso(1)}]) {
+    assert.ok(!(context.networkEvidenceDeadline("network",{...current,...change},now) > now));
+  }
+  assert.equal(context.networkEvidenceDeadline("threats",{
+    enabled:true,state:"READY",last_successful_update:iso(-86400000+10)
+  },now),now+10);
+});
+
+test("Feodo refresh errors preserve valid coverage, recover visibly and never extend expiry", () => {
+  const timers = [], reads = [];
+  const c = {window:{setTimeout:(fn,ms)=>timers.push([fn,ms]),clearTimeout:()=>{}},
+    document:{hidden:false}, currentPage:"threats", pageCache:new Map(), assessmentTimer:null,
+    loadPage:route=>reads.push(route), copy:k=>k, esc:String, pageHeader:()=>"", tone:String,
+    localizedTime:String, emptyState:()=>"", actionButton:()=>"", stateLabel:String,
+    networkActionState:{feedback:""}, focusedThreatEventId:null};
+  for (const [start,end] of [["networkEvidenceDeadline","networkProtectionMarkup"],
+    ["threatProtectionMarkup","networkActivityDestination"]]) {
+    vm.runInNewContext(source.slice(source.indexOf("function "+start+"("),source.indexOf("function "+end+"(")), c);
+  }
+  vm.runInNewContext(source.slice(source.indexOf("function armAssessment(")).split("\n}")[0]+"\n}", c);
+  const data = {state:"READY",enabled:true,indicator_count:1,last_error:"private",
+    last_successful_update:new Date().toISOString(),recent_blocked_connections:[],exceptions:[]};
+  c.pageCache.set("threats",{data});
+  assert.match(c.threatProtectionMarkup(data),/feed.ready.*feed.retained/s);
+  assert.doesNotMatch(c.threatProtectionMarkup(data),/private/);
+  c.armAssessment("threats",data);
+  assert.equal(timers.pop()[1],60000);
+  data.last_successful_update = new Date(Date.now()-86400000+3000).toISOString();
+  c.armAssessment("threats",data);
+  assert.ok(timers.pop()[1]<3100);
+  data.state = "STALE";
+  assert.doesNotMatch(c.threatProtectionMarkup(data),/feed.retained/);
+  c.armAssessment("threats",data);
+  timers.pop()[0]();
+  assert.deepEqual(reads,["threats"]);
+  c.armAssessment("threats",data);
+  c.currentPage="files";
+  timers.pop()[0]();
+  assert.equal(reads.length,1);
+});
+
+test("zone change sends only the displayed profile, interface and expected zone", async () => {
+  const commands=[];
+  const now=Date.now();
+  const snapshot={zoneInterface:"wlan0",zoneProfile:"office",expectedZone:"public"};
+  const data={generated_at:new Date(now-1000).toISOString(),fresh_until:new Date(now+25000).toISOString()};
+  const button={isConnected:true, dataset:{zone:"trusted"}, closest:()=>({dataset:snapshot})};
+  const context={
+    pageCache:new Map([["network",{data}]]),currentPage:"network",networkActionState:{},
+    app:{querySelectorAll:()=>[button]}, beginButton(){},setStatus(){},copy:k=>k,
+    invokeBounded:async(command,args)=>{commands.push([command,args]);return {ok:true};},
+    loadPage:async()=>{}
+  };
+  vm.runInNewContext(source.slice(source.indexOf("function networkEvidenceDeadline("),
+    source.indexOf("function networkProtectionMarkup(")) + source.slice(source.indexOf("async function changeZone("),
+    source.indexOf("async function setNetworkRule(")),context);
+  await context.changeZone(button);
+  assert.deepEqual(JSON.parse(JSON.stringify(commands)),[["set_network_trust_zone",{
+    interface:"wlan0",profileUuid:"office",expectedZone:"public",target:"trusted"
+  }]]);
+  data.fresh_until=new Date(now-1).toISOString();
+  await context.changeZone(button);
+  assert.equal(commands.length,1);
+});
+
+test("an update command supersedes old readback, suppresses repeats and releases its controls on failure", async () => {
+  let reply;
+  const button = {isConnected: true, disabled: false}, other = {...button};
+  const context = {
+    currentPage: "updates", requestSequence: 4, document: {hidden: false}, updateRequestBusy: false, updateCommandBusy: false,
+    app: {querySelectorAll: () => [button, other]}, pageCache: new Map(),
+    invokeBounded: () => new Promise(resolve => {reply = resolve;}),
+    beginButton: b => {b.wasDisabled = b.disabled; b.disabled = true;}, endButton: b => {b.disabled = b.wasDisabled;},
+  };
+  vm.runInNewContext(source.slice(source.indexOf("async function refreshUpdates("), source.indexOf("function startUpdatePolling("))
+    + source.slice(source.indexOf("function beginUpdateCommand("), source.indexOf("async function reviewFirmware(")), context);
+  const poll = context.refreshUpdates();
+  const finish = context.beginUpdateCommand(button, "Working");
+  assert.ok(button.disabled && other.disabled);
+  assert.equal(context.beginUpdateCommand(button, "Again"), null);
+  reply({records: []});
+  await poll;
+  assert.equal(context.pageCache.size, 0);
+  finish();
+  assert.ok(!button.disabled && !other.disabled && !context.updateCommandBusy);
+  const frame = {querySelector: () => true}, data = {records: [{name:"Kernel"}], transaction: {phase:"DOWNLOADING", updated_at:1}};
+  context.reviewedFirmware = null;
+  assert.ok(context.retainUpdateView(frame, data, {...data, transaction: {...data.transaction, updated_at:2}}));
+  for (const change of [{records:[]}, {administrator:false}, {transaction:{phase:"FAILED"}}]) {
+    assert.ok(!context.retainUpdateView(frame, data, {...data, ...change}));
+  }
+  context.reviewedFirmware = {offers:[]};
+  assert.ok(!context.retainUpdateView(frame, data, data));
+});
+
+test("a picker result from a previous visit cannot start a scan", async () => {
+  let resolvePicker, starts = 0, requests = 0;
+  const button = {isConnected:true, disabled:false, querySelector:()=>null};
+  const ctx = {requestSequence: 1, fileSecurityState: {}, app: {querySelectorAll:()=>[button]},
+    beginButton: b => {b.disabled = true;}, endButton: b => {b.disabled = false;}, copy: k => k,
+    invokeBounded: () => {requests++; return new Promise(resolve => {resolvePicker = resolve;});},
+    startFileSecurityScan: async () => {starts++;}};
+  vm.runInNewContext(source.slice(source.indexOf("function beginScanChoice("), source.indexOf("async function startFileSecurityScan("))
+    + source.slice(source.indexOf("async function pickAndStartFileSecurityScan("), source.indexOf("async function refreshFileSecurityOperation(")), ctx);
+  const pick = () => ctx.pickAndStartFileSecurityScan("FILE", false, button);
+  const pending = pick();
+  await pick();
+  assert.equal(requests, 1);
+  ctx.requestSequence++;
+  resolvePicker("/tmp/sample");
+  await pending;
+  assert.equal(starts, 0);
+  assert.equal(button.disabled, false);
+  const second = pick();
+  resolvePicker("/tmp/new");
+  await second;
+  assert.equal(starts, 1);
+});
+
+test("an in-place refresh cannot extend the displayed Guard lease", () => {
+  let timer, loading, painted = 0;
+  const ctx = {
+    guardExpiryTimer:null, currentPage:"applications", requestSequence:1,
+    applicationSecurity:{live: evidence=>!!evidence, locksCurrent:()=>false},
+    window:{setTimeout: callback=>{timer=callback;return 1;}, clearTimeout:()=>{timer=null;}},
+    mountPage:(content, options)=>{loading=options.busy && content;}, pageLoading:page=>page, bindPageLinks() {},
+  };
+  vm.runInNewContext(source.slice(source.indexOf("function clearGuardExpiry("), source.indexOf("function armGuardExpiry(")), ctx);
+  const schedule = () => ctx.scheduleGuardExpiry("applications", {coverage:{fresh_until:new Date(Date.now()+220).toISOString()}}, ()=>painted++);
+  schedule();
+  ctx.requestSequence++;
+  timer();
+  assert.equal(loading,"applications");
+  assert.equal(painted,0);
+  schedule();
+  timer();
+  assert.equal(painted,1);
+  schedule();
+  ctx.clearGuardExpiry();
+  assert.equal(timer,null);
 });

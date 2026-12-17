@@ -170,11 +170,18 @@ class ShellRuntime:
             changed = old != shape
             value['revision'] = self.snapshot.get('revision', 0) + int(changed)
             self.snapshot = value
-        if changed or heartbeat:
-            self.service.ShellSummaryChanged(value['revision'])
-            self.router.reconcile(notification_items)
-        if release_collector:
-            self.running = False
+        try:
+            if changed or heartbeat or self.router.pending is True:
+                # A popup can arrive before Notify returns its ID. Signal only
+                # after the native ID and the live view have been paired.
+                try:
+                    self.router.reconcile(notification_items)
+                except Exception:
+                    logging.exception("Desktop notification delivery interrupted")
+                self.service.ShellSummaryChanged(value['revision'])
+        finally:
+            if release_collector:
+                self.running = False
         return False
 
     def trust(self, reference, mode):
@@ -184,10 +191,5 @@ class ShellRuntime:
                 'detail': 'This background request cannot show the USB approval prompt. Use Trust once or Trust always in the GREYWARD taskbar; the device remains blocked until approved.'}
 
     def dispatch(self, current, selected):
-        if selected in {'trust_once', 'trust_always'}:
-            self.trust(current.get('connection_ref', ''), selected.removeprefix('trust_'))
-        elif selected == 'clear_clipboard':
-            self.service.ClearClipboard(current['id'])
-            self.invalidate()
-        elif selected == 'open':
+        if selected == 'open':
             open_route(current.get('route', 'overview'), current.get('incident_ref') or current.get('resource_ref'))

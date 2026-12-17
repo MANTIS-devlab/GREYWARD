@@ -59,7 +59,7 @@
   },
   "cargoLockSha256": "fa1f12761259aa4b4966344c36fe6ea5fb5d07dd639222957f5bd91c9239234a",
   "sourcePatches": {
-    "strata-window-controls.patch": "d62f7d84263394a6fd171bd983e1f4e75b07395e21fa27f0eeb9099138db9094",
+    "strata-window-controls.patch": "3e0f4d8b0278780e31a948e9cb0e197fcc3306d894a24dbf64a83c05819f5dea",
     "strata-native-icons.patch": "38625c585902518115b54cade1d999c25203de8026d4367fc75d76dca5045ea8",
     "strata-preview-mode.patch": "ace83d5be1e2ffc4dc466c89915052daf9c2698baf773b810a81fadfd5385dca",
     "strata-scan-properties.patch": "f4977f92588c63cb502c582a56f5c3403f31397fda67468ef55af3b8a5a63be7"

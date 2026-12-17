@@ -69,9 +69,27 @@ class RecoveryTests(unittest.TestCase):
                 for index in range(4):
                     point = base / f"point-{index}"; point.mkdir(parents=True)
                     (point / "metadata.json").write_text(json.dumps({"id": point.name, "created_at": f"2026-01-0{index + 1}T00:00:00Z", "status": "valid", "snapshots": []}), encoding="utf-8")
-                result = recovery.cleanup()
+                with self.assertRaises(recovery.RecoveryError):
+                    recovery.cleanup()
+                self.assertTrue((base / "point-0").exists())
+                with patch.object(recovery, "_verify_retained_point") as verify:
+                    result = recovery.cleanup()
+                self.assertEqual(verify.call_count, 3)
                 self.assertEqual(len(result["kept"]), 3)
                 self.assertEqual(result["removed"], ["point-0"])
+
+    def test_backup_publish_failure_is_private_and_does_not_leave_temp_files(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "metadata.json"
+            restic_backup.atomic_write(path, {"version":1})
+            self.assertEqual(path.stat().st_mode & 0o077, 0)
+            with patch.object(recovery.os, "replace", side_effect=OSError("disk full")), self.assertRaises(OSError):
+                restic_backup.atomic_write(path, {"version":2})
+            self.assertEqual(json.loads(path.read_text()), {"version":1})
+            self.assertEqual(list(path.parent.iterdir()), [path])
+            with patch("greyward_security_context.durable.sync_directory", side_effect=OSError("sync failed")), self.assertRaises(OSError):
+                restic_backup.atomic_write(path, {"version":3})
+            self.assertEqual(json.loads(path.read_text()), {"version":3})
 
     def test_cleanup_refuses_unsafe_snapshot_metadata(self):
         with tempfile.TemporaryDirectory() as root, patch.object(recovery, "DEFAULT_STATE_DIR", Path(root)):

@@ -4,6 +4,7 @@ import json
 import os
 import threading
 import shutil
+import selectors
 import shlex
 import subprocess
 import time
@@ -15,9 +16,9 @@ import dbus.mainloop.glib
 import dbus.service
 from gi.repository import GLib
 
-from greyward_security_context.update_center import BUS_NAME, OBJECT_PATH, SCHEMA, essential_driver_package_names, load_history, new_operation_id, offline_comment_option, offline_marker_identity, selected_system_provider, snapshot
+from greyward_security_context.update_center import BUS_NAME, OBJECT_PATH, SCHEMA, ResolutionError, goal_options, solve_upgrades, dnf_upgrade_rows, essential_driver_package_names, load_history, new_operation_id, offline_comment_option, offline_marker_identity, selected_system_provider, snapshot
 from greyward_security_context.telemetry import event as telemetry_event
-from greyward_security_context.telemetry import record_event
+from greyward_security_context.telemetry import boot_id as current_boot_id, record_event
 from greyward_security_context import dms_compatibility
 
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "greyward-update-center"
@@ -70,13 +71,6 @@ def default_transaction():
     }
 
 
-def current_boot_id():
-    try:
-        return Path("/proc/sys/kernel/random/boot_id").read_text(encoding="utf-8").strip() or None
-    except OSError:
-        return None
-
-
 def dnf_offline_history_result(operation_id, started_at):
     """Return the matching post-reboot DNF5 history record, if one exists."""
     try:
@@ -97,42 +91,43 @@ def dnf_offline_history_result(operation_id, started_at):
             env={**os.environ, "LC_ALL": "C", "LANG": "C"},
         )
         records = json.loads(completed.stdout) if completed.returncode == 0 else []
-    except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+    except (OSError, subprocess.SubprocessError, ValueError, RecursionError):
         return None
     if not isinstance(records, list):
         return None
     matches = []
     for record in records:
-        if not isinstance(record, dict) or record.get("user_id") != 0:
+        if (not isinstance(record, dict) or type(record.get("user_id")) is not int
+                or record["user_id"] != 0 or type(record.get("start_time")) is not int
+                or record["start_time"] < threshold or not isinstance(record.get("command_line"), str)):
             continue
         try:
-            command = shlex.split(record.get("command_line") or "")
-            if int(record.get("start_time") or 0) < threshold:
-                continue
-        except (TypeError, ValueError):
+            command = shlex.split(record["command_line"])
+        except ValueError:
             continue
         if len(command) < 3 or command[:2] not in ([DNF_CLI, "upgrade"], [DNF_CLI, "do"]):
             continue
         if "--offline" in command and token in command:
+            if type(record.get("id")) is not int or record["id"] <= 0:
+                return None
             matches.append(record)
     return matches[0] if len(matches) == 1 else None
 
 
 def reconcile_completed_restart(value):
     """Finish a changed-boot transaction only with the expected provider evidence."""
-    dnf_expected = any(
+    results = value.get("provider_results")
+    dnf_expected = isinstance(results, list) and any(
         str(item.get("provider") or "").upper() == "DNF5"
         and str(item.get("state") or "").upper() == "SUCCESS"
-        for item in value.get("provider_results") or []
-        if isinstance(item, dict)
+        for item in results if isinstance(item, dict)
     )
     history = dnf_offline_history_result(value.get("id"), value.get("started_at")) if dnf_expected else None
-    if dnf_expected and (history is None or str(history.get("status") or "").lower() != "ok"):
+    if history is None or str(history.get("status") or "").lower() != "ok":
         status = str((history or {}).get("status") or "missing").lower()
         value.update({"phase":"FAILED", "current_item":"The prepared system update could not be verified after restart.", "restart_required":"UNKNOWN", "error":"DNF5 history did not confirm this exact offline operation.", "details":f"DNF5 post-restart history status: {status}.", "finished_at":stamp(), "updated_at":stamp(), "cancellable":False, "boot_id":current_boot_id()})
         return value
-    history_id = history.get("id") if history else None
-    detail = f"GREYWARD observed a new boot and matched successful DNF5 history transaction {history_id}." if history_id is not None else "GREYWARD observed a new boot after the prepared provider update."
+    detail = f"DNF5 confirmed offline transaction {history['id']} after restart."
     value.update({"phase":"COMPLETE", "current_item":"The prepared update restart completed.", "restart_required":"UNKNOWN", "error":None, "details":detail, "finished_at":stamp(), "updated_at":stamp(), "boot_id":current_boot_id()})
     return value
 
@@ -141,28 +136,23 @@ RESTART_NOT_READY = "No verified offline update is ready to restart. Check for u
 
 
 def native_restart_verified(transaction):
-    boot = current_boot_id()
-    expected = transaction.get("restart_marker")
-    providers = transaction.get("provider_results")
-    return bool(
-        boot and transaction.get("boot_id") == boot
-        and transaction.get("id") and transaction.get("operation") in {"apply", "apply_all"}
-        and transaction.get("restart_required") == "REQUIRED"
-        and isinstance(providers, list)
-        and any(isinstance(item, dict) and item.get("provider") == "DNF5" and item.get("state") == "SUCCESS"
-                for item in providers)
-        and expected and expected == offline_marker_identity()
-    )
+    from greyward_security_context.update_center import restart_matches
+    return restart_matches(transaction, current_boot_id(), offline_marker_identity())
 
 
 def reconcile_transaction(value):
     """Reconcile disk state when a new service process starts."""
     phase = value.get("phase")
+    if not isinstance(phase, str):
+        return {**default_transaction(), "phase": "FAILED", "error": "Invalid saved update state."}
     if phase not in ACTIVE_PHASES and phase != "READY_TO_RESTART":
         return value
     stored_boot = value.get("boot_id")
     boot_changed = bool(stored_boot and current_boot_id() and stored_boot != current_boot_id())
-    if phase in {"RESTARTING", "READY_TO_RESTART"} and boot_changed:
+    # The OS may reboot while an independent application provider is still
+    # busy. Only exact root DNF history can complete the earlier transaction.
+    if boot_changed and (phase in {"RESTARTING", "READY_TO_RESTART"}
+                         or value.get("restart_required") == "REQUIRED" and value.get("restart_marker")):
         return reconcile_completed_restart(value)
     if native_restart_verified(value):
         if phase != "READY_TO_RESTART":
@@ -198,18 +188,22 @@ def load_transaction():
             result["phase"] = "FAILED"
             result["progress"] = None
         return result
-    except (OSError, json.JSONDecodeError):
+    except FileNotFoundError:
         return default_transaction()
+    except (OSError, ValueError, RecursionError):
+        return {**default_transaction(), "phase": "FAILED",
+                "error": "Could not read the saved update state. Check for updates again."}
 
 
 def persist_transaction(value):
+    from greyward_security_context.durable import publish_json
     try:
-        TRANSACTION_PATH.parent.mkdir(parents=True, exist_ok=True)
-        temporary = TRANSACTION_PATH.with_suffix(".new")
-        temporary.write_text(json.dumps(value, sort_keys=True, separators=(",", ":")), encoding="utf-8")
-        temporary.replace(TRANSACTION_PATH)
+        publish_json(TRANSACTION_PATH, value)
     except OSError:
-        pass
+        # Keep the live marker and provider result intact. The UI can still
+        # verify a restart, but must disclose that its history may be lost.
+        value["details"] = "Could not save update status. Verify the result in DNF history after restart."
+        value["persistence"] = "UNAVAILABLE"
 
 
 _transaction = load_transaction()
@@ -223,6 +217,9 @@ _cli_process = None
 _cli_process_lock = threading.Lock()
 _last_snapshot = None
 _snapshot_lock = threading.Lock()
+# The collectors also publish history. Serialize collection through cache
+# publication without blocking D-Bus reads on provider subprocesses.
+_collection_lock = threading.Lock()
 _snapshot_refreshing = False
 _snapshot_refreshed_at = 0.0
 SNAPSHOT_TTL = 30.0
@@ -238,6 +235,42 @@ def transaction_copy():
         return dict(_transaction)
 
 
+def visible_transaction():
+    from greyward_security_context.update_center import scheduled_update
+    current = transaction_copy()
+    if current.get("phase") in ACTIVE_PHASES:
+        return current
+    ready = current.get("phase") == "READY_TO_RESTART"
+    if ready and native_restart_verified(current):
+        return current
+
+    # Adopt completed root work even after logout or a lost helper socket.
+    # Keep one local copy so the normal DNF history check runs after reboot.
+    marker = offline_marker_identity()
+    if marker:
+        boot = current_boot_id()
+        receipt = scheduled_update(boot, marker)
+        if receipt:
+            identifier, scheduled = receipt
+            with _transaction_lock:
+                if _transaction != current:
+                    return dict(_transaction)
+                if marker == offline_marker_identity():
+                    _transaction.clear()
+                    _transaction.update(default_transaction(), id=identifier, boot_id=boot,
+                                        operation="scheduled", phase="READY_TO_RESTART",
+                                        started_at=scheduled, finished_at=scheduled,
+                                        restart_marker=marker, restart_required="REQUIRED",
+                                        provider_results=[{"provider": "DNF5", "state": "SUCCESS",
+                                            "reason": "The system prepared an offline update."}])
+                    save_transaction()
+                    return dict(_transaction)
+    if ready:
+        current.update(phase="FAILED", restart_required="UNKNOWN", restart_marker=None,
+                       error=RESTART_NOT_READY, current_item=None, cancellable=False)
+    return current
+
+
 def set_transaction(**values):
     with _transaction_lock:
         previous_phase = _transaction.get("phase")
@@ -250,8 +283,14 @@ def set_transaction(**values):
                 _transaction["current_item"] = None
         _transaction["boot_id"] = current_boot_id()
         _transaction["updated_at"] = stamp()
+        # Progress ticks are transient. Publish phase changes and provider
+        # evidence durably before emitting the corresponding desktop signal.
+        if (phase != previous_phase or _transaction.get("persistence") == "UNAVAILABLE"
+                or values.keys() - {"progress", "processed", "total", "downloaded",
+                                    "download_total", "current_item"}):
+            _transaction.pop("persistence", None)
+            save_transaction()
         value = dict(_transaction)
-        save_transaction()
     if value.get("phase") != previous_phase and value.get("id"):
         phase = str(value.get("phase") or "UNKNOWN").upper()
         partial = phase == "COMPLETE" and any(
@@ -283,19 +322,12 @@ def set_transaction(**values):
     return value
 
 
-def dnf_options(**values):
-    return dbus.Dictionary(values, signature="sv")
-
-
 def native_session():
     global _native_bus, _native_root, _native_session, _native_session_path
     # Use the same selected desktop hold as the fixed privileged helper.
     # Read/validate it even when reusing a session; invalid policy fails closed.
     held = dms_compatibility.constraints()
-    options = dnf_options()
-    if held:
-        options["config"] = dbus.Dictionary(
-            {"excludepkgs": ",".join(sorted(held))}, signature="ss")
+    options = goal_options(held)
     with _native_lock:
         if _native_session is not None:
             return _native_session
@@ -339,25 +371,48 @@ def run_privileged_update(operation_id, *, system=False, system_flatpak=False, d
     return run_privileged_action(command, timeout)
 
 
+class AuthorizationCancelled(RuntimeError):
+    """The user dismissed the prompt before the provider started."""
+
+
+def provider_lines(pipe, deadline):
+    """Wait for actual bytes, including when a helper stalls mid-line."""
+    pending = b""
+    with selectors.DefaultSelector() as selector:
+        selector.register(pipe, selectors.EVENT_READ)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not selector.select(remaining):
+                raise RuntimeError("The privileged update action timed out.")
+            chunk = os.read(pipe.fileno(), 16384)
+            if not chunk:
+                if pending:
+                    yield pending.decode("utf-8", errors="replace")
+                return
+            *lines, pending = (pending + chunk).split(b"\n")
+            if len(pending) > 65536 or any(len(line) > 65536 for line in lines):
+                raise RuntimeError("The update helper returned an oversized message.")
+            for line in lines:
+                yield line.decode("utf-8", errors="replace")
+
+
 def run_privileged_action(command, timeout):
     global _cli_process
     env = os.environ.copy()
     env["LC_ALL"] = "C"
     env["LANG"] = "C"
     try:
-        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env, bufsize=1)
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, bufsize=0)
     except OSError as error:
         raise RuntimeError(f"The privileged update action could not start: {type(error).__name__}.") from error
     with _cli_process_lock:
         _cli_process = process
     diagnostics = []
+    started = False
     completion = None
     try:
         deadline = time.monotonic() + timeout
-        for line in process.stdout:
-            if time.monotonic() > deadline:
-                process.kill()
-                raise RuntimeError("The privileged update action timed out.")
+        for line in provider_lines(process.stdout, deadline):
             value = None
             try:
                 candidate = json.loads(line)
@@ -369,8 +424,9 @@ def run_privileged_action(command, timeout):
                 diagnostics.append(line.strip())
                 diagnostics = diagnostics[-40:]
                 continue
+            started = True
             event = value.get("greyward_update_event")
-            if event == "phase" and value.get("phase") in {"CHECKPOINTING", "PREPARING_RESTART", "UPDATING_APPLICATIONS", "UPDATING_FIRMWARE"}:
+            if event == "phase" and value.get("phase") in {"RESOLVING", "DOWNLOADING", "VERIFYING", "CHECKPOINTING", "PREPARING_RESTART", "UPDATING_APPLICATIONS", "UPDATING_FIRMWARE"}:
                 set_transaction(phase=value["phase"], current_item=str(value.get("message") or "The update is in progress."), progress=None)
             elif event == "recovery":
                 point = value.get("recovery_point") or {}
@@ -379,17 +435,36 @@ def run_privileged_action(command, timeout):
             elif event == "provider":
                 results = list(transaction_copy().get("provider_results") or [])
                 results.append({key: value.get(key) for key in ("provider", "state", "reason")})
-                set_transaction(provider_results=results)
+                # Persist the verified DNF outcome before another provider can
+                # block, time out or lose its session. Never enable restart here.
+                marker = value.get("restart_marker")
+                if (value.get("provider") == "DNF5" and value.get("state") == "SUCCESS"
+                        and marker and marker == offline_marker_identity()):
+                    set_transaction(provider_results=results, restart_marker=marker, restart_required="REQUIRED")
+                else:
+                    set_transaction(provider_results=results)
             elif event == "complete":
                 completion = value
-        process.wait(timeout=max(1, int(deadline - time.monotonic())))
+        process.wait(timeout=max(0, deadline - time.monotonic()))
+    except Exception:
+        # Only the local client belongs to us. The system service has its
+        # own transaction lock and deadline, including during disconnects.
+        try:
+            process.kill()
+            process.wait(timeout=2)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        raise
     finally:
+        process.stdout.close()
         with _cli_process_lock:
             if _cli_process is process:
                 _cli_process = None
     if process.returncode != 0:
-        if process.returncode in (126, 127):
-            raise RuntimeError("Authorization was cancelled or unavailable. No privileged update was started.")
+        if not started and process.returncode == 126:
+            raise AuthorizationCancelled("Authorization cancelled. No privileged update was started.")
+        if not started and process.returncode == 127:
+            raise RuntimeError("Authorization unavailable or denied. No privileged update was started.")
         detail = " ".join(item for item in diagnostics[-8:] if item)[-1000:]
         raise RuntimeError(detail or f"The native update provider exited with status {process.returncode}.")
     if completion is None:
@@ -524,8 +599,10 @@ def make_summary(items):
         if index < 30:
             summary["preview"].append({key: info.get(key) for key in ("name", "full_nevra", "action", "reason", "download_size", "install_size", "repo_id")})
     try:
-        records = snapshot().get("records", [])
-        summary["security_updates"] = len({item.get("name") for item in records if item.get("security_relevance") == "SECURITY_FIX"})
+        records = collect_snapshot().get("records", [])
+        summary["security_updates"] = len({item.get("name") for item in records
+                                           if item.get("security_relevance") == "SECURITY_FIX"
+                                           and item.get("update_available") is True})
     except Exception:
         pass
     return summary
@@ -556,13 +633,9 @@ def cli_upgrade_items():
         detail = (completed.stderr or completed.stdout or "dnf5 update check failed.").strip()[:240]
         raise RuntimeError(detail)
     try:
-        value = json.loads(completed.stdout)
-    except json.JSONDecodeError as error:
+        items = dnf_upgrade_rows(json.loads(completed.stdout), completed.returncode)
+    except (ValueError, TypeError) as error:
         raise RuntimeError("dnf5 returned malformed update data") from error
-    upgrades = value.get("upgrades") if isinstance(value, dict) else None
-    if not isinstance(upgrades, list):
-        raise RuntimeError("dnf5 returned no upgrade list")
-    items = [item for item in upgrades if isinstance(item, dict)]
     items.extend({
         "name": package,
         "action": "install",
@@ -580,23 +653,19 @@ def resolve_cli_worker():
             set_transaction(phase="COMPLETE", summary=summary, current_item=None, progress=None, error=None, details=None, finished_at=stamp())
         else:
             set_transaction(phase="RESOLVED", summary=summary, current_item=None, progress=None, error=None, details="Resolved through the dnf5 command-line backend.")
-        request_snapshot_refresh(force=True)
     except Exception as error:
         set_transaction(phase="FAILED", error="DNF5 could not resolve the update.", details=str(error), finished_at=stamp())
 
 
 def resolve_native_goal(session):
-    """Resolve a fresh DNF5 goal in the session that will execute it."""
-    driver_packages = essential_driver_package_names()
-    if driver_packages:
-        session.install(driver_packages, dnf_options(interactive=dbus.Boolean(False)), dbus_interface=f"{DNF_BUS}.rpm.Rpm", timeout=DNF_DBUS_TIMEOUT)
-    session.upgrade(["*"], dnf_options(interactive=dbus.Boolean(False)), dbus_interface=f"{DNF_BUS}.rpm.Rpm", timeout=DNF_DBUS_TIMEOUT)
-    items, result = session.resolve(dnf_options(allow_erasing=dbus.Boolean(False), interactive=dbus.Boolean(False)), dbus_interface=f"{DNF_BUS}.Goal", timeout=DNF_DBUS_TIMEOUT)
-    if int(result) == 0:
-        return items, None
+    """Resolve only. Authorization and execution belong to the system worker."""
+    try:
+        return solve_upgrades(session, essential_driver_package_names(), DNF_DBUS_TIMEOUT), None
+    except ResolutionError:
+        pass
     problems = session.get_transaction_problems_string(dbus_interface=f"{DNF_BUS}.Goal", timeout=DNF_DBUS_TIMEOUT)
     detail = problems if isinstance(problems, str) else "; ".join(str(item) for item in problems)
-    return None, detail
+    return None, detail or "DNF5 rejected the transaction."
 
 
 def resolve_worker():
@@ -605,6 +674,16 @@ def resolve_worker():
         set_transaction(backend="dnf5daemon")
         items, detail = resolve_native_goal(session)
         if detail is not None:
+            # An unrelated provider can still proceed. A hard DNF failure
+            # never authorizes RPMs, and is retained in the provider result.
+            data = collect_snapshot()
+            records = data.get("records", [])
+            if (not provider_has_actionable_update(records, "system")
+                    and provider_has_actionable_update(records, "application")):
+                set_transaction(phase="RESOLVED", error=None, current_item=None,
+                                provider_results=[{"provider": "DNF5", "state": "DEGRADED",
+                                                   "reason": detail[:240]}])
+                return
             set_transaction(phase="FAILED", error="DNF5 could not resolve the update.", details=detail, finished_at=stamp())
             return
         summary = make_summary(items)
@@ -619,6 +698,29 @@ def resolve_worker():
         set_transaction(phase="FAILED", error="DNF5 could not resolve the update.", details=str(error), finished_at=stamp())
     except Exception as error:
         set_transaction(phase="FAILED", error="DNF5 could not resolve the update.", details=str(error), finished_at=stamp())
+    finally:
+        close_native_session()
+
+
+def flatpak_readback_complete(reviewed, readback, scope):
+    """Absence from a new inventory is not evidence that an app was updated."""
+    def references(records, actionable):
+        refs = set()
+        for item in records:
+            metadata = item.get("metadata") or {}
+            if item.get("category") != "application" or metadata.get("scope") != scope:
+                continue
+            if item.get("update_available") is not actionable:
+                continue
+            ref = tuple(metadata.get(key) for key in ("app_id", "arch", "branch", "remote"))
+            ref += (metadata.get("target_commit" if actionable else "active_commit"),)
+            if not all(isinstance(part, str) and part for part in ref):
+                return set()
+            refs.add(ref)
+        return refs
+
+    expected = references(reviewed, True)
+    return bool(expected) and expected <= references(readback, False)
 
 
 def run_optional_provider_updates(data, initial_results=None, privileged_plan=None):
@@ -658,11 +760,11 @@ def run_optional_provider_updates(data, initial_results=None, privileged_plan=No
             results.append({"provider": provider, "state": "UNAVAILABLE", "reason": "The privileged provider plan was not available."})
     results.append({"provider": "freshclam/ClamAV", "state": "SKIPPED", "reason": "No actionable database update was reported."})
     try:
-        readback = snapshot()
+        verify_apps = any(item.get("state") == "SUCCESS" and item.get("provider") in
+                          {"Flatpak (system)", "Flatpak (user)"} for item in results)
+        readback = collect_snapshot() if verify_apps else None
     except Exception:
         readback = None
-    if readback is not None:
-        cache_snapshot(readback)
     checked_providers = {
         "Flatpak (user)": ("Flatpak", "application", "user"),
         "Flatpak (system)": ("Flatpak", "application", "system"),
@@ -680,11 +782,18 @@ def run_optional_provider_updates(data, initial_results=None, privileged_plan=No
         elif provider_has_actionable_update(readback.get("records", []), category, scope):
             result.update(state="DEGRADED", verification="UPDATES_REMAIN",
                           reason="The provider still reports an available update after the operation.")
+        elif not flatpak_readback_complete(records, readback.get("records", []), scope):
+            result.update(state="DEGRADED", verification="UNAVAILABLE",
+                          reason="The reviewed applications could not all be confirmed after the update.")
         else:
             result["verification"] = "VERIFIED"
     current = transaction_copy()
     dnf_ready = native_restart_verified({**current, "provider_results": results})
-    if current.get("restart_required") == "REQUIRED" and not dnf_ready:
+    failure = next((r for r in results if r.get("provider") == "DNF5" and r.get("state") == "DEGRADED"), None)
+    if failure and not dnf_ready:
+        value = set_transaction(provider_results=results, phase="FAILED", restart_required="UNKNOWN",
+                                current_item=None, progress=None, error=failure["reason"], finished_at=stamp())
+    elif current.get("restart_required") == "REQUIRED" and not dnf_ready:
         value = set_transaction(provider_results=results, phase="FAILED", restart_required="UNKNOWN",
                                 error=RESTART_NOT_READY, finished_at=stamp())
     else:
@@ -705,19 +814,38 @@ def provider_has_actionable_update(records, category, scope=None):
 
 
 def cache_snapshot(value):
-    global _last_snapshot, _snapshot_refreshed_at, _snapshot_refreshing
+    global _last_snapshot, _snapshot_refreshed_at
     with _snapshot_lock:
         _last_snapshot = value
         _snapshot_refreshed_at = time.monotonic()
-        _snapshot_refreshing = False
+
+
+def collect_snapshot(*, background=False):
+    with _collection_lock:
+        if background and transaction_copy().get("phase") in ACTIVE_PHASES:
+            return None
+        try:
+            value = snapshot()
+        except Exception as error:
+            # Never serve stale actionable rows or stale AVAILABLE states,
+            # including through GetProviderStatus, which omits snapshot_error.
+            value = pending_snapshot()
+            value["snapshot_error"] = str(error)[:240] or type(error).__name__
+            for provider in value["providers"].values():
+                provider.update(state="DEGRADED", reason="Update check failed. Check again.")
+            cache_snapshot(value)
+            if background:
+                return None
+            raise
+        cache_snapshot(value)
+        return value
 
 
 def apply_all_worker():
     """Apply one reviewed provider plan with at most one Polkit prompt."""
     try:
         set_transaction(backend="native-provider-helper", phase="RESOLVING", current_item="Confirming the reviewed provider plan.", error=None, details=None, provider_results=[])
-        data = snapshot()
-        cache_snapshot(data)
+        data = collect_snapshot()
         records = data.get("records", [])
         system_name, _collector = selected_system_provider()
         system = system_name == "DNF5" and provider_has_actionable_update(records, "system")
@@ -735,11 +863,11 @@ def apply_all_worker():
                 transaction_copy().get("id"),
                 system=plan["system"],
                 system_flatpak=plan["system_flatpak"],
-                driver_packages=essential_driver_package_names() if plan["system"] else [],
+                driver_packages=essential_driver_package_names(records) if plan["system"] else [],
             )
             results = list(completion.get("provider_results") or [])
             point = completion.get("recovery_point") or {}
-            details = "The reviewed privileged providers completed through one authenticated transaction."
+            details = "See individual provider results for this update."
             if completion.get("optional_repo_skipped"):
                 details += " The optional OpenH264 repository was unavailable; its codec packages were deferred."
             set_transaction(
@@ -747,12 +875,20 @@ def apply_all_worker():
                 restart_marker=completion.get("restart_marker"),
                 recovery_point_id=point.get("id") or transaction_copy().get("recovery_point_id"),
                 recovery_point_status="VALID" if point.get("status") == "valid" else transaction_copy().get("recovery_point_status"),
-                restart_required="REQUIRED" if plan["system"] else transaction_copy().get("restart_required", "UNKNOWN"),
+                restart_required="REQUIRED" if completion.get("restart_marker") else "UNKNOWN",
                 details=details,
             )
         return run_optional_provider_updates(data, initial_results=results, privileged_plan=plan)
+    except AuthorizationCancelled as error:
+        set_transaction(phase="CANCELLED", error=None, details=str(error), current_item=None,
+                        progress=None, finished_at=stamp())
     except Exception as error:
-        set_transaction(phase="FAILED", error="The update was not completed.", details=str(error), finished_at=stamp())
+        if native_restart_verified(transaction_copy()):
+            set_transaction(phase="READY_TO_RESTART", error=None,
+                            details="System update prepared. Application updates were interrupted. Check them again after restart.",
+                            finished_at=stamp())
+        else:
+            set_transaction(phase="FAILED", error="The update was not completed.", details=str(error), finished_at=stamp())
 
 
 
@@ -762,7 +898,7 @@ def firmware_worker(review_id):
         set_transaction(phase="COMPLETE", current_item=None, progress=None, finished_at=stamp(),
                         provider_results=completion.get("provider_results") or [])
     except RuntimeError as error:
-        cancelled = str(error).startswith("Authorization was cancelled or unavailable.")
+        cancelled = isinstance(error, AuthorizationCancelled)
         set_transaction(phase="CANCELLED" if cancelled else "FAILED", current_item=None,
                         error=None if cancelled else "The firmware update could not be completed.",
                         details=str(error), finished_at=stamp())
@@ -805,7 +941,9 @@ def restart_worker(operation_id):
 
 
 def start_operation(operation):
-    current = transaction_copy()
+    # A restart must use the exact claim already displayed, never silently
+    # switch to a newer operation when processing the button click.
+    current = transaction_copy() if operation == "reboot" else visible_transaction()
     if operation == "cancel" and current.get("phase") in ACTIVE_PHASES:
         if current.get("cancellable") is not True:
             return current
@@ -817,7 +955,9 @@ def start_operation(operation):
         except Exception:
             return current
         return set_transaction(phase="CANCELLED", error=None, details=None, finished_at=stamp(), cancellable=False)
-    if current.get("phase") in ACTIVE_PHASES:
+    if current.get("phase") in ACTIVE_PHASES or (
+            operation != "reboot" and current.get("phase") == "READY_TO_RESTART"
+            and native_restart_verified(current)):
         return current
     if operation == "resolve":
         value = set_transaction(id=new_operation_id(), operation=operation, phase="RESOLVING", summary=None, progress=None, current_item="Resolving Fedora updates.", error=None, details=None, recovery_point_id=None, recovery_point_status=None, provider_results=[], downloaded=0, download_total=0, processed=0, total=0, restart_required="UNKNOWN", restart_marker=None, started_at=stamp(), finished_at=None, cancellable=False)
@@ -868,7 +1008,7 @@ class UpdateCenter(dbus.service.Object):
     def ApplyFirmwareUpdate(self, review_id, sender=None):
         from greyward_security_context.firmware_update import REVIEW_ID
         uid = self.firmware_uid(sender)
-        current = transaction_copy()
+        current = visible_transaction()
         if current.get("phase") in ACTIVE_PHASES | {"READY_TO_RESTART"}:
             return json.dumps({**current, "error": "Finish the current update before installing firmware."})
         if not REVIEW_ID.fullmatch(str(review_id)) or self.firmware_reviews.pop((uid, str(review_id)), 0) <= time.monotonic():
@@ -884,7 +1024,7 @@ class UpdateCenter(dbus.service.Object):
     @dbus.service.method(BUS_NAME, in_signature="", out_signature="s")
     def GetSnapshot(self):
         value = read_snapshot()
-        value["transaction"] = transaction_copy()
+        value["transaction"] = visible_transaction()
         return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
     @dbus.service.method(BUS_NAME, in_signature="", out_signature="s")
@@ -899,12 +1039,12 @@ class UpdateCenter(dbus.service.Object):
     def CheckForUpdates(self):
         request_snapshot_refresh(force=True)
         value = read_snapshot()
-        value["transaction"] = transaction_copy()
+        value["transaction"] = visible_transaction()
         return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
     @dbus.service.method(BUS_NAME, in_signature="", out_signature="s")
     def GetTransactionStatus(self):
-        return json.dumps(transaction_copy(), sort_keys=True, separators=(",", ":"))
+        return json.dumps(visible_transaction(), sort_keys=True, separators=(",", ":"))
 
     @dbus.service.method(BUS_NAME, in_signature="", out_signature="s")
     def UpdateAll(self):
@@ -956,26 +1096,12 @@ def pending_snapshot():
 
 
 def refresh_snapshot_worker():
-    global _last_snapshot, _snapshot_refreshing, _snapshot_refreshed_at
-    if transaction_copy().get("phase") in ACTIVE_PHASES:
-        with _snapshot_lock:
-            _snapshot_refreshing = False
-        return
+    global _snapshot_refreshing
     try:
-        value = snapshot()
-    except Exception as error:
+        collect_snapshot(background=True)
+    finally:
         with _snapshot_lock:
-            value = _last_snapshot or pending_snapshot()
-            value = dict(value)
-            value["snapshot_error"] = str(error)[:240]
-            _last_snapshot = value
-            _snapshot_refreshed_at = time.monotonic()
             _snapshot_refreshing = False
-        return
-    with _snapshot_lock:
-        _last_snapshot = value
-        _snapshot_refreshed_at = time.monotonic()
-        _snapshot_refreshing = False
 
 
 def request_snapshot_refresh(force=False):

@@ -36,3 +36,13 @@ class ApplicationCatalogTests(unittest.TestCase):
             query.assert_not_called()
 
 if __name__=='__main__':unittest.main()
+
+
+class IdentityTests(unittest.TestCase):
+    def test_versioned_runtime_and_sandbox_identity_are_not_app_grants(self):
+        from greyward_security_context.process_identity import shared_runtime, grant_generation
+        for name in ('python3.15', 'bash', 'node22', 'bwrap', 'electron-37', 'php8.4', 'wine64'):
+            self.assertTrue(shared_runtime(name))
+            self.assertIsNone(launch_target('/usr/bin/' + name)[0])
+        self.assertFalse(shared_runtime('shutter'))
+        self.assertIsNone(grant_generation('/usr/bin/bash'))

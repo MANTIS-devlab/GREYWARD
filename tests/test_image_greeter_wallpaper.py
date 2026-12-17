@@ -61,13 +61,14 @@ class GreeterWallpaperTests(unittest.TestCase):
                 vendor.write_text('Microsoft Virtual Machine' if virtual else 'Physical hardware')
                 dri = root/'dev/dri'
                 dri.mkdir(parents=True)
+                (dri/"card0").symlink_to("/dev/null")
                 if render_node:
                     (dri/'renderD128').touch()
                 capture = root/'capture'
                 capture.write_text('#!/usr/bin/python3\nimport os,json\nprint(json.dumps({k:os.environ.get(k) for k in ' + repr(keys) + '}))\n')
                 capture.chmod(0o755)
                 fixture = wrapper.replace('/sys/', str(root/'sys')+'/').replace('/dev/dri/', str(dri)+'/').replace('/usr/bin/dms-greeter', str(capture))
-                result = subprocess.run(['sh', '-eu', '-c', fixture], check=True, capture_output=True,
+                result = subprocess.run(['sh', '-eu', '-c', fixture], check=True, capture_output=True, timeout=5,
                                         text=True, env={**os.environ, **{key: 'old-override' for key in keys}})
                 observed = json.loads(result.stdout)
                 if virtual or not render_node:

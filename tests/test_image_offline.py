@@ -256,6 +256,35 @@ rpm_query() {
         self.assertNotIn('install -D -m 0644 \"$stage/security-context/', source)
         self.assertIn('rpm -qf /usr/lib/systemd/user/greyward-security-context-user.service', source)
 
+    @unittest.skipUnless(shutil.which("bash"), "requires Bash")
+    def test_only_enabled_freshclam_dns_retry_is_deferred(self):
+        script = ROOT / "environment/production/production-acceptance.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            ctl = Path(tmp) / 'systemctl'
+            ctl.write_text('#!/bin/sh\ncase "$1" in is-enabled) exit "$ENABLED";; show) echo "$STATE";; *) exit 1;; esac\n')
+            ctl.chmod(0o755)
+            def run(state, enabled=0):
+                return subprocess.run(['bash', str(script), '--freshclam-dns-retry'],
+                    env=dict(os.environ, PATH=tmp + os.pathsep + os.environ['PATH'],
+                             STATE=state, ENABLED=str(enabled)), capture_output=True).returncode
+            state = ("ActiveState=activating\nSubState=auto-restart\nResult=exit-code\n"
+                     "Restart=on-failure\nRestartUSec=2min\nExecStartPre={ path=/usr/bin/sh ; "
+                     "argv[]=getent ahosts database.clamav.net || echo FreshClam mirror DNS unavailable"
+                     " ; code=exited ; status=1 }")
+            self.assertEqual(run(state), 0)
+            self.assertNotEqual(run(state, 1), 0)
+            journal = Path(tmp) / 'journalctl'
+            journal.write_text('#!/bin/sh\ncase "$*" in *"_SYSTEMD_UNIT=clamav-freshclam.service _SYSTEMD_INVOCATION_ID='
+                               + '1' * 32 + '") echo "FreshClam mirror DNS unavailable; retrying in two minutes";; *) exit 1;; esac\n')
+            journal.chmod(0o755)
+            reloaded = state.replace('code=exited ; status=1', 'code=(null) ; status=0/0')
+            self.assertEqual(run(reloaded + '\nInvocationID=' + '1' * 32), 0)
+            self.assertNotEqual(run(reloaded + '\nInvocationID=' + '2' * 32), 0)
+            for original, invalid in [('status=1', 'status=0'), ('auto-restart', 'dead'),
+                                      ('exit-code', 'signal'), ('getent', 'other'),
+                                      ('on-failure', 'no'), ('2min', 'infinity')]:
+                self.assertNotEqual(run(state.replace(original, invalid)), 0, original)
+
     def test_firstboot_starts_security_provider_services_before_acceptance(self):
         provision = (ROOT / "environment/production/provision.sh").read_text()
         acceptance = (ROOT / "environment/production/production-acceptance.sh").read_text()
@@ -631,8 +660,9 @@ rpm_query() {
         release = lambda content: next(int(line.split()[1].split("%")[0])
                                       for line in content.splitlines() if line.startswith("Release:"))
         candidate = json.loads((ROOT / "environment/production/dms-fedora45-release.json").read_text())
-        predecessor = int(candidate["candidatePackages"]["enrollment"].rsplit("-", 1)[1])
-        self.assertGreater(release(spec), predecessor)
+        # Keep the pre-recovery floor independent of the current candidate.
+        self.assertGreater(release(spec), 126)
+        self.assertEqual(candidate["candidatePackages"]["enrollment"], f"0.1.0-{release(spec)}")
         self.assertIn(f"Requires: greyward-application-security-experimental = 0.1.0-{release(appsec_spec)}%{{?dist}}", spec)
 
     def test_files_is_a_first_party_offline_package_and_desktop_default(self):

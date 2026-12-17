@@ -1,7 +1,7 @@
 {
   "schema": "greyward.dms-release/v1",
   "status": "physical-migration-test-not-release-accepted",
-  "releaseId": "v2.0.0-9",
+  "releaseId": "v2.0.0-12",
   "dms": {
     "tag": "v2.0.0",
     "commit": "9b413296b16721f7679fb62e624cb1ed2433fa58",
@@ -55,7 +55,18 @@
       "make-1:4.4.1-13.fc45.x86_64",
       "rpm-build-6.1.0-1.fc45.x86_64"
     ],
-    "goVersion": "go version go1.27.3 linux/amd64"
+    "goVersion": "go version go1.27.3 linux/amd64",
+    "cardUpdate": {
+      "baseReleaseId": "v2.0.0-9",
+      "baseRpmSha256": "e2c0e75aaae3a73666e7ec976551f06731b556e8a96c2f82ea615eb5ac52149c",
+      "baseShellSha256": "629f35ee86a8cca227eb8a6b886df320bf2c06ab712983cf56119d251b1d5c8b",
+      "requiresProtectedMigration": true,
+      "executables": {
+        "binarySha256": "0eb5a9b5bdcd16882b41f8bdf03a37bcbb9f6a8d7723e2b0f0640aada0d0f532",
+        "usbguardApprovalSha256": "0fac106fda2c6a3c9c1ceb3e00f9dc80ee3bce988aa7fedc7683150dc5be685b",
+        "usbguardAuthApprovalSha256": "27d8063b1f43ef8003b235cb62b958dbd0a6449d6dd1ab1f17737b439a7dbe8e"
+      }
+    }
   },
   "compatibility": {
     "quickshell": "0.3.2-4.fc45",
@@ -153,11 +164,32 @@
       "preimages": {
         "DCommon/Widgets/DSparkline.qml": "ba7452ae3181d298ab59fa695464b354bcfc1a2e00eb3e08e627b4e98f398f18"
       }
+    },
+    {
+      "file": "greyward-security-cards.patch",
+      "sha256": "e3d3a691c2ffc6a5a8b80327907c5d8838086dce4c9876bddcd6abc1bc9c44e9",
+      "reason": "Render matched Security Context events through the existing DMS popup manager.",
+      "preimages": {
+        "Modules/Notifications/Popup/NotificationPopup.qml": "9992d6c4c918b053e991d0b5189c25802f248100e468d57149e49178f25072c4"
+      }
+    },
+    {
+      "file": "greyward-screen-return.patch",
+      "sha256": "7efe20cb89988baf50accfd0cf201e4a33d1bb7442822574066f62ec2e576615",
+      "reason": "Exclude placeholder screens, retire stale surface work and preserve usable outputs on profile mismatch.",
+      "preimages": {
+        "Common/ShellLayout.qml": "2e29fa702e4c0818fffd2997ccdda43b58c45bd9694c852215ae75a25bbbe2af",
+        "Modules/DBar/DBarBody.qml": "36f54444a991b6083c95241baca32a4c3dfbc055661ad023fef5766502714b11",
+        "ShellCore.qml": "8fe0e78c8f8b2fc390bb126802ea055e049ad74ddf0c3fea29afafbb0f2ada69",
+        "Common/OutputModel.js": "2fa34beafedce6480c0676f18203f09c087b5ef4540bcbb5a6dc2cf31ff98f75",
+        "Modules/Settings/DisplayConfig/DisplayConfigState.qml": "f3948dbeea05c16486ee878d5404247c2d338e8c7a63b4d477d1110e6a49c4d2",
+        "Common/DeferredAction.qml": "5f82c1f7cf01e83bff071e0d7ea13e1f57c8a402d696dc1742b31398fbefc890"
+      }
     }
   ],
   "shell": {
-    "sha256": "629f35ee86a8cca227eb8a6b886df320bf2c06ab712983cf56119d251b1d5c8b",
-    "patchedFiles": 12,
+    "sha256": "93ec57fd1850a07c3e834d8c9b64f6e565435f1d02b4c457b05cc03c2c3039a6",
+    "patchedFiles": 19,
     "qmlFiles": 987,
     "commonQmlFiles": 160,
     "commonFiles": 249
@@ -198,7 +230,7 @@
   "shellAdditions": {
     "files": {
       "Modules/Settings/GreywardManagedTab.qml": "929bb847eb6a6ac961c2333d8738a11112dac32d45cebbf02091a620dda35ae4",
-      "assets/greyward-settings.svg": "e88d8d47663ffd5ab5929aecc39f8d53fabec67aa416f89709afc19703af908b"
+      "assets/greyward-settings.svg": "5edbddd2a788206543218d37dad6131376bd9b5ec07c870a093db9033addb615"
     }
   },
   "firstPartyDirectory": "environment/session/dms-2.0-plugins",
@@ -211,41 +243,61 @@
     "greywardNetworkTraffic/plugin.json": "c3ef9f4ef2f174d152f60d9a7006c6d26b73618c35332d03f76f064f8dedee4d",
     "greywardProtection/Card.qml": "7e85ec772ee6e9a8c41fbc9e89dcf97bdbab2ca8ad6569cecfe7ce96432f679a",
     "greywardProtection/plugin.json": "b952bf2b993a20dde27750f5cd6e36ac11b8ddff0c6698c8106dbaedf9bfcc19",
-    "greywardPublicIp/PublicIpWidget.qml": "d8a5e7d1fc73195e024324f2cf980ed4ef4125adff9539ea8244605c26ee2df0",
-    "greywardPublicIp/plugin.json": "96791222834499c8c54e57caf24196283c94692f22eb0c5a7bb38de551d2fb61",
-    "greywardSecure/SecureWidget.qml": "73618093654f58efa8b2b7a412b29fc3ad26c7f3749d8768b52597449057ad76",
-    "greywardSecure/SecurityClient.qml": "357c8179bf85e9f624720d8cd5dfa0fd1c4a34ff22f2dbde04a00028a8b8d6ba",
+    "greywardPublicIp/CountryFlags.js": "19e5e788c065a61f5e90561eb8d1532413f09058ebfb39f22203d7a5c5c2331c",
+    "greywardPublicIp/PublicIpWidget.qml": "9901ac814bf0dfa341b3f9dc3718c2742eac48616cfa2845ec21c95dd70819b8",
+    "greywardPublicIp/plugin.json": "864ce1accdb547094c22fe488557a88338cf61b74c5e53a4b6ec7b60df428f33",
+    "greywardSecure/SecureWidget.qml": "13f44315d586eb48d5eb36f041f3412d11e89b55daf43f014f8141861e8e817d",
+    "greywardSecure/SecurityClient.qml": "4584ec7640caecb0d49a1fe27996a4c33c2dd4fb971eba48c538827ddf8e9254",
     "greywardSecure/SecurityLauncher.qml": "a58f1d655b21191cf0f309326f4005ca700907a9117a8c0342f34d901b3266f7",
-    "greywardSecure/SecurityTab.qml": "df5320df4763d5ed5dd01fd8868e6bd7afc38828ec18d8e7a82e66594ef5e5fe",
+    "greywardSecure/SecurityNotice.qml": "8f5f093da26b83591bca4b1c6c5b4a7b4b1d04970b10f526934580c99ce142e3",
+    "greywardSecure/SecuritySeal.qml": "cdf2e5be9e18c6be8d807acc497b38a7e91636ab2e31ee314be13efce5c22e75",
+    "greywardSecure/SecurityTab.qml": "e20cf87bf8447f19636208214b61bb5cf03eb31fe21bccb0bd70fbbaecb73e50",
+    "greywardSecure/SecurityViewport.qml": "1b5110666c39429012fe6e9968d40542f2aecea11b9f4d76cd5a38ef7f477557",
     "greywardSecure/StatePalette.js": "a575b3ddcccb9e2a756891bf524d81319a89afc590dfc455905d8ec1989dbbff",
-    "greywardSecure/StatusModel.js": "c1b26e7ddb2e36ca5b4b884293277de2c8ba86081d39df79940d739c036564f1",
-    "greywardSecure/plugin.json": "1cb85adb62f84a49b15f635456e9ef9abfb7a8a03b19c7fe81c4616f77e4173a",
-    "greywardSecure/StatusCard.qml": "3c59bb88403f3e6b60b310e4650b6b5b24e1b649274939f8edf46640c3d26a9a",
+    "greywardSecure/StatusCard.qml": "e9f54a8e2c5f217d6764960ed9f9597847aa3ec2227ee7d1a3e74a4dfdb490e8",
+    "greywardSecure/StatusModel.js": "72675c963144a7328f7e714cc1273ca53d987e144699b9702ded1ee769441a76",
+    "greywardSecure/plugin.json": "fc2e0aa7df5c78896b025df10a4a176be68c83f2e44c09433418710613b7fcce",
     "greywardSoftware/SoftwareWidget.qml": "2e21ca7de59d5388befdab529419b6aedf098716612f8de28fd6636898f48a5c",
     "greywardSoftware/plugin.json": "a6c01e07d657fca590f2f077ba66204909eba35e03ad3f9593e0d40fe8f5e1b3",
     "greywardUpdates/Card.qml": "89192863725702eba9bfa8f015e90560006eb3cae2636603fe0d803a9d39c260",
     "greywardUpdates/plugin.json": "9c00f494f0064596adadf2081bdfd470ab5f3a69dc024db1b2a35de8e8b065f4"
   },
   "previousFirstPartyFiles": {
+    "greywardNetwork/plugin.json": "6166baec93daf6b0e8aea2838b69ce9de78109499e0bde7df6fa568ec57ecd23",
+    "greywardNetwork/Card.qml": "7329eb34cb9b33725bf282a541ad85e4ade4c4c5c6d5c85663b5f44218299206",
     "greywardNetworkTraffic/NetworkTrafficMath.js": "f0bc9173377978471b20149f45706ab8bfb468995cf0457465feb057640bc851",
     "greywardNetworkTraffic/NetworkTrafficModel.qml": "5a8f3a167732b6f6c3606c02a02f59bd694c34bb51a6156f105ee84020e8ada8",
-    "greywardNetworkTraffic/NetworkTrafficWidget.qml": "e82e63bfea06cecf093fdc4ce27a25f60c76c34f240d2b5d311be766ceeef812",
-    "greywardNetworkTraffic/plugin.json": "27e9c6ccbf755c54b39110ec1474b36a0f49d5fe0ef42be1e0aea234107a5108",
-    "greywardPublicIp/PublicIpWidget.qml": "4324a97e935e692f28cf02c7150f2d0d76b2cf9f264a13f145f571ae5d8fea74",
-    "greywardPublicIp/plugin.json": "37cc7c5a059440e9546677a5e8a1cc8076c03d5f50e227a0f6d3fa54677633c6",
-    "greywardSecure/SecureWidget.qml": "7576d76324be9e43091854e4568f2875b342267cea069af1baf502fafb5dd9f6",
-    "greywardSecure/plugin.json": "9044f7fcb47fa423d878e561cd46ad7a16f10a592b36fc2c8f082dfb86825b5a",
-    "greywardSoftware/SoftwareWidget.qml": "bd4a12d14ac8c2a4c59c919fd0caf4861da5c52dfebf61466525144a1090a735",
-    "greywardSoftware/plugin.json": "b8857ea5ba800b9b21964b0bd0380cd0f1ebc8318cc6d41ce8cfe540fe04fd70"
+    "greywardNetworkTraffic/NetworkTrafficWidget.qml": "60fe6b57c161ae0fa1d5a26cddcc7d943c65551de04bd3b3e1d4a7c282f158c2",
+    "greywardNetworkTraffic/plugin.json": "c3ef9f4ef2f174d152f60d9a7006c6d26b73618c35332d03f76f064f8dedee4d",
+    "greywardProtection/plugin.json": "b952bf2b993a20dde27750f5cd6e36ac11b8ddff0c6698c8106dbaedf9bfcc19",
+    "greywardProtection/Card.qml": "7e85ec772ee6e9a8c41fbc9e89dcf97bdbab2ca8ad6569cecfe7ce96432f679a",
+    "greywardSoftware/plugin.json": "a6c01e07d657fca590f2f077ba66204909eba35e03ad3f9593e0d40fe8f5e1b3",
+    "greywardSoftware/SoftwareWidget.qml": "2e21ca7de59d5388befdab529419b6aedf098716612f8de28fd6636898f48a5c",
+    "greywardSecure/plugin.json": "fc2e0aa7df5c78896b025df10a4a176be68c83f2e44c09433418710613b7fcce",
+    "greywardSecure/SecurityClient.qml": "357c8179bf85e9f624720d8cd5dfa0fd1c4a34ff22f2dbde04a00028a8b8d6ba",
+    "greywardSecure/SecureWidget.qml": "13f44315d586eb48d5eb36f041f3412d11e89b55daf43f014f8141861e8e817d",
+    "greywardSecure/SecurityLauncher.qml": "a58f1d655b21191cf0f309326f4005ca700907a9117a8c0342f34d901b3266f7",
+    "greywardSecure/SecurityTab.qml": "e20cf87bf8447f19636208214b61bb5cf03eb31fe21bccb0bd70fbbaecb73e50",
+    "greywardSecure/StatePalette.js": "a575b3ddcccb9e2a756891bf524d81319a89afc590dfc455905d8ec1989dbbff",
+    "greywardSecure/StatusCard.qml": "e9f54a8e2c5f217d6764960ed9f9597847aa3ec2227ee7d1a3e74a4dfdb490e8",
+    "greywardSecure/StatusModel.js": "72675c963144a7328f7e714cc1273ca53d987e144699b9702ded1ee769441a76",
+    "greywardPublicIp/plugin.json": "864ce1accdb547094c22fe488557a88338cf61b74c5e53a4b6ec7b60df428f33",
+    "greywardPublicIp/PublicIpWidget.qml": "9901ac814bf0dfa341b3f9dc3718c2742eac48616cfa2845ec21c95dd70819b8",
+    "greywardUpdates/plugin.json": "9c00f494f0064596adadf2081bdfd470ab5f3a69dc024db1b2a35de8e8b065f4",
+    "greywardUpdates/Card.qml": "89192863725702eba9bfa8f015e90560006eb3cae2636603fe0d803a9d39c260",
+    "greywardSecure/SecurityNotice.qml": "997924dba6bb21e46556fb02e8a09411de963b87133550d6c1405dc87ee907db",
+    "greywardSecure/SecuritySeal.qml": "cdf2e5be9e18c6be8d807acc497b38a7e91636ab2e31ee314be13efce5c22e75",
+    "greywardSecure/SecurityViewport.qml": "1b5110666c39429012fe6e9968d40542f2aecea11b9f4d76cd5a38ef7f477557",
+    "greywardPublicIp/CountryFlags.js": "19e5e788c065a61f5e90561eb8d1532413f09058ebfb39f22203d7a5c5c2331c"
   },
   "candidatePackages": {
-    "dms": "greyward-dms-2.0.0-9.fc45.x86_64",
-    "session": "0.1.0-47",
-    "files": "1.0.0-25",
-    "securityCenter": "0.1.0-146",
-    "applicationSecurity": "0.1.0-89",
-    "enrollment": "0.1.0-94",
-    "securityContext": "0.1.0-152"
+    "dms": "greyward-dms-2.0.0-12.fc45.x86_64",
+    "session": "0.1.0-55",
+    "files": "1.3.1-14",
+    "securityCenter": "0.1.0-188",
+    "applicationSecurity": "0.1.0-104",
+    "enrollment": "0.1.0-132",
+    "securityContext": "0.1.0-205"
   },
   "acceptance": {
     "releaseAccepted": false,

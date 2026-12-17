@@ -44,7 +44,7 @@ regexes = [
 description = "Artifact fingerprints in the canonical DMS release manifest"
 targetRules = ["generic-api-key", "discord-api-token"]
 condition = "AND"
-paths = ['(^|/)environment/production/(dms-release|dms-2\.0-candidate)\.json$']
+paths = ['(^|/)environment/production/(dms-release|dms-2\.0-candidate|dms-fedora45-release)\.json$']
 regexTarget = "line"
 regexes = [
   '^\s*"[^"]+\.(?:js|qml|json|svg|png)": "[0-9a-f]{64}",?$',

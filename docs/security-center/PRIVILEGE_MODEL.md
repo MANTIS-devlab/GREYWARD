@@ -92,13 +92,15 @@ for the development overlay and actual desktop evidence.
 | Class | V0 examples | Authorization |
 |---|---|---|
 | Read-only local | SELinux mode, boot facts, block topology | None |
-| Read-only system D-Bus | fwupd HSI, firewalld state, DNF5 advisories | None unless upstream unexpectedly restricts access; restriction becomes `DENIED` |
+| Read-only system D-Bus | fwupd HSI, firewalld state, DNF5 upgrade candidates | None unless upstream unexpectedly restricts access; restriction becomes `DENIED` |
 | User-session mutation | Portal permission revoke/restore | User bus API and verified schema |
 | Upstream privileged mutation | Active connection's firewall zone | NetworkManager/firewalld API and upstream Polkit |
 | GREYWARD privileged mutation | Secure DNS per-link reconcile only | Dedicated typed D-Bus service; default active with explicit read-only rollback marker |
 | Recovery V1 mutation | Create/clean local Btrfs points | Fixed helper via the `org.greyward.RecoveryPoint` Polkit action, authenticated by the invoking `wheel` user through the graphical agent |
-| Update Center apply | Reviewed DNF5, system Flatpak, and fwupd actions, including the pre-update point | One fixed helper via `org.greyward.Update1.apply`; one invoking-user password prompt, no cached or passwordless grant |
-| Handoff | Firmware update, storage conversion, recovery workflow | External trusted workflow; Security Center does not claim completion |
+| Update Center apply | Reviewed DNF5 and system Flatpak changes, including the system pre-update point | One fixed helper via `org.greyward.Update1.apply`; one invoking-user password prompt, no cached or passwordless grant |
+| Update discovery | DNF5 advisory CLI and Flatpak list and remote queries for installed origins, including runtimes | Ordinary account. Preserve the native DNF state file modes when upgrading from a private staging directory. |
+| Firmware | Installed device and reviewed release rechecked by the dedicated helper | Separate authorization via `org.greyward.Update1.firmware`. Excluded from Update All and the timer. |
+| Handoff | Storage conversion, recovery workflow | External trusted workflow; Security Center does not claim completion |
 
 ## V0 trust-zone control
 

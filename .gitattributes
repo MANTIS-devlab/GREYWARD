@@ -1,5 +1,6 @@
 * text=auto
 *.sh text eol=lf
+tests/kvm-replug.patch text eol=lf whitespace=-blank-at-eol,-space-before-tab
 *.svg text eol=lf
 *.qml text eol=lf
 *.json text eol=lf
@@ -79,3 +80,6 @@ packaging/greyward-branding/SOURCES/greyward.script text eol=lf
 packaging/greyward-branding/SOURCES/greyward.plymouth text eol=lf
 packaging/greyward-branding/SPECS/*.spec text eol=lf
 environment/session/labwc/rc.xml text eol=lf
+packaging/greyward-enrollment/*.patch text eol=lf whitespace=-space-before-tab
+
+environment/production/media/* text eol=lf

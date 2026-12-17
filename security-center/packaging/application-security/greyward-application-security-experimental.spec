@@ -1,6 +1,6 @@
 Name:           greyward-application-security-experimental
 Version:        0.1.0
-Release:        96%{?dist}
+Release:        104%{?dist}
 Summary:        Experimental GREYWARD application-security runtime and Guard CLI
 License:        GPL-3.0-only AND MIT
 Source0:        %{name}-%{version}.tar.gz
@@ -146,7 +146,18 @@ install -Dm0644 packaging/application-security/systems.mantis.greyward.Applicati
 install -Dm0644 packaging/application-security/systems.mantis.greyward.ApplicationSecurityDevelopment1.conf \
     %{buildroot}%{_datadir}/dbus-1/system.d/systems.mantis.greyward.ApplicationSecurityDevelopment1.conf
 
+install -Dm0755 "%{greyward_cargo_target}/release/greyward-folders" %{buildroot}%{_libexecdir}/greyward-folders
+install -Dm0644 packaging/application-security/greyward-folders.service %{buildroot}%{_unitdir}/greyward-folders.service
+install -Dm0644 packaging/application-security/systems.mantis.greyward.Folders1.service %{buildroot}%{_datadir}/dbus-1/system-services/systems.mantis.greyward.Folders1.service
+install -Dm0644 packaging/application-security/systems.mantis.greyward.Folders1.conf %{buildroot}%{_datadir}/dbus-1/system.d/systems.mantis.greyward.Folders1.conf
+install -Dm0644 packaging/application-security/systems.mantis.greyward.Folders1.policy %{buildroot}%{_datadir}/polkit-1/actions/systems.mantis.greyward.Folders1.policy
+
 %files
+%{_libexecdir}/greyward-folders
+%{_unitdir}/greyward-folders.service
+%{_datadir}/dbus-1/system-services/systems.mantis.greyward.Folders1.service
+%{_datadir}/dbus-1/system.d/systems.mantis.greyward.Folders1.conf
+%{_datadir}/polkit-1/actions/systems.mantis.greyward.Folders1.policy
 %{_unitdir}/greyward-boot-success.service
 %{_unitdir}/greyward-boot-success.timer
 %{_unitdir}/timers.target.wants/greyward-boot-success.timer
@@ -175,6 +186,21 @@ install -Dm0644 packaging/application-security/systems.mantis.greyward.Applicati
 %{_datadir}/dbus-1/system.d/systems.mantis.greyward.ApplicationSecurityDevelopment1.conf
 
 %changelog
+* Thu Dec 17 2026 MANTIS SYSTEMS - 0.1.0-104
+- Wait for bounded desktop admission on slow or cold starts.
+
+* Wed Dec 16 2026 MANTIS SYSTEMS - 0.1.0-103
+- Accept DMS 12 with the reviewed native authentication profile.
+
+* Wed Dec 16 2026 MANTIS SYSTEMS - 0.1.0-102
+- Review DMS 2.0.0-11 authentication schema and tolerate non-ASCII firmware labels.
+
+* Wed Dec 16 2026 MANTIS SYSTEMS - 0.1.0-101
+- Accept DMS generation 10 in the protected session.
+
+* Tue Dec 15 2026 MANTIS SYSTEMS - 0.1.0-97
+- Read USBGuard state without trying to write bytecode from the confined workflow.
+
 * Sat Dec 12 2026 MANTIS SYSTEMS - 0.1.0-96
 - Record successful GRUB boots after protected login and scope DMS executable discovery.
 * Tue Dec 08 2026 MANTIS SYSTEMS - 0.1.0-90

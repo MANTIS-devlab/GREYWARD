@@ -31,7 +31,7 @@ RestrictNamespaces=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
 SystemCallArchitectures=native
-ReadWritePaths=/run/greyward-opensnitch /run/greyward-security-context /etc/greyward
+ReadWritePaths=/run/greyward-opensnitch /run/greyward-security-context
 UMask=0077
 
 [Install]

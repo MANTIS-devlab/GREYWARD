@@ -1,4 +1,11 @@
-# Current published installer — 21 November 2026
+# Cicada installer · Fedora 45
+
+Use the [Cicada notes](https://github.com/MANTIS-devlab/GREYWARD/blob/main/docs/patch-notes/0.6.0-cicada.md) for the candidate digest, exact
+package comparison and validation scope. The previous installer is
+[Sophon 0.5.8](https://github.com/MANTIS-devlab/GREYWARD/blob/main/docs/patch-notes/0.5.8-sophon.md). Older records below describe their
+own release inputs.
+
+# Historical installer — 21 November 2026
 
 Use the [0.5.7 Sophon download](https://sourceforge.net/projects/greyward/files/v0.5.7-sophon/) and its
 [release notes](https://github.com/MANTIS-devlab/GREYWARD/blob/main/docs/patch-notes/0.5.7-sophon.md) for the exact ISO and frozen
@@ -9,7 +16,7 @@ with Secure Boot enabled.
 
 # 0.5.5 Sophon source — 6 November 2026
 
-The current source includes Center/Context 137 (Live refresh and mixed process
+The 0.5.5 source includes Center/Context 137 (Live refresh and mixed process
 attribution), local GeoIP flags, evidence-based network risk, Branding 22's boot
 theme guards, Files 24's desktop mount-error fix, and the prepared Polkit focus
 handoff in Runtime 88 / Enrollment 91. The selected Office generation is 16.

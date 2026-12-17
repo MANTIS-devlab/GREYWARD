@@ -3,7 +3,8 @@
 This is the canonical product and implementation contract for GREYWARD File
 Security. It describes the deliberately small workflow:
 
-`Scan → Detect → Explain → Quarantine → Restore or Delete`.
+`Scan → Detect → Review → Quarantine or temporarily allow a finding`.
+Quarantined copies support restore and deletion.
 
 ## Scope
 
@@ -35,6 +36,11 @@ Absent, denied, malformed or stale provider evidence is UNAVAILABLE, even when
 freshclam is active. Engine availability, definition presence/freshness and scan
 activity are separate; CURRENT means on-demand scan capability, not real-time
 protection. Definition publication is read from the daily CVD/CLD header, not its copy time.
+The scanner keeps the newest 8,192 file receipts, breaking timestamp ties
+by insertion order. An index supports eviction inside the confined service.
+Its first use upgrades existing caches in place without requiring a writable
+temporary directory or changing the receipt format.
+
 The generation also includes main/bytecode changes. Scan receipts separately bind
 the engine and scan-policy generation. Publication is not proof of
 a successful local update transaction; `last_successful_update` remains null without that evidence.
@@ -66,6 +72,16 @@ An explicit foreground request cancels that user's background batch, then
 retries briefly. Success is silent. Actual threat notices reuse the existing
 notification route, with persistent content-hash deduplication. No automatic
 quarantine, deletion or file-operation blocking is introduced.
+
+## FreshClam startup
+
+NetworkManager can finish startup before the first link has DNS. For the
+stock public mirror the unit checks system name resolution before starting
+FreshClam. A failed lookup triggers the existing two-minute systemd retry
+instead of leaving a running daemon asleep until the next scheduled check.
+The probe has a four-second timeout with one second for forced termination.
+Custom mirrors, DNS settings and HTTP proxies bypass the probe. No fallback
+resolver is used. A successful lookup says nothing about database freshness.
 
 The packaged continuous Freshclam daemon remains the sole updater. Its drop-in
 retries failed processes after two minutes and preserves native CDN cooldowns.
@@ -150,7 +166,31 @@ timestamps, scanner/database versions, optional size/hash, state, and action
 history. States are:
 
 `DETECTED`, `QUARANTINED`, `RESTORED`, `DELETED`, `QUARANTINE_FAILED`,
-`RESTORE_FAILED`, and `DELETE_FAILED`.
+`RESTORE_FAILED`, `DELETE_PENDING`, and `DELETE_FAILED`.
+
+The service commits deletion intent before removing a verified quarantine
+object. After a crash, retrying that intent can finish an interrupted delete.
+An absent object alone cannot establish that the user deleted it.
+
+### Temporary false-positive review
+
+Files & scans asks the administrator to confirm one finding by reference,
+signature and SHA-256. The system service derives the owner from the caller.
+It accepts only that owner's complete detection and rechecks the unprotected,
+readable, single-link regular file, its identity and digest. Files over 128 MiB
+or with executable or set-ID bits are ineligible.
+
+An administrator can have up to 32 simultaneous exceptions. Each ends at
+reboot or after at most 24 hours. Context 165 checks the boot ID, elapsed
+boot time including suspend and wall time. It does not import unbound
+exceptions from the old table. Restarting a service preserves valid grants.
+A grant
+is bound to the detection ID, owner, original path, signature and hash. It
+removes this finding from active review while keeping it visible for revocation.
+The grant and review action commit together. Revocation works with the drive disconnected. A changed hash or
+signature on a new scan requires separate review. Neither the engine verdict
+nor the access policy changes. Continue treating the file as untrusted.
+No folder exclusions or automatic execution permissions are granted.
 
 The detection name is evidence from ClamAV. A detection does not prove that a
 file executed or compromised the system.
@@ -162,13 +202,13 @@ remain available there for quarantined objects. Viewing a detection alone does
 not acknowledge or remediate it.
 
 For `DETECTED` records, the service also projects fresh `source_status` metadata:
-`PRESENT`, `MISSING` or `UNKNOWN`. An absent source moves the historical record
-out of active review and displays **Source no longer present**, without offering
-an impossible quarantine action. This does not claim that the file was cleaned
-or quarantined. Permission errors and symlink aliases remain `UNKNOWN` and
-require review. The durable detection and action history are unchanged; if the
-source reappears, it returns to active review. Remediation still independently
-checks identity/hash and does not trust this existence projection.
+`PRESENT`, `MISSING` or `UNKNOWN`. A missing source remains under review. A disconnected
+drive can make a file disappear temporarily. A retry can complete an interrupted
+quarantine from its persisted ID and digest. An inaccessible path is never
+proof of removal. The system service scopes records to the caller. The UI
+offers administrator actions only after the service confirms eligibility.
+D-Bus policy still enforces access. When the broker is unreachable, the
+session may contribute activity but cannot supply an authoritative clean list.
 
 ## Quarantine and restore
 
@@ -177,7 +217,9 @@ mode `0700`; objects have opaque UUID names and mode `0600`. Metadata is stored
 separately and is written durably. The source is copied and hash-verified
 before removal. Source reads use no-follow file descriptors; the remediation
 path rechecks regular-file type, owner, hash, and device/inode identity before
-unlinking, so a raced path alias cannot redirect the operation. Because the
+unlinking. A final name change between the identity check and unlink remains
+a race. The manifest directory is synced and the verified object ID and digest
+are recorded before handing off removal. Because the
 hardened root service keeps `ProtectHome=read-only`, the root service prepares
 the verified object and the unprivileged user-bus service removes the requesting
 user's source only after the same checks. The root service then commits or
@@ -187,7 +229,11 @@ quarantine.
 
 Restore is never automatic. By default it copies to a GREYWARD review-staging
 directory and refuses to overwrite an existing destination. The root service
-stages a verified transfer object under `/run/greyward-file-security/<uid>`;
+stages a verified root-owned transfer under `/run/greyward-file-security/<uid>`.
+A named POSIX ACL grants only the recipient read access. The service needs
+no ownership-changing capability. The handoff expires after two minutes,
+with cleanup every 30 seconds. On failure it removes the temporary object and
+keeps the quarantined copy for retry. During a restore,
 the user session opens each home directory component without following
 symlinks, creates the destination with exclusive no-follow semantics, and the
 root service commits it after ownership/hash verification. The quarantined copy remains
@@ -195,7 +241,9 @@ until the user explicitly deletes it, so restore does not silently discard the
 evidence. The durable detection record retains the review-staging path after a
 successful restore so the File Security page can identify where the restored
 copy was placed without replaying a raw action log. Permanent deletion removes
-that quarantined object and records the action. Quarantine is excluded from
+only that quarantined object and records the action. **Scan again** checks
+a present source or review copy without creating an exception. Only the
+matching detection ID and final state confirm an action in the interface. Quarantine is excluded from
 system scans.
 
 ## Safe Open descriptor contract

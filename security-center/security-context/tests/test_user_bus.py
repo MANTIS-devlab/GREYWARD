@@ -17,6 +17,15 @@ except ModuleNotFoundError as error:
 
 @unittest.skipIf(user_bus is None, "Security Context runtime dependencies are unavailable on this host")
 class UsbSummaryTests(unittest.TestCase):
+    def test_shell_never_confirms_install_on_boot_or_timeout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'transaction.json'
+            with patch.object(user_bus, "TRANSACTION_PATH", path):
+                for phase in ("READY_TO_RESTART", "RESTARTING"):
+                    path.write_text(json.dumps(dict(phase=phase, boot_id="older",
+                        updated_at="2000-01-01T00:00:00Z", restart_required="REQUIRED")))
+                    self.assertEqual(user_bus._update_transaction()["phase"], "FAILED")
+
     def test_host_flow_snapshot_uses_the_canonical_history_and_counts_unknowns(self):
         with tempfile.TemporaryDirectory() as d:
             folder = Path(d)
@@ -32,6 +41,20 @@ class UsbSummaryTests(unittest.TestCase):
                     patch.object(user_bus, "network_summary", return_value={"activity": []}), \
                     patch.object(user_bus, "assess_network", side_effect=lambda rows: rows):
                 result = user_bus.unified_network_activity(0, 120)
+                self.assertEqual(result["state"], "DEGRADED")
+                current = user_bus.stamp(user_bus.now()+user_bus.dt.timedelta(seconds=15))
+                user_bus.network_summary.return_value.update(opensnitch={"state":"OPERATING"}, fresh_until=current)
+                self.assertEqual(user_bus.unified_network_activity(0,120)["state"], "OPERATING")
+                user_bus.network_summary.return_value["fresh_until"]="2020-01-01T00:00:00Z"
+                self.assertEqual(user_bus.unified_network_activity(0,120)["state"], "DEGRADED")
+                user_bus.network_summary.return_value["fresh_until"]=current
+                for missed in (1, False, None):
+                    status_path.write_text(json.dumps({"state": "OPERATING", "at": user_bus.stamp(user_bus.now()), "missed": missed}))
+                    gap = user_bus.unified_network_activity(0,120)
+                    self.assertTrue(gap["gap"])
+                    self.assertEqual(gap["state"], "DEGRADED")
+                status_path.write_text("[]")
+                self.assertEqual(user_bus.unified_network_activity(0,120)["state"], "DEGRADED")
             self.assertTrue(result["unified_snapshot"])
             self.assertEqual(result["summary"]["unknown"], 1)
             self.assertEqual(result["events"][0]["event_id"], value["event_id"])
@@ -120,6 +143,26 @@ class UsbSummaryTests(unittest.TestCase):
         self.assertEqual(result["state"], "FAILED")
         self.assertNotIn("file_ref", context.usb.events[0])
 
+    def test_live_devices_remain_distinct_when_local_history_fails(self):
+        context = object.__new__(user_bus.UsbContext)
+        def unavailable(_observations):
+            raise OSError("history is read-only")
+        context.telemetry = SimpleNamespace(
+            list_devices=lambda: {"devices": []}, sync_devices=unavailable)
+        devices = [{"name": "Same name", "state": "BLOCK", "authorized": False,
+                    "device_class": "EXTERNAL_INPUT", "connection_ref": key * 32}
+                   for key in ("a", "b")]
+        result = context.device_overview(devices)
+        self.assertEqual([item["reference"] for item in result["live_devices"]],
+                         ["a" * 32, "b" * 32])
+        summary = user_bus.device_summary(result, user_bus.now())
+        self.assertEqual(summary["connected_external"], 2)
+        self.assertIsNone(summary["new_unknown_count"])
+        self.assertEqual(summary["source_state"], "UNAVAILABLE")
+        failed = context.device_overview([], "Device service unavailable")
+        self.assertNotIn("live_devices", failed)
+        self.assertIsNone(user_bus.device_summary(failed, user_bus.now())["connected_external"])
+
     def test_summary_reuses_the_usbguard_snapshot_for_device_overview(self):
         context = object.__new__(user_bus.UsbContext)
         calls = []
@@ -175,6 +218,27 @@ class BoundedProbeCacheTests(unittest.TestCase):
             factory.return_value.application.assert_called_once_with(reference)
             factory.return_value.application.side_effect = user_bus.ApplicationReadError("INVALID_REQUEST")
             self.assertIsNone(json.loads(context.GetApplication("../secret"))["projection"])
+
+    def test_journal_survives_local_failure_without_widening_filters(self):
+        filters = {"scope":"SECURITY","limit":60}
+        proof = {"state":"AVAILABLE","events":[{"event_id":"case","category":"FILE_SECURITY",
+                 "provenance":{"state":"JOURNAL_BACKED"}}]}
+        with patch.object(user_bus,"user_store",side_effect=user_bus.TelemetryError("offline")), \
+                patch.object(user_bus,"history_evidence",return_value=proof) as read:
+            result = user_bus.telemetry_query(filters)
+            self.assertEqual(result["source_state"]["state"],"UNAVAILABLE")
+            self.assertEqual(result["journal_state"],"AVAILABLE")
+            self.assertEqual(result["events"],proof["events"])
+            for key in ("cursor","severity","operation_id","boot_id","session_id","source","assessment"):
+                self.assertEqual(user_bus.telemetry_query(dict(filters,**{key:"filtered"}))["events"],[])
+            read.assert_called_once()
+
+    def test_local_record_cannot_inherit_proof_on_outage(self):
+        row = dict(event_id="case",category="FILE_SECURITY",provenance={"state":"JOURNAL_BACKED"})
+        with patch.object(user_bus,"history_evidence",return_value={"state":"UNAVAILABLE"}):
+            result=user_bus.attach_history_evidence(dict(events=[row]),dict(scope="SECURITY"))
+        self.assertEqual(result["journal_state"],"UNAVAILABLE")
+        self.assertEqual(result["events"][0]["provenance"]["state"],"EVIDENCE_UNAVAILABLE")
 
     def test_history_reads_do_not_import_or_mutate_storage(self):
         store = SimpleNamespace(
@@ -233,6 +297,28 @@ class BoundedProbeCacheTests(unittest.TestCase):
         self.assertEqual(result["unavailable_count"], 1)
         self.assertEqual(result["live_states"][0]["state"], "UNAVAILABLE")
 
+    def test_native_snapshot_rejects_stale_inconsistent_or_foreign_evidence(self):
+        current = user_bus.now()
+        stamp = user_bus.stamp
+        checks = [dict(check_id="system.test", state="PROTECTED",
+                       requiredness="REQUIRED", accepted_deviation=False)]
+        meta = dict(boot_id=Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+                    check_count=1, schema="greyward.protection.snapshot/v2", evaluator="2",
+                    fresh_until=stamp(current + user_bus.dt.timedelta(seconds=2)))
+        def read(**changes):
+            payload=dict(schema="greyward.security.posture/v1", checks=checks, assessment=meta,
+                         posture=dict(evaluated_at=stamp(current), state="PROTECTED"),
+                         metrics=dict(unavailable=0, review_needed=0))
+            return user_bus._validated_posture(json.dumps({**payload, **changes}), current)
+        self.assertEqual(read()["fresh_until"], meta["fresh_until"])
+        for bad in (dict(assessment=dict(meta, boot_id="other")),
+                    dict(assessment=dict(meta, fresh_until=stamp(current))),
+                    dict(checks=[dict(checks[0],state="UNKNOWN")]),
+                    dict(checks=[dict(checks[0],accepted_deviation=True)]),
+                    dict(checks=[]),dict(checks=checks*2),dict(metrics=dict(unavailable=0,review_needed=True))):
+            with self.assertRaises(ValueError):
+                read(**bad)
+
     def test_authoritative_posture_reuses_a_recent_result(self):
         previous = user_bus._AUTHORITATIVE_POSTURE_CACHE
         try:
@@ -240,7 +326,9 @@ class BoundedProbeCacheTests(unittest.TestCase):
             result = SimpleNamespace(
                 stdout=json.dumps(
                     {
-                        "posture": {"state": "PROTECTED"},
+                        "schema": "greyward.security.posture/v1",
+                        "checks": [{"check_id": "test", "state":"PROTECTED","requiredness":"REQUIRED","accepted_deviation":False}],
+                        "posture": {"state": "PROTECTED", "evaluated_at": user_bus.stamp(user_bus.now())},
                         "metrics": {"review_needed": 0, "unavailable": 0},
                     }
                 )
@@ -249,6 +337,7 @@ class BoundedProbeCacheTests(unittest.TestCase):
                 first = user_bus.authoritative_posture()
                 second = user_bus.authoritative_posture()
 
+            self.assertEqual(first["state"], "PROTECTED")
             self.assertEqual(first, second)
             run.assert_called_once()
         finally:

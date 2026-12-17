@@ -148,6 +148,15 @@ pub fn evidence_presentation(
                 title_key: "evidence.finding.securityUpdates.title",
                 summary_key: match count {
                     Some(0) => "evidence.finding.securityUpdates.none",
+                    Some(_)
+                        if matches!(
+                            check.state,
+                            greyward_security_domain::PostureState::Protected
+                                | greyward_security_domain::PostureState::Secure
+                        ) =>
+                    {
+                        "evidence.finding.securityUpdates.recent"
+                    }
                     Some(_) => "evidence.finding.securityUpdates.available",
                     None => "evidence.finding.securityUpdates.unavailable",
                 },

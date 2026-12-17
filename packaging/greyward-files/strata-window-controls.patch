@@ -9,17 +9,22 @@
  use rune_kit::{ControlSize, IconButton, IconButtonMetrics, IconButtonVariant};
  use strata_kit::icons::IconName;
  use strata_kit::look::Look;
-@@ -13,6 +13,9 @@
+@@ -13,6 +13,14 @@
  
  /// GTK's `.sidebar-toggle` left margin.
  const LEAD: f32 = 5.0;
 +
-+// Match window.button.spacing in GREYWARD's Labwc theme.
++// Labwc logical pixels. Rune applies the output scale independently of text size.
++const WINDOW_BUTTON: IconButtonMetrics = IconButtonMetrics {
++    size: 22.0,
++    radius: 11.0,
++    icon: 16.0,
++};
 +const WINDOW_BUTTON_GAP: f32 = 3.0;
  
  pub struct Header<'a> {
      key: String,
-@@ -62,16 +65,15 @@
+@@ -62,16 +70,15 @@
          let on_action = Rc::new(on_action);
          self.window.clear();
          let look = self.look;
@@ -39,7 +44,7 @@
                      .key(format!("{}-{suffix}", self.key))
                      .press_on_return(),
              );
-@@ -108,6 +110,20 @@
+@@ -108,6 +115,20 @@
              Some(center) => row().grow(1.0).min_w(0.0).items_center().child(center),
              None => row().grow(1.0).min_w(0.0),
          };
@@ -60,7 +65,7 @@
          row()
              .key(self.key)
              .w_full()
-@@ -131,21 +147,80 @@
+@@ -131,22 +152,83 @@
                      .children(self.leading)
                      .child(middle),
              )
@@ -76,16 +81,11 @@
  }
  
  pub fn action(look: &Look, icon: IconName, label: &str) -> IconButton {
--    IconButton::new(look.icon(icon))
-+    icon_action(look, look.icon(icon), label)
-+}
-+
-+fn icon_action(look: &Look, icon: &'static Icon, label: &str) -> IconButton {
-+    IconButton::new(icon)
+     IconButton::new(look.icon(icon))
          .variant(IconButtonVariant::Ghost)
          .control_size(control_size(look))
          .help(label.to_owned())
-+}
+ }
 +
 +/// GREYWARD window controls use the active and inactive Labwc theme colours.
 +pub fn window_button<S: 'static>(
@@ -107,10 +107,16 @@
 +    let fill = hex(fill).expect("valid GREYWARD window button fill");
 +    let mut kit = look.accent_icon_kit();
 +    kit.c.text_base = hex(ink).expect("valid GREYWARD window button ink");
-+    icon_action(look, window_glyph(action_kind, icon), label)
++    // Override only this local kit. Toolbar actions still follow the user's scale.
++    let mut metrics = IconButtonMetrics::kit(&kit);
++    metrics.regular = WINDOW_BUTTON;
++    kit.metrics.icon_button = Some(metrics);
++    IconButton::new(window_glyph(action_kind, icon))
++        .variant(IconButtonVariant::Ghost)
++        .control_size(ControlSize::Regular)
++        .help(label.to_owned())
 +        .on_press_tx(on_press)
 +        .build(&kit)
-+        .radius(control_spec(look).1 / 2.0)
 +        .fill(fill)
 +        .hover_fill(fill.mix(Color::WHITE, 0.08))
 +        .press_fill(fill.mix(Color::BLACK, 0.15))
@@ -146,9 +152,10 @@
 +        (WindowAction::ToggleMaximize, _) => &WINDOW_MAXIMIZE,
 +        (WindowAction::Close, _) => &WINDOW_CLOSE,
 +    }
- }
++}
  
  /// Non-interactive warning icon for a pane or column header (e.g. partial listing).
+ pub fn warning_icon(look: &Look, key: impl Into<String>, message: &str) -> El {
 --- a/crates/strata-components/src/header/mod.rs
 +++ b/crates/strata-components/src/header/mod.rs
 @@ -7,6 +7,6 @@

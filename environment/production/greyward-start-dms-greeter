@@ -1,5 +1,23 @@
-#!/bin/sh
+#!/usr/bin/sh
 set -eu
+
+# An unbound GPU can leave render nodes but no KMS device. Labwc cannot
+# open that seat, even with pixman. Wait here as the greeter user rather
+# than starting a new compositor and PAM session on every retry.
+has_card() {
+  for card in /dev/dri/card[0-9]*; do
+    if [ -c "$card" ]; then return 0; fi
+  done
+  return 1
+}
+if ! has_card; then
+  echo 'GREYWARD: Waiting for a graphics device. If this persists, try a previous kernel or basic graphics.' >&2
+  delay=1
+  while ! has_card; do
+    /usr/bin/sleep "$delay"
+    if [ "$delay" -lt 8 ]; then delay=$((delay * 2)); fi
+  done
+fi
 
 # The greeter owns a separate Labwc compositor. Keep the software fallback
 # local to known virtual GPUs or systems without a DRM render node; physical

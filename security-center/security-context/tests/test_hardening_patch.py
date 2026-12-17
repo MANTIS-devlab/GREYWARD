@@ -83,7 +83,7 @@ class FirmwareTests(unittest.TestCase):
              patch.object(bus.threading, "Thread") as thread:
             self.assertIn("Review", json.loads(subject.ApplyFirmwareUpdate("a" * 64, ":1.1"))["error"])
         thread.assert_not_called()
-        with patch.object(bus, "run_privileged_action", side_effect=RuntimeError("Authorization was cancelled or unavailable.")), \
+        with patch.object(bus, "run_privileged_action", side_effect=bus.AuthorizationCancelled("Authorization cancelled.")), \
              patch.object(bus, "set_transaction") as state, patch.object(bus, "request_snapshot_refresh"):
             bus.firmware_worker("a" * 64)
         self.assertEqual(state.call_args.kwargs["phase"], "CANCELLED")
@@ -130,6 +130,41 @@ class PolicyRecoveryTests(unittest.TestCase):
                         self.assertIsNotNone(store.backup_error)
                 visible = PolicyStore(self.path).read()["revision"]
                 self.assertEqual(visible, baseline["revision"] + int(fault != 1))
+
+    def test_revocation_survives_lost_backup_and_stale_reader(self):
+        reader = PolicyStore(self.path)
+        self.assertEqual(reader.read()['default_action'], 'allow')
+        self.store.seed_recovery()
+        write = self.store._replace
+        def fail_final(path, data):
+            if path != self.path and data:
+                raise OSError('injected final replacement failure')
+            write(path, data)
+        with self.store.locked() as policy, patch.object(self.store, '_replace', side_effect=fail_final):
+            policy['default_action'] = 'deny'
+            saved = self.store.write(policy, policy['revision'])
+        self.assertTrue(self.store.backup_error)
+        raw = self.path.read_bytes()
+        self.path.write_bytes(b'{}')
+        for store in [reader, self.store, PolicyStore(self.path)]:
+            with self.assertRaises(ValueError):
+                store.read()
+        self.path.write_bytes(raw)
+        self.assertTrue(self.store.seed_recovery())
+        self.assertFalse(self.store.backup_error)
+        self.path.write_bytes(b'broken')
+        self.assertEqual(reader.read(), saved)
+        with self.assertRaises(ValueError):
+            reader.write(saved, saved['revision'])
+
+    def test_copy_readback_must_match(self):
+        def damage(path, data):
+            path.write_bytes(data.replace(b'allow', b'deny'))
+        with patch.object(self.store, '_replace', side_effect=damage):
+            self.assertFalse(self.store.seed_recovery())
+        self.assertTrue(self.store.backup_error)
+        self.assertTrue(self.store.seed_recovery())
+        self.assertFalse(self.store.backup_error)
 
     def test_two_writers_can_never_commit_the_same_expected_revision(self):
         statuses = []

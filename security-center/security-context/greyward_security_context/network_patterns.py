@@ -7,7 +7,7 @@ import hashlib
 import ipaddress
 import re
 from collections import deque, Counter
-from .process_identity import event_time
+from .process_identity import event_time, shared_runtime
 
 SOURCES = {'opensnitch','opensnitch-statistics','greyward-policy','opensnitch-stats','opensnitch-notification'}
 MAX_RECORDS = 4096
@@ -33,6 +33,9 @@ def normalized(event):
     # Name/domain/PID alone cannot connect actors. Historical records without
     # a verified instance or executable are deliberately left uncorrelated.
     uid=event.get('actor_uid')
+    # A launcher is not the application. Group its sockets by instance only.
+    if isinstance(executable, str) and (executable.startswith('/app/') or shared_runtime(executable)):
+        executable = None
     actor=('instance',key,uid) if isinstance(key,str) and re.fullmatch('[0-9a-f]{40}',key) else ('application',executable,uid) if isinstance(executable,str) and executable.startswith('/') and type(uid) is int and uid>=0 else None
     if actor is None:return None
     actors=[actor]

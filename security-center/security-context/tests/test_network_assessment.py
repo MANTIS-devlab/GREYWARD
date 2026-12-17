@@ -50,6 +50,8 @@ class NetworkAssessment(TestCase):
   value=self.decorated(events)[-1]['behavioral']
   self.assertEqual(value['attribution'],'APPLICATION_ACTIVITY');self.assertEqual(value['scope'],'APPLICATION_ACTIVITY')
   self.assertFalse(evaluate([{**e,'actor_uid':i} for i,e in enumerate(events)]))
+  for binary in ('/usr/bin/python3.15','/app/bin/browser','/usr/bin/flatpak'):
+   self.assertFalse(evaluate([{**e,'executable':binary} for e in events]))
   self.assertFalse(evaluate([{**e,'actor_uid':None} for e in events]))
  def test_fresh_exact_ip_port_indicator_supports_high_priority_and_stale_tags_do_not(self):
   e=event(1,ip='9.9.9.9')
@@ -86,6 +88,23 @@ class NetworkAssessment(TestCase):
   assessed=self.decorated(state.activity)
   self.assertEqual(assessed[-1]['behavioral']['risk_score'],3)
   self.assertEqual(assessed[-1]['pid'],123);self.assertEqual(assessed[-1]['decision'],'ALLOWED')
+ def test_whole_second_sample_preserves_original_exact_tcp_verdict(self):
+  from greyward_security_context import control_plane as plane
+  from greyward_security_context.proto.v1_8_0 import ui_pb2
+  state=plane.NetworkState()
+  c=ui_pb2.Connection(process_path='/usr/bin/test-client',process_id=123,user_id=1000,
+    src_ip='192.168.77.1',src_port=50000,dst_ip='192.168.77.2',dst_port=443,protocol='tcp')
+  at=NOW.replace(microsecond=391001)
+  with mock.patch.object(plane,'now',return_value=at),mock.patch.object(plane,'record_event'),mock.patch.object(plane,'instance_key',side_effect=['a'*40,None,None]):
+   state._record(c,'allow','greyward-policy')
+   original=dict(state.activity[0])
+   self.assertIn('.391001',original['occurred_at'])
+   state._record(c,'allow','opensnitch-statistics',plane.iso(at))
+   self.assertEqual(state.activity,[original])
+   state._record(c,'deny','opensnitch-statistics',plane.iso(at))
+   self.assertEqual(len(state.activity),2)
+   self.assertIsNone(state.activity[-1]['process_key'])
+
  def test_coalescence_never_transfers_key_to_an_unverified_or_reused_pid(self):
   from greyward_security_context.control_plane import NetworkState
   from greyward_security_context.proto.v1_8_0 import ui_pb2
@@ -107,6 +126,33 @@ class NetworkAssessment(TestCase):
   tracker.issue(20,170)
   self.assertFalse(tracker.observe(record,171))
 
+ def test_probes_follow_execution_sequence_not_read_ticks(self):
+  tracker=ProbeTracker()
+  def reply(pid,age,now):
+   raw={'time':(dt.datetime.now(dt.timezone.utc)-dt.timedelta(seconds=age)).isoformat(),
+        'process_exec':{'process':{'pid':pid,'uid':0,'binary':'/usr/bin/true'}}}
+   return tracker.observe(raw,now)
+  tracker.issue(11,100);tracker.issue(12,115)
+  self.assertTrue(reply(11,29,129))
+  self.assertFalse(tracker.confirmed(129))
+  self.assertTrue(reply(12,14,129))
+  tracker.issue(13,130)
+  self.assertTrue(tracker.confirmed(145))
+  tracker.issue(14,145)
+  self.assertTrue(reply(14,3,148))
+  self.assertFalse(tracker.confirmed(148))
+  self.assertFalse(reply(13,19,149))
+  tracker.issue(15,160)
+  self.assertTrue(reply(15,1,161))
+  self.assertTrue(tracker.confirmed(161))
+  self.assertFalse(tracker.confirmed(202))
+  tracker.issue(16,202)
+  self.assertFalse(reply(16,41,243))
+  tracker.issue(17,250)
+  tracker.reset()
+  self.assertFalse(reply(17,1,251))
+  self.assertFalse(tracker.confirmed(251))
+
  def test_network_api_uses_complete_buffer_before_pagination(self):
   from greyward_security_context import user_bus
   events=[{**event(i,port=2000+i),'sequence':i+1} for i in range(20)]
@@ -120,11 +166,20 @@ class NetworkAssessment(TestCase):
   from greyward_security_context.process_identity import instance_key
   with tempfile.TemporaryDirectory() as root:
    engine=Intelligence(Path(root)/'db',boot='private-fixture')
-   key=instance_key(os.getpid(),occurred_at=dt.datetime.now(dt.timezone.utc).isoformat())
+   pid=os.getpid()
+   if os.getuid()==0:
+    import subprocess
+    child_process=subprocess.Popen(['/usr/bin/sleep','30'], user=1000)
+    self.addCleanup(child_process.wait, 4)
+    self.addCleanup(child_process.terminate)
+    pid=child_process.pid
+   elif os.getuid()!=1000:
+    self.skipTest('requires UID 1000 or a UID-switching test runner')
+   key=instance_key(pid,occurred_at=dt.datetime.now(dt.timezone.utc).isoformat(),expected_uid=1000)
    self.assertIsNotNone(key)
    def raw(name,binary,parent=None,kind='process_exec',policy=None,offset=0):
-    eid=base64.b64encode(f'fixture:{time.clock_gettime_ns(time.CLOCK_BOOTTIME)}:{os.getpid()}'.encode()).decode()
-    proc={'exec_id':eid,'pid':os.getpid(),'uid':1000,'binary':binary}
+    eid=base64.b64encode(f'fixture:{time.clock_gettime_ns(time.CLOCK_BOOTTIME)}:{pid}'.encode()).decode()
+    proc={'exec_id':eid,'pid':pid,'uid':1000,'binary':binary}
     if parent:proc['parent_exec_id']=parent
     data={'process':proc}
     if policy:data['policy_name']=policy
@@ -137,7 +192,13 @@ class NetworkAssessment(TestCase):
    retained=max(snapshot['process_assessments'][key],key=lambda e:e['score'])
    self.assertTrue(retained['factors']);self.assertEqual(retained['score'],45)
    with mock.patch.object(n.intelligence_client,'snapshot',return_value=snapshot),mock.patch.object(n.feodo,'load_snapshot',return_value=feed()):
-    value=n.decorate([event(3,process_key=key)])[0]['behavioral']
+    # event() uses tenths of a second. Only the later connection can
+    # include the child observed one second after the parent.
+    early,value=[e['behavioral'] for e in n.decorate([event(3,process_key=key,executable='/tmp/private-fixture'),event(13,process_key=key,executable='/usr/bin/sh')])]
+    mismatch=n.decorate([event(13,process_key=key,executable='/tmp/private-fixture')])[0]
+    self.assertNotEqual(mismatch['behavioral']['coverage']['process'],'KERNEL_PROCESS_INSTANCE')
+    self.assertNotIn('response',mismatch['behavioral'])
+   self.assertLess(early['score'],value['score'])
    self.assertEqual(value['risk_score'],3);self.assertTrue(value['factors'])
    self.assertNotIn('1000',json.dumps(engine.snapshot(1001,{'process_keys':[key]})))
    engine.db.close()
@@ -154,7 +215,9 @@ class NetworkAssessment(TestCase):
     self.assertEqual(engine.ingest(live,now=106)['process_key'],'a'*40)
     self.assertEqual(engine.processes['fixture-exact-exec']['process_key'],'a'*40)
     self.assertEqual(identity.call_count,2)
-    identity.assert_called_with(123,exec_id='fixture-exact-exec')
+    identity.assert_called_with(123,exec_id='fixture-exact-exec',expected_uid=1000,
+                                observation=engine.processes['fixture-exact-exec'])
+    self.assertEqual(identity.call_args.kwargs['observation']['pid'], 123)
    engine.db.close()
 
  def test_session_bus_direct_script_import_contract(self):

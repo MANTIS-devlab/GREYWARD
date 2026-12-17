@@ -5,7 +5,9 @@ and bounded status reporting. OpenSnitch remains the enforcement engine.
 """
 from __future__ import annotations
 
+import http.client
 import ipaddress
+import sys
 import json
 import os
 import tempfile
@@ -40,6 +42,11 @@ def _atomic_json(path: Path, value: dict[str, Any], mode: int = 0o644) -> None:
             os.fsync(stream.fileno())
         os.chmod(temporary, mode)
         os.replace(temporary, path)
+        directory = os.open(path.parent, os.O_DIRECTORY | os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
@@ -59,42 +66,40 @@ def default_snapshot() -> dict[str, Any]:
 
 
 def load_snapshot() -> dict[str, Any]:
+    return _load_snapshot_from(SNAPSHOT_PATH)
+
+
+def _load_snapshot_from(path: Path) -> dict[str, Any]:
     try:
-        value = json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        value = json.loads(path.read_text(encoding="utf-8"))
+        if (not isinstance(value, dict) or value.get("schema") != SNAPSHOT_SCHEMA
+                or value.get("provider") != FEODO_PROVIDER
+                or value.get("state") not in ("READY", "EMPTY", "STALE", "ERROR", "INITIALIZING")):
+            raise ValueError
+        items = value.get("indicators")
+        if (not isinstance(items, list) or len(items) > MAX_INDICATORS
+                or value.get("indicator_count", len(items)) != len(items)
+                or (value["state"] == "READY" and not items)
+                or (value["state"] == "EMPTY" and items)):
+            raise ValueError
+        for item in items:
+            if (not isinstance(item, dict) or not isinstance(item.get("ip"), str)
+                    or str(ipaddress.ip_address(item["ip"])) != item["ip"]
+                    or type(item.get("port")) is not int or not 1 <= item["port"] <= 65535):
+                raise ValueError
+            item["malware"] = _clean(item.get("malware"), 96) or None
+        value["indicator_count"] = len(items)
+        return value
+    except FileNotFoundError:
         return default_snapshot()
-    if not isinstance(value, dict) or value.get("schema") != SNAPSHOT_SCHEMA:
-        return default_snapshot()
-    indicators = value.get("indicators")
-    if not isinstance(indicators, list):
-        return default_snapshot()
-    normalized = []
-    for item in indicators[:MAX_INDICATORS]:
-        if not isinstance(item, dict):
-            continue
-        try:
-            address = str(ipaddress.ip_address(str(item.get("ip") or "")))
-            port = int(item.get("port"))
-        except (ValueError, TypeError):
-            continue
-        if not 1 <= port <= 65535:
-            continue
-        normalized.append({
-            "ip": address,
-            "port": port,
-            "malware": _clean(item.get("malware"), 96) or None,
-        })
-    value["indicators"] = normalized
-    value["indicator_count"] = len(normalized)
-    value["provider"] = FEODO_PROVIDER
-    value["state"] = str(value.get("state") or "ERROR").upper()
-    if value["state"] not in {"READY", "EMPTY", "STALE", "ERROR", "INITIALIZING"}:
-        value["state"] = "ERROR"
-    return value
+    except (OSError, ValueError, RecursionError):
+        return {**default_snapshot(), "state": "ERROR", "error": "Unreadable or invalid Feodo snapshot."}
 
 
 def _normalize_entry(item: Any) -> dict[str, Any] | None:
     if not isinstance(item, dict):
+        return None
+    if type(item.get("port")) not in (str, int):
         return None
     try:
         address = str(ipaddress.ip_address(str(item.get("ip_address") or "")))
@@ -131,6 +136,8 @@ def fetch_feed() -> bytes:
         headers={"Accept": "application/json", "User-Agent": "GREYWARD-Feodo-Updater/1"},
     )
     with urllib.request.urlopen(request, timeout=FETCH_TIMEOUT_SECONDS) as response:
+        if response.status != 200 or not response.geturl().startswith("https://"):
+            raise ValueError("Incomplete or insecure Feodo response.")
         data = response.read(MAX_FEED_BYTES + 1)
     if len(data) > MAX_FEED_BYTES:
         raise ValueError("The Feodo response is larger than the safety limit.")
@@ -138,7 +145,7 @@ def fetch_feed() -> bytes:
 
 
 def update_feed(fetcher=fetch_feed, path: Path = SNAPSHOT_PATH) -> dict[str, Any]:
-    current = load_snapshot() if path == SNAPSHOT_PATH else _load_snapshot_from(path)
+    current = _load_snapshot_from(path)
     try:
         raw = fetcher()
         if len(raw) > MAX_FEED_BYTES:
@@ -156,22 +163,17 @@ def update_feed(fetcher=fetch_feed, path: Path = SNAPSHOT_PATH) -> dict[str, Any
             "indicators": indicators,
             "error": None,
         }
-    except (UnicodeDecodeError, json.JSONDecodeError, ValueError, OSError, urllib.error.URLError) as error:
+    except (ValueError, OSError, http.client.HTTPException, RecursionError) as error:
         updated = dict(current)
-        updated["state"] = "STALE" if current.get("last_successful_update") else "ERROR"
-        updated["error"] = _clean(error, 240) or "The Feodo update failed."
+        # Delivery and usability are separate. Never advance the validity
+        # window on failure, nor reactivate a previously retired snapshot.
+        if not snapshot_usable(current):
+            updated["state"] = "STALE" if current.get("last_successful_update") else "ERROR"
+        reason = f"HTTP {error.code}" if isinstance(error, urllib.error.HTTPError) else type(error).__name__
+        updated["error"] = f"Feodo refresh failed ({reason})."
+    updated["last_attempt"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
     _atomic_json(path, updated)
     return updated
-
-
-def _load_snapshot_from(path: Path) -> dict[str, Any]:
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return default_snapshot()
-    if not isinstance(value, dict):
-        return default_snapshot()
-    return value
 
 
 def snapshot_usable(snapshot: dict[str, Any]) -> bool:
@@ -182,7 +184,7 @@ def snapshot_usable(snapshot: dict[str, Any]) -> bool:
         age = (datetime.now(timezone.utc) - updated).total_seconds()
     except (ValueError, TypeError, OverflowError):
         return False
-    return 0 <= age <= MAX_SNAPSHOT_AGE_SECONDS
+    return 0 <= age < MAX_SNAPSHOT_AGE_SECONDS
 
 
 def matching_indicator(connection: Any, snapshot: dict[str, Any] | None = None) -> dict[str, Any] | None:
@@ -225,3 +227,16 @@ def threat_status(policy: dict[str, Any], activity: list[dict[str, Any]] | None 
         "last_error": error,
         "recent_blocked_connections": blocked[-64:][::-1],
     }
+
+
+def main() -> int:
+    result = update_feed()
+    if result["error"]:
+        print(f'{result["error"]} State={result["state"]}, last success={result["last_successful_update"]}',
+              file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -20,6 +20,69 @@ OBJECT='/systems/mantis/greyward/Intelligence1'
 STATE=Path('/var/lib/greyward/intelligence')
 RAW=STATE/'sensor/events.jsonl'
 
+UNIT = 'greyward-intelligence-sensor.service'
+
+
+def sensor_unit():
+    try:
+        return _sensor_unit()
+    except (dbus.DBusException, OSError, TypeError, ValueError):
+        # A failed status read must not stop ingesting kernel evidence.
+        return False, 0
+
+
+def _sensor_unit():
+    bus = dbus.SystemBus(private=True, mainloop=dbus.mainloop.NULL_MAIN_LOOP)
+    bus.set_exit_on_disconnect(False)
+    try:
+        systemd = 'org.freedesktop.systemd1'
+        manager = dbus.Interface(bus.get_object(systemd, '/org/freedesktop/systemd1',
+                                                introspect=False), systemd+'.Manager')
+        unit = manager.GetUnit(UNIT, timeout=3)
+        props = dbus.Interface(bus.get_object(systemd, unit, introspect=False),
+                               'org.freedesktop.DBus.Properties')
+        pid = int(props.Get(systemd+'.Service', 'MainPID', timeout=3))
+        active = str(props.Get(systemd+'.Unit', 'ActiveState', timeout=3)) == 'active'
+        return active and pid > 1, pid
+    finally:
+        bus.close()
+
+
+def check_losses(engine):
+    """Bound polling by record count. Cursor identity also covers clock steps."""
+    try:
+        from systemd import journal
+        cursor = engine.metadata('loss_cursor') or {}
+        previous = cursor.get('entry') if cursor.get('boot') == engine.boot else None
+        newest = None
+        with journal.Reader(flags=journal.LOCAL_ONLY | journal.SYSTEM) as reader:
+            reader.this_boot()
+            reader.add_match(_SYSTEMD_UNIT=UNIT, _UID='0')
+            reader.seek_tail()
+            for index in range(41):
+                row = reader.get_previous()
+                if not row:
+                    if previous:
+                        engine.record_gap('Sensor log rotated before continuity was verified.')
+                    break
+                token = row['__CURSOR']
+                if token == previous:
+                    break
+                if index == 40:
+                    engine.record_gap('Sensor log exceeded the observation window.')
+                    break
+                newest = newest or token
+                if re.search(r'\b(lost|dropped|throttl\w*)\b|ring.*full', str(row.get('MESSAGE','')), re.I):
+                    engine.record_gap('Kernel sensor reported lost or throttled events.')
+        # Clear an unreachable cursor once. Repeated polls of the same
+        # empty journal provide no evidence of additional lost records.
+        if newest or (previous and not row):
+            engine.metadata('loss_cursor', {'boot':engine.boot, 'entry':newest})
+        return bool(newest or (previous and row))
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError):
+        return False
+
+
 class Provider(dbus.service.Object):
     def __init__(self,bus):
         super().__init__(bus,OBJECT)
@@ -40,43 +103,43 @@ class Provider(dbus.service.Object):
             if len(payload)>4096:raise ValueError
             options=json.loads(payload or '{}')
             if not isinstance(options,dict):raise ValueError
+            if 'response_event' in options:
+                if uid != 0 or set(options) != {'response_event', 'owner_uid'}:
+                    raise PermissionError
+                event = self.engine.response_event(options['owner_uid'], options['response_event'])
+                return json.dumps({'schema': SCHEMA, 'response_event': event})
             return json.dumps(self.engine.snapshot(uid,options),separators=(',',':'))
         except (OSError,ValueError,TypeError,PermissionError,dbus.DBusException):
             return json.dumps({'schema':SCHEMA,'sensor':{'state':'UNAVAILABLE'},'events':[],'incidents':[]})
 
     def collect(self):
-        stream=None;inode=None;position=0;next_health=0;probes=ProbeTracker();healthy_probes=0;previous_matches=0;caught_up=False
+        stream=None;inode=None;position=0;next_health=0;probes=ProbeTracker();sensor_pid=None;caught_up=False
         while True:
             try:
                 now=time.monotonic()
                 if now>=next_health:
-                    cursor=self.engine.metadata('journal_cursor') or int((time.time()-30)*1000000)
-                    warnings=subprocess.run(['/usr/bin/journalctl','-u','greyward-intelligence-sensor.service','--since','@'+str(cursor/1000000),'-n','40','-o','json','--no-pager'],capture_output=True,text=True,timeout=3)
-                    newest=cursor
-                    for line in warnings.stdout.splitlines():
-                        if not line.startswith('{'):continue
-                        record=json.loads(line);seen=int(record.get('__REALTIME_TIMESTAMP',0));newest=max(newest,seen)
-                        if seen>cursor and re.search(r'\b(lost|dropped|throttl\w*)\b|ring.*full',record.get('MESSAGE',''),re.I):
-                            self.engine.record_gap('Kernel sensor reported lost or throttled events.')
-                    if newest>cursor:self.engine.metadata('journal_cursor',newest)
-                    active=subprocess.run(['/usr/bin/systemctl','is-active','--quiet','greyward-intelligence-sensor.service'],timeout=3,check=False).returncode==0
-                    pid=int(subprocess.check_output(['/usr/bin/systemctl','show','--value','-p','MainPID','greyward-intelligence-sensor.service'],text=True,timeout=3).strip() or '0')
+                    active, pid = sensor_unit()
+                    journal_ok = check_losses(self.engine)
                     links=attested_policy_links(pid,self.engine.boot)
-                    probe_status=probes.status(elapsed())
+                    tick=elapsed()
+                    recent_gap=tick-self.engine.last_gap_elapsed<30
+                    ready=active and journal_ok and bool(links) and all(links.values()) and caught_up and not recent_gap
+                    if not ready or pid!=sensor_pid:
+                        probes.reset()
+                    sensor_pid=pid
+                    probe_status=probes.status(tick)
                     verified=probe_status['probe_state']=='VERIFIED'
-                    healthy_probes=healthy_probes+1 if verified and caught_up and probes.matches>previous_matches else 0
-                    previous_matches=probes.matches
-                    recent_gap=elapsed()-self.engine.last_gap_elapsed<30
-                    complete=verified and all(links.values()) and caught_up and healthy_probes>=2 and not recent_gap
+                    complete=ready and probes.confirmed(tick)
                     state='ACTIVE' if complete else 'STARTING' if probes.sent<2 else 'DEGRADED'
                     reasons=[]
+                    if not journal_ok:reasons.append('sensor loss journal unavailable')
                     if not verified:reasons.append('execution/export round-trip not verified')
                     if not all(links.values()):reasons.append('selected policy attachments not verified')
                     if not caught_up:reasons.append('export reader catching up')
                     if recent_gap:reasons.append('recent telemetry loss')
-                    if verified and healthy_probes<2:reasons.append('confirming consecutive healthy checks')
+                    if verified and not complete:reasons.append('confirming consecutive healthy checks')
                     detail='Current execution/export probes and selected policy attachments are verified.' if complete else '; '.join(reasons)+'.'
-                    self.engine.set_health(state if active else 'UNAVAILABLE',detail if active else 'Kernel sensor is not running; behavioral coverage is unavailable.',policy_links=links,reader_caught_up=caught_up,recent_loss=recent_gap,**probe_status)
+                    self.engine.set_health(state if active else 'UNAVAILABLE',detail if active else 'Kernel sensor activity could not be verified. Behavioral coverage is unavailable.',policy_links=links,reader_caught_up=caught_up,recent_loss=recent_gap,**probe_status)
                     probe=subprocess.Popen(['/usr/bin/true'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
                     probes.issue(probe.pid,elapsed());probe.wait(timeout=2)
                     next_health=now+15
@@ -141,6 +204,7 @@ class Provider(dbus.service.Object):
                 logging.exception('Behavioral export reader failed; retained cursor will be retried')
                 self.engine.set_health('UNAVAILABLE','Evidence ingestion failed; no healthy coverage is claimed.')
                 if stream:stream.close()
+                probes.reset();caught_up=False
                 stream=None;time.sleep(5)
 
 def main():

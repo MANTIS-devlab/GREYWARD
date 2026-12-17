@@ -6,6 +6,39 @@ OpenSnitch retain enforcement. Scores never authorize process termination,
 firewall changes or privileged commands. This is local development, not ISO or
 public-release acceptance.
 
+## Guided review in Generation 2
+
+Open **Process incidents** on Overview, a case in Security History or its
+linked decision in Network Activity. Overview shows a dated snapshot of
+the last ten minutes for the current account and boot. It shows the three
+highest-scoring cases first. Expand the list to see more. Select **Review**
+to fetch the case again. A verified system configuration can coexist with
+a suspicious process. Unknown sensor coverage cannot prove a quiet system.
+
+The existing GetBehavioralIntelligence request with view=incident_brief
+returns sensor state, window, generation time and up to 256 retained cases.
+The system bus caller determines ownership. Cases require current evidence,
+a severity of at least 35 and a current boot reference. Each row contains an
+opaque case ID, application basename, classification, observation time and
+strongest reason code. There is no new event store, timer or authorization
+channel. Full history and the enforcement provider recheck their own data.
+
+Check scan record asks the scanner for the current file at the observed
+home path. A changed file or stale definitions invalidate the old verdict.
+Scan current file starts a separate scan. Review detections opens Files &
+scans and focuses the matching path when listed. Review the detection ID,
+digest and signature before acting. A path can identify several findings.
+
+An active sensor can offer a reviewed outbound block on a recent host
+executable. The network provider requests fresh authorization and reads
+the incident again. A contradictory process observation, stale heartbeat
+or changed executable cancels that review. The scanner remains independently
+available. No case automatically terminates a process or edits policy.
+
+See [protection architecture](PROTECTION_ARCHITECTURE.md) for the claim
+boundaries and [temporary file review](FILE_SECURITY.md#temporary-false-positive-review)
+for exceptions.
+
 ## Sensor and trust boundary
 
 Context 132 retains normal system execution identities in the bounded ancestry
@@ -155,6 +188,12 @@ requires distinct consecutive execution/export round trips, verified selected
 policy attachments, export catch-up and 30 seconds without a new gap.
 `sensor_health.py` tracks a bounded set of pending probes across reader delay;
 issuing a new probe no longer invalidates the previous outstanding response.
+Tetragon retries missing context four times at one-second intervals. A missing
+parent stays unknown. Confirmation follows issued probe order across batches,
+not the number of reader ticks. An old response (>40 seconds), skipped sequence,
+sensor restart, ingestion failure or lost coverage cannot establish a healthy
+pair. Persistent partial coverage alerts after 60 seconds. Active high threats
+take precedence over lower-severity events before the 16-incident display cap.
 Probe age, matched/sent counts, latency, catch-up and specific health reasons are
 reported. Unexpected reader exceptions are journaled instead of silently hidden.
 Historical loss counters persist. The old counter mixed dropped-event counts

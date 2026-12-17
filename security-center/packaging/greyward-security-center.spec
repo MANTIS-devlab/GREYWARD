@@ -1,6 +1,6 @@
 Name:           greyward-security-center
 Version:        0.1.0
-Release:        158%{?dist}
+Release:        188%{?dist}
 Summary:        GREYWARD local security posture and control application
 License:        GPL-3.0-only AND Apache-2.0 AND OFL-1.1 AND CC0-1.0 AND MIT
 Source0:        %{name}-%{version}.tar.gz
@@ -24,6 +24,10 @@ Requires:       nautilus
 Requires:       python3-gobject-base
 Requires:       gtk4
 Requires:       zenity
+Conflicts:      greyward-application-security-experimental < 0.1.0-100
+Conflicts:      greyward-application-enrollment < 0.1.0-122
+# Approval requires the current USB attachment view.
+Conflicts:      greyward-security-context < 0.1.0-188
 
 %description
 Unprivileged Tauri 2 application for the GREYWARD Security Center, with a
@@ -63,6 +67,7 @@ printf 'GREYWARD_TIMING stage=rust-tests seconds=%s\n' "$((SECONDS - test_starte
 %endif
 
 %install
+cp vendor/tao-0.35.3/LICENSE LICENSE.tao
 install -Dm0644 data/scan-notifications/greyward-scan-clean.svg %{buildroot}%{_datadir}/greyward-security-center/scan-notifications/greyward-scan-clean.svg
 install -m0644 data/scan-notifications/greyward-scan-{review,threat,neutral}.svg %{buildroot}%{_datadir}/greyward-security-center/scan-notifications/
 mkdir -p %{buildroot}%{_datadir}/icons/hicolor/scalable/apps
@@ -104,7 +109,7 @@ install -Dm0755 greyward-safe-open.so \
 %{_datadir}/icons/hicolor/scalable/apps/greyward-intelligence-*.svg
 %license LICENSE
 %license tauri/frontend/assets/country-flags/LICENSE.flag-icons
-%license vendor/tao-0.35.3/LICENSE
+%license LICENSE.tao
 %license data/fonts/Inter-OFL-1.1.txt
 %license data/fonts/Material-Symbols-Apache-2.0.txt
 %doc THIRD_PARTY_NOTICES.md
@@ -127,6 +132,81 @@ install -Dm0755 greyward-safe-open.so \
 %postun
 /usr/bin/fc-cache -f >/dev/null 2>&1 || :
 %changelog
+* Wed Dec 16 2026 MANTIS SYSTEMS - 0.1.0-188
+- Keep verified security counts visible without premature reminders or compatibility alarms.
+
+* Wed Dec 16 2026 MANTIS SYSTEMS - 0.1.0-187
+- Offer the private account folder through the existing verified lock review.
+
+* Wed Dec 16 2026 MANTIS SYSTEMS - 0.1.0-186
+- Offer temporary exceptions only for eligible findings and keep revocation available.
+
+* Wed Dec 16 2026 MANTIS SYSTEMS - 0.1.0-185
+- Clarify how capture notifications and persistent activity indicators interact.
+
+* Wed Dec 16 2026 MANTIS SYSTEMS - 0.1.0-184
+- Distinguish a delayed Feodo refresh from expiry and recheck unavailable reports.
+
+* Wed Dec 16 2026 MANTIS SYSTEMS - 0.1.0-183
+- Keep navigation responsive during reads, delay transient indicators and avoid duplicate live reads
+
+* Wed Dec 16 2026 MANTIS SYSTEMS - 0.1.0-182
+- Expand desktop window drag areas and keep diagnostic text selectable
+- Preserve focus during scan, inventory and update refreshes and defer closed package pages
+
+* Wed Dec 16 2026 MANTIS SYSTEMS - 0.1.0-181
+- Refine the overview, scanner and update workflows and control feedback
+
+* Wed Dec 16 2026 MANTIS SYSTEMS - 0.1.0-180
+- Draw score numerals as paths to prevent small Qt icons from filling in
+
+* Wed Dec 16 2026 MANTIS SYSTEMS - 0.1.0-179
+- Improve small scan symbols and fit all risk scores within the dial
+
+* Wed Dec 16 2026 MANTIS SYSTEMS - 0.1.0-178
+- Refresh scan outcomes and behavioral gauges.
+
+* Tue Dec 15 2026 MANTIS SYSTEMS - 0.1.0-177
+- Surface compatibility holds and group security fixes, apps and system updates.
+
+* Tue Dec 15 2026 MANTIS SYSTEMS - 0.1.0-170
+- Bind connection changes to the reviewed profile and preserve incident evidence.
+
+* Tue Dec 15 2026 MANTIS SYSTEMS - 0.1.0-169
+- Show superseded policies and distinguish interpreter and deployment evidence.
+- Query interface zones over D-Bus and leave tunnel MAC and zone settings alone.
+
+* Tue Dec 15 2026 MANTIS SYSTEMS - 0.1.0-168
+- Show review boundaries for runtimes and provider continuity.
+
+* Tue Dec 15 2026 MANTIS SYSTEMS - 0.1.0-167
+- Handle protected desktop storage and distinguish offline from network DNS.
+
+* Tue Dec 15 2026 MANTIS SYSTEMS - 0.1.0-166
+- Bind DNS changes to a fresh desktop review and display independent policy continuity.
+
+* Tue Dec 15 2026 MANTIS SYSTEMS - 0.1.0-165
+- Review incident files, exception lifetimes and renewal in context.
+
+* Tue Dec 15 2026 MANTIS SYSTEMS - 0.1.0-164
+- Bind incident response to live executable identity and verify policy continuity
+
+* Mon Dec 14 2026 MANTIS SYSTEMS - 0.1.0-163
+- Recover after crashes and claim navigation requests atomically.
+
+* Mon Dec 14 2026 MANTIS SYSTEMS - 0.1.0-162
+- Preserve independent journal evidence during local history outages.
+
+* Mon Dec 14 2026 MANTIS SYSTEMS - 0.1.0-161
+- Share native posture and preserve evidence timing across protection surfaces.
+
+* Mon Dec 14 2026 MANTIS SYSTEMS - 0.1.0-160
+- Surface temporary false-positive decisions and background scan status.
+- Ship the project and Tao license texts under distinct filenames.
+
+* Mon Dec 14 2026 MANTIS SYSTEMS - 0.1.0-159
+- Verify offline handoff and file action results, recover interrupted quarantine and restore.
+
 * Sat Dec 12 2026 MANTIS SYSTEMS - 0.1.0-158
 - Inspect observed decisions by minute and restore live evidence after interruptions.
 

@@ -4,9 +4,25 @@ import gzip
 import os
 from pathlib import Path
 import tempfile
+import socket
+import ssl
+from unittest.mock import patch
 import unittest
 import urllib.error
 from unittest.mock import Mock
+
+
+class RefreshStatusTests(unittest.TestCase):
+    def test_only_transient_network_failure_defers(self):
+        from greyward_security_context import geoip_update as module
+        with patch.object(module, "update") as update, patch("builtins.print") as output:
+            update.side_effect = urllib.error.URLError(socket.gaierror(socket.EAI_AGAIN, "dns"))
+            self.assertEqual(module.main(),75)
+            self.assertIn("DEFERRED",output.call_args.args[0])
+            for problem in (ssl.SSLCertVerificationError(), "invalid origin"):
+                update.side_effect = urllib.error.URLError(problem)
+                with self.assertRaises(urllib.error.URLError):
+                    module.main()
 
 
 @unittest.skipUnless(os.environ.get('GREYWARD_GEOIP_TEST_DB'), 'explicit native real-MMDB fixture')
@@ -22,6 +38,11 @@ class GeoipUpdateTests(unittest.TestCase):
             original = (Path(directory)/DATABASE).read_bytes()
             second = update(directory, today=today, download=download)
             self.assertFalse(second['downloaded']); self.assertEqual(download.call_count, 1)
+            changed = bytearray(original)
+            changed[len(changed)//2] ^= 1
+            (Path(directory)/DATABASE).write_bytes(changed)
+            self.assertTrue(update(directory, today=today, download=download)['downloaded'])
+            self.assertEqual((Path(directory)/DATABASE).read_bytes(), original)
             future = (today.replace(day=28) + dt.timedelta(days=5)).replace(day=1)
             download.side_effect = urllib.error.URLError('offline fixture')
             with self.assertRaises(urllib.error.URLError):

@@ -1,0 +1,20 @@
+[Unit]
+Description=Explain a GREYWARD protected login failure at the local console
+After=plymouth-quit-wait.service
+ConditionPathExists=/etc/greyward-production-complete
+ConditionPathExists=!/system-update
+RefuseManualStart=yes
+
+[Service]
+Type=oneshot
+StandardOutput=tty
+TTYPath=/dev/tty1
+StandardInput=null
+ExecStart=/usr/bin/echo "GREYWARD could not verify the protected desktop. Sign-in is paused."
+ExecStart=/usr/bin/echo "Restart once to retry. If this persists, use the encrypted maintenance console."
+ExecStart=/usr/bin/echo "Boot option: systemd.unit=greyward-maintenance.target"
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateNetwork=yes

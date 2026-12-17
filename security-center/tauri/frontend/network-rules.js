@@ -13,11 +13,13 @@
     family: "Address family", any: "IPv4 and IPv6", scope: "Applies to", user: "My account", system: "All users", zone: "Firewall zone", service: "Service", customPorts: "Custom ports", source: "Source address or subnet", sourceHint: "Empty means any source in the selected zone.",
     description: "Note", review: "Review changes", apply: "Authenticate and apply", cancel: "Cancel", edit: "Edit", duplicate: "Duplicate", disable: "Disable", enable: "Enable", remove: "Delete", up: "Move earlier", down: "Move later",
     reviewTitle: "Review network changes", reviewCopy: "These changes are not applied yet. Authentication confirms this exact transaction.",
+    readback: "Saved. The current rule could not be confirmed. Refresh before making another change.",
+    reviewUnavailable: "Rule changes require an administrator account and a working policy service.",
     saving: "Waiting for protected authentication…", saved: "Policy saved for future matching connections. Existing connections may remain open.",
     previewError: "The change could not be reviewed.", applyError: "The change was not applied.", loading: "Reading current rules…", import: "Import", export: "Export", importHint: "Import adds reviewed rules; it does not replace your existing policy.",
     exportTitle: "Export network rules", exportCopy: "This export contains all rules for the selected provider and their network scopes. Review it before sharing.",
     selected: "Selected rules", enabled: "Enabled", disabled: "Disabled", all: "All states", next: "Next", previous: "Previous", total: "rules", owner: "GREYWARD", currentPage: "Export this page", close: "Close",
-    savedState: "Saved", loadedState: "Loaded by engine", observedState: "Observed matching", expiredState: "Expired", disabledState: "Disabled", unavailableState: "Unavailable",
+    savedState: "Saved", loadedState: "Loaded by engine", observedState: "Observed matching", expiredState: "Expired", reviewAgain: "Review required", renew: "Restart duration from preview", disabledState: "Disabled", unavailableState: "Unavailable",
     nativeScope: "Executable scope", wholeSystem: "System-wide incoming access", allowNotice: "Allow does not block other destinations. Managed DNS and threat restrictions still apply.",
     revokeNotice: "Deleting or disabling a rule changes future decisions; it does not recover data or necessarily close established connections.",
     noEdit: "An active administrator session is required to change rules.", sameEngine: "OpenSnitch controls application connections. firewalld controls incoming access.",
@@ -36,11 +38,13 @@
     family: "Famille d’adresses", any: "IPv4 et IPv6", scope: "S’applique à", user: "Mon compte", system: "Tous les utilisateurs", zone: "Zone du pare-feu", service: "Service", customPorts: "Ports personnalisés", source: "Adresse ou sous-réseau source", sourceHint: "Vide : toute source dans la zone sélectionnée.",
     description: "Note", review: "Examiner les changements", apply: "S’authentifier et appliquer", cancel: "Annuler", edit: "Modifier", duplicate: "Dupliquer", disable: "Désactiver", enable: "Activer", remove: "Supprimer", up: "Placer avant", down: "Placer après",
     reviewTitle: "Examiner les changements réseau", reviewCopy: "Rien n’est encore appliqué. L’authentification confirme cette transaction précise.",
+    readback: "Enregistré. La règle actuelle reste à confirmer. Actualisez avant toute autre modification.",
+    reviewUnavailable: "La modification des règles exige un compte administrateur et un service de stratégie opérationnel.",
     saving: "En attente de l’authentification protégée…", saved: "Politique enregistrée pour les prochaines connexions correspondantes. Les connexions existantes peuvent rester ouvertes.",
     previewError: "Impossible d’examiner le changement.", applyError: "Le changement n’a pas été appliqué.", loading: "Lecture des règles actuelles…", import: "Importer", export: "Exporter", importHint: "L’import ajoute des règles après examen ; il ne remplace pas votre politique.",
     exportTitle: "Exporter les règles réseau", exportCopy: "Cet export contient toutes les règles du fournisseur sélectionné et leur portée réseau. Examinez-le avant de le partager.",
     selected: "Règles sélectionnées", enabled: "Activée", disabled: "Désactivée", all: "Tous les états", next: "Suivante", previous: "Précédente", total: "règles", owner: "GREYWARD", currentPage: "Exporter cette page", close: "Fermer",
-    savedState: "Enregistrée", loadedState: "Chargée par le moteur", observedState: "Correspondance observée", expiredState: "Expirée", disabledState: "Désactivée", unavailableState: "Indisponible",
+    savedState: "Enregistrée", loadedState: "Chargée par le moteur", observedState: "Correspondance observée", expiredState: "Expirée", reviewAgain: "À réexaminer", renew: "Renouveler la durée dès l’aperçu", disabledState: "Désactivée", unavailableState: "Indisponible",
     nativeScope: "Portée de l’exécutable", wholeSystem: "Accès entrant pour le système", allowNotice: "Autoriser ne bloque pas les autres destinations. Les restrictions DNS et contre les menaces restent applicables.",
     revokeNotice: "Supprimer ou désactiver une règle modifie les décisions futures ; cela ne récupère pas les données et ne ferme pas nécessairement les connexions existantes.",
     noEdit: "Une session administrateur active est nécessaire pour modifier les règles.", sameEngine: "OpenSnitch contrôle les connexions des applications. firewalld contrôle l’accès entrant.",
@@ -221,12 +225,14 @@
         <div class="network-editor-basics${state.view==="applications" ? " is-application":""}">${field("name","name",d.name)}${state.view==="ip" ? select("flow_provider","trafficType",[["incoming",c("incomingDirection")],["application",c("outgoingDirection")]],d.provider):""}${select("enabled","configuration",[["true",c("enabled")],["false",c("disabled")]],String(d.enabled))}</div>
         <div class="network-flow-path"><section class="network-flow-endpoint"><div class="network-flow-caption"><span class="network-flow-number">01</span><div><h3>${esc(c("from"))}</h3><p>${esc(c(incoming ? "remoteSource":state.view==="ip" ? "thisDevice":"localApplication"))}</p></div></div>${incoming ? field("source","source",d.source,"sourceHint"):state.view==="ip" ? `<div class="network-local-object">${icon("system")}<strong>${esc(c("thisDevice"))}</strong><small>${esc(c(d.scope==="system" ? "system":"user"))}</small></div>`:applicationPicker(d)}</section><span class="network-flow-arrow" aria-hidden="true">${icon("arrow")}</span><section class="network-flow-endpoint"><div class="network-flow-caption"><span class="network-flow-number">02</span><div><h3>${esc(c("to"))}</h3><p>${esc(c(incoming ? "thisDevice":"destinations"))}</p></div></div>${incoming ? select("zone","zone",(state.data?.catalog?.zones || []).map(z=>[z,z]),d.zone):field("destinations","destinations",destinationText(d.destinations),state.view==="ip" ? "ipOnly":"destinationHint")}</section></div>
         ${servicePicker(d)}<section class="network-flow-decision"><div class="network-flow-caption"><span class="network-flow-number">04</span><h3>${esc(c("decision"))}</h3></div><div class="network-rule-field-pair">${select("action","action",[["deny",c("deny")],["allow",c("allow")]],d.action)}${select("lifetime","lifetime",["permanent","boot","15m","1h"].map(v=>[v,c(v)]),d.lifetime)}</div></section>
+        ${state.editing && !incoming && ["15m","1h","boot"].includes(d.lifetime) ? `<label><input type="checkbox" name="renew"${d.renew?" checked":""}> ${esc(c("renew"))}</label>`:""}
         <details class="network-rule-advanced"><summary>${esc(c("advanced"))}</summary><div class="network-rule-field-pair">${select("family","family",[["any",c("any")],["ipv4","IPv4"],["ipv6","IPv6"]],d.family)}${!incoming ? select("scope","scope",[["user",c("user")],["system",c("system")]],d.scope):""}</div>${field("description","description",d.description)}${!incoming && d.path!=="*" ? `<p>${esc(c("nativeScope"))}: <code>${esc(d.path)}</code></p>`:""}</details>
         <div class="network-editor-footer"><div><span class="eyebrow">${esc(c("summary"))}</span><output data-rule-summary>${esc(summary(d))}</output><small>${esc(engine(d.provider))} · ${esc(c(incoming ? "wholeSystem":"allowNotice"))}</small></div><button class="primary" type="submit"${!active ? " disabled":""}>${esc(c("review"))} ${icon("arrow")}</button></div>${!active ? `<p class="network-rule-warning">${esc(c("providerUnavailable"))}</p>`:""}</fieldset></form></dialog>`;
     }
+    const ruleStateKey=value=>({SAVED:"savedState",LOADED:"loadedState",OBSERVED:"observedState",REVIEW_REQUIRED:"reviewAgain",EXPIRED:"expiredState",DISABLED:"disabledState",UNAVAILABLE:"unavailableState"})[value] || "unavailableState";
     function review() {
       if(!state.preview)return "";
-      return `<dialog data-rule-dialog class="network-rule-review" aria-label="${esc(c("reviewTitle"))}"><div class="eyebrow">${esc(providerName(state.provider))} · ${esc(engine(state.provider))}</div><h2>${esc(c("reviewTitle"))}</h2><p>${esc(c("reviewCopy"))} ${esc(c("applyScope"))}</p><div class="network-rule-change-list">${state.preview.changes.map(change=>`<article><strong>${esc(c(change.operation==="enable" ? "availabilityChange":change.operation==="restore order" ? "restoreOrder":change.operation))} · ${esc(change.rule.name)}</strong><p>${esc(change.operation==="restore order" ? c("restoreOrder"):change.rule.provider ? summary(change.rule):change.rule.name)}</p></article>`).join("")}</div>${state.preview.warnings.map(w=>`<p class="network-rule-warning">${esc(w)}</p>`).join("")}<div class="network-rule-actions"><button class="primary" data-rule-apply${state.busy ? " disabled":""}>${esc(c(state.busy ? "saving":"apply"))}</button><button class="secondary" data-rule-cancel>${esc(c("cancel"))}</button></div></dialog>`;
+      return `<dialog data-rule-dialog class="network-rule-review" aria-label="${esc(c("reviewTitle"))}"><div class="eyebrow">${esc(providerName(state.provider))} · ${esc(engine(state.provider))}</div><h2>${esc(c("reviewTitle"))}</h2><p>${esc(c("reviewCopy"))} ${esc(c("applyScope"))}</p><div class="network-rule-change-list">${state.preview.changes.map(change=>`<article><strong>${esc(c(change.operation==="enable" ? "availabilityChange":change.operation==="restore order" ? "restoreOrder":change.operation))} · ${esc(change.rule.name)}</strong><p>${esc(change.operation==="restore order" ? c("restoreOrder"):change.rule.provider ? summary(change.rule):change.rule.name)}</p>${change.rule.path ? `<code>${esc(change.rule.path)}${Number.isInteger(change.rule.uid) ? " · UID "+change.rule.uid : ""}</code>` : ""}</article>`).join("")}</div>${state.preview.warnings.map(w=>`<p class="network-rule-warning">${esc(w)}</p>`).join("")}<div class="network-rule-actions"><button class="primary" data-rule-apply${state.busy ? " disabled":""}>${esc(c(state.busy ? "saving":"apply"))}</button><button class="secondary" data-rule-cancel>${esc(c("cancel"))}</button></div></dialog>`;
     }
     function filteredRules() {
       const query=state.search.trim().toLowerCase();
@@ -234,16 +240,20 @@
     }
     function row(rule) {
       const incoming=rule.provider==="incoming", ip=isIP(rule), service=selectedService(rule), app=appFor(rule);
-      const label=({SAVED:"savedState",LOADED:"loadedState",OBSERVED:"observedState",EXPIRED:"expiredState",DISABLED:"disabledState",UNAVAILABLE:"unavailableState"})[rule.state] || "savedState";
+      const label=ruleStateKey(rule.state);
       const source=incoming ? rule.source || c("anySource"):ip ? c("thisDevice"):app.name;
       const destination=incoming ? `${c("thisDevice")} · ${rule.zone}`:destinationText(rule.destinations) || c("anyDestination");
       const cell=(focus,html)=>`<button class="network-rule-cell" data-rule-action="edit" data-rule-focus="${focus}" data-id="${esc(rule.id)}">${html}</button>`;
       return `<tr data-rule-id="${esc(rule.id)}"><td><input type="checkbox" data-rule-select="${esc(rule.id)}" aria-label="${esc(rule.name)}"${state.selected.has(rule.id) ? " checked":""}></td><td class="network-order"><strong>${incoming ? "IN":"OUT"} ${Number(rule.position)+1}</strong><span>${esc(engine(rule.provider))}</span></td><td><button class="network-rule-switch" data-rule-action="${rule.enabled ? "disable":"enable"}" data-id="${esc(rule.id)}" aria-label="${esc(c(rule.enabled ? "disable":"enable"))} ${esc(rule.name)}" aria-pressed="${rule.enabled}"${!canEdit(rule.provider) ? " disabled":""}><span></span>${esc(c(rule.enabled ? "enabled":"disabled"))}</button><small class="network-rule-state state-${String(rule.state).toLowerCase()}">${esc(c(label))}</small>${rule.observed?.decisions!=null ? `<small>${esc(rule.observed.decisions)} ${esc(c("matches"))}</small>`:""}</td><td>${cell("action",`<span class="network-rule-action action-${esc(rule.action)}">${esc(c(rule.action))}</span>`)}</td><td class="network-rule-name">${cell("name",`<strong>${esc(rule.name)}</strong><small>${esc(c(incoming ? "incomingDirection":"outgoingDirection"))}</small>`)}</td><td><div class="network-rule-source">${!ip ? appMark(app):""}${cell(incoming ? "source":ip ? "flow_provider":"application_query",`<span>${esc(source)}<small>${esc(incoming ? c("wholeSystem"):rule.scope==="system" ? c("system"):Number.isInteger(rule.uid) && rule.uid!==state.data.actor_uid ? `UID ${rule.uid}`:c("user"))}</small></span>`)}</div></td><td>${cell(incoming ? "zone":"destinations",`<span class="network-cell-value">${esc(destination)}</span>`)}</td><td>${cell("service_query",`<strong class="network-service-name">${esc(service?.label || c("customService"))}</strong><code class="network-service-ports">${esc(service ? servicePortLabel(service) || c("definitionMissing"):(portsText(rule.ports) || c("anyService"))+" · "+(rule.protocols || []).join("/").toUpperCase())}</code>`)}</td><td><details class="network-rule-menu"><summary aria-label="${esc(c("edit"))}">···</summary><div>${["edit","duplicate",rule.enabled ? "disable":"enable","up","down","remove"].map(a=>`<button data-rule-action="${a}" data-id="${esc(rule.id)}"${!canEdit(rule.provider) ? " disabled":""}>${esc(c(a))}</button>`).join("")}</div></details></td></tr>`;
     }
+    function heading(action = "") {
+      const ip = state.view === "ip";
+      return `<header class="network-rules-header"><div><div class="eyebrow">${esc(t("nav.network"))}</div><h1>${esc(c(ip ? "ipFiltering" : "applicationRules"))}</h1><p>${esc(c(ip ? "ipIntro" : "applicationIntro"))}</p></div>${action}</header>`;
+    }
     function markup() {
       const data=state.data, filtered=filteredRules(), rows=filtered.slice(state.offset,state.offset+100);
       const unavailable=!data || (state.view==="applications" ? !Number.isInteger(data.providers.application.revision):state.filterProvider!=="all" ? !Number.isInteger(data.providers[state.filterProvider].revision):!viewRules().length && Object.values(data.providers).some(p=>!Number.isInteger(p.revision)));
-      return `<section class="network-rules-product" data-network-rules><header class="network-rules-header"><div><div class="eyebrow">${esc(t("nav.network"))}</div><h1>${esc(c(state.view==="ip" ? "ipFiltering":"applicationRules"))}</h1><p>${esc(c(state.view==="ip" ? "ipIntro":"applicationIntro"))}</p></div><button class="primary" data-rule-new${!(state.view==="applications" ? canEdit("application"):state.filterProvider==="all" ? data?.capabilities?.edit:canEdit(state.filterProvider)) ? " disabled":""}>${icon("plus")} ${esc(c("new"))}</button></header>
+      return `<section class="network-rules-product" data-network-rules>${heading(`<button class="primary" data-rule-new${!(state.view==="applications" ? canEdit("application"):state.filterProvider==="all" ? data?.capabilities?.edit:canEdit(state.filterProvider)) ? " disabled":""}>${icon("plus")} ${esc(c("new"))}</button>`)}
         <nav class="network-rule-views" aria-label="${esc(c("title"))}">${[["applications","applicationRules"],["ip","ipFiltering"]].map(([view,key])=>`<button data-rule-view="${view}" aria-pressed="${state.view===view}">${icon(view==="ip" ? "network":"applications")} ${esc(c(key))}<span>${(view==="ip" ? data && Object.values(data.providers).every(p=>Number.isInteger(p.revision)) : Number.isInteger(data?.providers?.application?.revision)) ? data.rules.filter(r=>view==="ip" ? isIP(r):!isIP(r)).length:"—"}</span></button>`).join("")}</nav><div class="network-rules-toolbar">${state.view==="ip" ? `<div class="network-rules-filters" role="group" aria-label="${esc(c("direction"))}">${[["all",c("allDirections")],["incoming",c("incomingDirection")],["application",c("outgoingDirection")]].map(([p,label])=>`<button data-rule-filter-provider="${p}" aria-pressed="${p===state.filterProvider}">${esc(label)}</button>`).join("")}</div>`:""}<input data-rule-search placeholder="${esc(c("searchAll"))}" aria-label="${esc(c("searchAll"))}" value="${esc(state.search)}"><select data-rule-filter aria-label="${esc(c("state"))}">${options([["",c("all")],["ACTIVE",c("active")],["DISABLED",c("disabledState")],["EXPIRED",c("expiredState")]],state.filter)}</select><button class="secondary" data-rule-refresh aria-label="${esc(t("ui.refresh"))}" title="${esc(t("ui.refresh"))}">${icon("refresh")}</button><label class="secondary network-import">${esc(c("import"))}<input type="file" accept="application/json,.json" data-rule-import aria-label="${esc(c("import"))}"${!data?.capabilities?.edit ? " disabled":""}></label><details class="network-rule-menu"><summary class="secondary">${esc(c("export"))}</summary><div>${["application","incoming"].map(p=>`<button data-rule-export="${p}"${!Number.isInteger(data?.providers?.[p]?.revision) ? " disabled":""}>${esc(c(p==="application" ? "exportApplications":"exportIncoming"))}</button>`).join("")}</div></details></div>
         <div class="network-rule-feedback" role="status">${esc(state.error || state.feedback || "")}</div>${state.undo ? `<button class="text-button" data-rule-undo>${esc(c("undo"))}</button>`:""}${state.preview ? review():editor()}
         ${["application","incoming"].map(p=>{const count=viewRules().filter(r=>r.provider===p && state.selected.has(r.id)).length;return count ? `<div class="network-rule-bulk"><strong>${esc(providerName(p))} · ${count} ${esc(c("selected"))}</strong>${["enable","disable","remove"].map(a=>`<button class="secondary" data-rule-bulk="${a}" data-provider="${p}">${esc(c(a))}</button>`).join("")}</div>`:"";}).join("")}
@@ -274,6 +284,7 @@
         d.path="*";d.all_applications=true;
         if(d.destinations.some(v=>!["ip","network"].includes(v.kind)))throw new Error(c("ipRequired"));
       }
+      d.renew=values.renew==="on";
       if(values.enabled!=null)d.enabled=values.enabled==="true";
       d.protocols=values.protocol==="both" ? ["tcp","udp"]:[values.protocol || d.protocols?.[0] || "tcp"];
       d.ports=values.ports ?? d.ports;
@@ -301,8 +312,23 @@
       if(!state.preview || state.busy || !canEdit(state.provider))return;
       state.busy=true;draw();
       try {
+        const changes=state.preview.changes;
+        const created=changes.length===1 && changes[0].operation==="create" && changes[0].rule.provider==="application" && changes[0].rule;
         const provider=state.provider, saved=await call("apply",{transaction:state.preview.transaction},125000);
-        state.undo=saved.undo ? {token:saved.undo,provider}:null;state.preview=null;state.draft=null;state.feedback=c("saved");await load();state.selected.clear();
+        state.undo=saved.undo ? {token:saved.undo,provider}:null;state.preview=null;state.draft=null;state.feedback=c("saved");
+        const current=await load();
+        state.selected.clear();
+        const actual=created && current?.rules.find(r=>r.id===created.id);
+        if (!current || current.revision!==saved.revision ||
+            (created && (!actual || actual.updated_at!==created.updated_at || actual.action!==created.action ||
+              actual.path!==created.path || actual.uid!==created.uid))) {
+          state.undo=null;
+          state.feedback=c("readback");
+          state.error=[state.feedback,state.error].filter(Boolean).join(" · ");
+        } else if (actual) {
+          const label=ruleStateKey(actual.state);
+          state.feedback=label ? [actual.name,c(label),c("saved")].join(" · ") : c("readback");
+        }
       } catch (error) {
         // Read back the revision even if the recovery write failed after commit.
         state.preview = null;
@@ -396,7 +422,7 @@
       root.querySelector("[data-rule-export-close]")?.addEventListener("click",()=>{state.exportText="";draw();});
       root.querySelector("[data-rule-download]")?.addEventListener("click",e=>{const url=URL.createObjectURL(new Blob([state.exportText],{type:"application/json"}));e.currentTarget.href=url;setTimeout(()=>URL.revokeObjectURL(url),1000);});
     }
-    return {load,markup,bind,exportDocument,reviewCommands:async commands=>{state.provider="application";if (!state.data && !await load()) {draw();return;}await preview(commands);},begin:values=>{state.provider=values?.provider || "application";state.view=values && isIP({...values,provider:state.provider}) ? "ip":"applications";fresh(values);},state};
+    return {load,heading,markup,bind,exportDocument,reviewCommands:async commands=>{state.provider="application";if (!state.data && !await load()) {draw();return;}if(!canEdit("application")){state.error=c("reviewUnavailable");draw();return;}await preview(commands);},begin:values=>{state.provider=values?.provider || "application";state.view=values && isIP({...values,provider:state.provider}) ? "ip":"applications";fresh(values);},state};
   }
   globalThis.GREYWARD_NETWORK_RULES = Object.freeze({create,copy:catalogs,destinations,portsText,serviceScope});
 })();

@@ -23,6 +23,8 @@ class ShellSummaryTests(unittest.TestCase):
             return build_shell_summary(summary, secure_dns=dns, now_value=self.now)["vpn"]["state"]
         self.assertEqual(project(observed), "OFF")
         self.assertEqual(project({**observed, "effective_policy": "Disconnected"}), "OFF")
+        self.assertEqual(project({**observed, "vpn_links": ["prtnqa"], "tunnel_detected": True,
+                                  "effective_policy":"Unavailable", "degradation_reason":"VpnDnsUnconfirmed"}), "ACTIVE")
         # Split VPN with separately managed DNS must still say Active.
         self.assertEqual(project({**observed, "vpn_links": ["synthetic0"]}), "ACTIVE")
         self.assertEqual(project({**observed, "effective_policy": "VPNOwned", "vpn_links": ["synthetic0"]}), "ACTIVE")
@@ -40,8 +42,11 @@ class ShellSummaryTests(unittest.TestCase):
     def test_definition_initialization_and_refresh_are_not_lost_as_provider_failure(self):
         from greyward_security_context.shell_summary import _malware
         for state in ('INITIALIZING', 'UPDATING', 'OUTDATED', 'UNAVAILABLE'):
-            self.assertEqual(_malware({}, {'status': state})['state'], state)
+            self.assertEqual(_malware({}, {'status': state, 'active_threats': 0})['state'], state)
         self.assertEqual(_malware({}, {'status': 'invented-success'})['state'], 'UNAVAILABLE')
+        old = {"recent_events": [{"kind": "THREAT_RESOLVED", "state": "THREAT"}]}
+        for count, expected in [(None, "UNAVAILABLE"), (False, "UNAVAILABLE"), (-1, "UNAVAILABLE"), (0, "CURRENT"), (1, "THREAT")]:
+            self.assertEqual(_malware(old, {"status": "CURRENT", "active_threats": count})["state"], expected)
         self.assertIsNone(_malware({}, {'status': 'INITIALIZING'})['database_age_seconds'])
 
     def setUp(self):

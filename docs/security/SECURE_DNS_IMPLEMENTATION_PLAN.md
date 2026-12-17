@@ -26,14 +26,18 @@ systemd filesystem protections, and limited to the typed methods below.
 
 ## Policy and measured state
 
-Persisted desired policy is in `/var/lib/greyward/secure-dns/policy.json` and
+After first import the reconciler commits to
+`/var/lib/greyward/dns-continuity/current.json` and repairs the mirror in
+`/var/lib/greyward/secure-dns/policy.json`. The chosen mode
 currently supports `Automatic` (default), `Privacy`, and `NetworkDefault`.
 Automatic/Privacy use the ordered encrypted provider chain Quad9
 (`dns.quad9.net`) → Control D p2 (`p2.freedns.controld.com`) → AdGuard Public
 (`dns.adguard-dns.com`), all over DoT port 853. The selected provider is
 reported in runtime state; the order is persisted so it is inspectable.
 
-Runtime state is written to `/run/greyward-secure-dns/state.json` and separates:
+The provider serves a time-limited observation via `GetState`. The desktop
+requires fresh Polkit authorization and rechecks the active session before a
+policy change. The observation separates
 
 - `desired_policy`: the user's selected intent;
 - `effective_policy`: `SecureProvider`, `VPNOwned`, `NetworkDefault`,

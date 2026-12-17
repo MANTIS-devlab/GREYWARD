@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from greyward_security_context.file_security import FileSecurityManager, _parse_found, _safe_detected_file, _unlink_verified_source, file_activity_items
+from greyward_security_context.file_security import FileSecurityManager, _file_ref, _hash_file, _parse_found, _safe_detected_file, _unlink_verified_source, file_activity_items
 from greyward_security_context.telemetry import TelemetryStore
 
 CURRENT_UID = getattr(os, "getuid", lambda: None)()
@@ -83,6 +83,19 @@ class FileSecurityContractTests(unittest.TestCase):
             self.assertTrue(store.list_file_scans(1)[0]['ended_at'])
             recovered = FileSecurityManager(store)
             self.assertEqual(recovered.detections()[0]['state'], 'DETECTED')
+            scans = store.list_file_scans(2)
+            self.assertEqual(len(scans), 2)
+            for scan in scans:
+                report = recovered.status(scan['operation_id'])
+                self.assertEqual(report["detection_count"], 1)
+                self.assertEqual([x["detection_id"] for x in report["detections"]],
+                                 [recovered.detections()[0]["detection_id"]])
+            from contextlib import closing
+            with closing(store._connect()) as db, db:
+                db.execute("DELETE FROM file_scan_operations")
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM file_scan_matches").fetchone()[0], 0)
+            self.assertEqual(len(recovered.detections()), 1)
+
 
     def test_found_output_is_bounded_and_typed(self):
         self.assertEqual(_parse_found("/tmp/sample: Eicar-Signature FOUND"), ("/tmp/sample", "Eicar-Signature"))
@@ -239,6 +252,24 @@ class FileSecurityContractTests(unittest.TestCase):
                     manager.start("FILE", [str(source)], owner_uid=CURRENT_UID)
             self.assertEqual(store.list_file_scans(64), [])
 
+    def test_zero_exit_with_missing_output_does_not_certify_the_folder(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "selection"
+            root.mkdir()
+            (root / "private.txt").write_text("private")
+            store = TelemetryStore(Path(directory) / "events.sqlite3")
+            store.create_file_scan({"operation_id":"silent", "mode":"FOLDER", "scope":{"path":str(root)},
+                                    "state":"QUEUED", "phase":"QUEUED", "started_at":"2026-08-31T10:00:00Z"})
+            manager = FileSecurityManager(store)
+            class Silent:
+                pid = 1
+                stdout = iter([])
+                def wait(self, timeout=None): return 0
+                def poll(self): return 0
+            with patch("greyward_security_context.file_security.clamav_status", return_value={"status":"CURRENT","engine_version":"1","database_version":"2"}), patch("greyward_security_context.file_security.subprocess.Popen", side_effect=scanner_fixture(Silent)):
+                manager._run("silent", "FOLDER", {"path":str(root)}, threading.Event())
+            self.assertEqual(store.get_file_scan("silent")["state"], "PARTIAL")
+
     def test_detected_files_are_counted_once_and_clean_files_are_inspected_once(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "selection"
@@ -345,6 +376,60 @@ class FileSecurityContractTests(unittest.TestCase):
         self.assertEqual({item["event_id"] for item in projected}, {f"event-{event_type}" for event_type in event_types})
         self.assertEqual({item["category"] for item in projected}, {"FILE_SECURITY"})
 
+    @unittest.skipUnless(os.name == "posix", "Linux quarantine")
+    def test_interrupted_quarantine_and_failed_restore_are_retryable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "sample"
+            source.write_bytes(b"fixture")
+            store = TelemetryStore(root / "db")
+            store.upsert_file_detection({"detection_id":"det-test", "operation_id":"scan",
+                "original_path":str(source), "file_ref":_file_ref(str(source)), "file_hash":_hash_file(source)[1], "state":"DETECTED"})
+            def restart():
+                manager = FileSecurityManager(store)
+                manager._quarantine_root = lambda uid: root / "quarantine"
+                return manager
+            pending = restart().prepare_quarantine("det-test")
+            self.assertEqual(restart().prepare_quarantine("det-test")["quarantine_id"], pending["quarantine_id"])
+            source.unlink()
+            manager = restart()
+            obj = next((root / "quarantine").glob("*.object"))
+            obj.write_bytes(b"wrong")
+            with self.assertRaises(ValueError):
+                manager.prepare_quarantine("det-test")
+            obj.write_bytes(b"fixture")
+            self.assertEqual(manager.prepare_quarantine("det-test")["state"], "QUARANTINED")
+            self.assertEqual(manager.fail_quarantine("det-test", "late")["state"], "QUARANTINED")
+            target = root / "review"
+            with patch("greyward_security_context.file_security.TRANSFER_ROOT", root / "run"):
+                pending = manager.prepare_restore("det-test", str(target))
+                with self.assertRaises(ValueError):
+                    manager.delete_detection("det-test")
+                manager.fail_restore("det-test", "disk full")
+                self.assertFalse(Path(pending["transfer_path"]).exists())
+                abandoned = manager.prepare_restore("det-test", str(target))
+                with patch("greyward_security_context.file_security.time.monotonic", return_value=abandoned["expires"]+1):
+                    manager.cleanup_transfers()
+                self.assertFalse(Path(abandoned["transfer_path"]).exists())
+                staged = manager.prepare_restore("det-test", str(target))
+                target.write_bytes(Path(staged["transfer_path"]).read_bytes())
+                manager.complete_restore("det-test", str(target))
+                with self.assertRaises(ValueError):
+                    manager.fail_restore("det-test", "late")
+                with patch.object(store, "begin_file_delete", side_effect=OSError("disk full")):
+                    with self.assertRaises(OSError):
+                        manager.delete_detection("det-test")
+                self.assertTrue(obj.is_file())
+                with patch.object(store, "upsert_file_detection", side_effect=OSError("power failure")):
+                    with self.assertRaises(OSError):
+                        manager.delete_detection("det-test")
+                self.assertFalse(obj.exists())
+                self.assertEqual(store.get_file_detection("det-test")["state"], "DELETE_PENDING")
+                manager = restart()
+                for _ in range(2):
+                    self.assertEqual(manager.delete_detection("det-test")["state"], "DELETED")
+                self.assertEqual(target.read_bytes(), b"fixture")
+
     def test_quarantine_restore_and_delete_are_explicit_and_collision_safe(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -360,11 +445,14 @@ class FileSecurityContractTests(unittest.TestCase):
                 "detection_id": "det-action",
                 "operation_id": "scan-action",
                 "original_path": str(source),
-                "file_ref": "file-action",
+                "file_ref": _file_ref(str(source)),
                 "detection_name": "Test.Signature",
                 "file_hash": None,
                 "state": "DETECTED",
             })
+            with self.assertRaisesRegex(ValueError, "evidence"):
+                manager.quarantine_detection(detection["detection_id"])
+            store.upsert_file_detection({**detection, "file_hash": _hash_file(source)[1]})
             quarantined = manager.quarantine_detection(detection["detection_id"])
             self.assertEqual(quarantined["state"], "QUARANTINED")
             self.assertFalse(source.exists())
@@ -372,9 +460,12 @@ class FileSecurityContractTests(unittest.TestCase):
             staging.parent.mkdir()
             staging.write_text("existing", encoding="utf-8")
             with self.assertRaises(FileExistsError):
-                manager.restore_detection(detection["detection_id"], str(staging))
+                manager.prepare_restore(detection["detection_id"], str(staging))
             staging.unlink()
-            restored = manager.restore_detection(detection["detection_id"], str(staging))
+            with patch("greyward_security_context.file_security.TRANSFER_ROOT", root / "run"):
+                pending = manager.prepare_restore(detection["detection_id"], str(staging))
+                staging.write_bytes(Path(pending["transfer_path"]).read_bytes())
+                restored = manager.complete_restore(detection["detection_id"], str(staging))
             self.assertEqual(restored["state"], "RESTORED")
             self.assertEqual(restored["restore_staging_path"], str(staging))
             self.assertEqual(

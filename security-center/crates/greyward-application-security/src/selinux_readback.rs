@@ -411,6 +411,40 @@ impl DevelopmentDenialReadback {
     }
 }
 
+pub(crate) const SEALED_TYPE: &str = "greyward_sealed_folder_t";
+
+/// Verify the packaged denial independently of the publisher, the journal and
+/// any previously reported status. The display also handles untrusted content.
+pub(crate) fn sealed_boundary(deadline: Instant) -> Result<u32, SelinuxReadbackError> {
+    enforcing()?;
+    let mut subjects = ordinary_subjects()?;
+    if !subjects.iter().any(|subject| subject == SUBJECT) {
+        return Err(SelinuxReadbackError::Protocol);
+    }
+    subjects.push("greyward_guard_u:greyward_guard_r:greyward_as_display_t:s0".to_owned());
+    let mut seq = None;
+    for (class, rights) in [("dir", DIRECTORY_DENIALS), ("file", FILE_DENIALS)] {
+        let (index, mut mask) = class_mask(class, rights)?;
+        if class == "dir" {
+            mask |= class_mask(class, &["search"])?.1;
+        }
+        for subject in &subjects {
+            deadline_check(deadline)?;
+            let decision = query_subject(subject, SEALED_TYPE, index)?;
+            denied(&decision, mask)?;
+            if seq
+                .replace(decision.sequence)
+                .is_some_and(|s| s != decision.sequence)
+            {
+                return Err(SelinuxReadbackError::Changed);
+            }
+        }
+    }
+    enforcing()?;
+    deadline_check(deadline)?;
+    seq.ok_or(SelinuxReadbackError::Protocol)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

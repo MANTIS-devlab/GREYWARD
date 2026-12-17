@@ -13,6 +13,7 @@ mod privacy;
 mod profiles;
 mod provider_process;
 mod rpm_metadata;
+mod storage;
 pub use adapters::{
     collect_core_facts, collect_flatpak_facts, collect_network_facts, collect_portal_facts,
     collect_tpm_capability, collect_usb_facts,
@@ -40,7 +41,7 @@ pub use policy::{
     evaluate_facts, evaluate_facts_with_deviations, load_accepted_deviations,
     set_accepted_deviation,
 };
-pub use posture::{choose_overall_posture, posture_digest};
+pub use posture::{Assessment, assess, choose_overall_posture, posture_digest};
 pub use presentation::{
     EvidencePresentation, EvidenceRemediation, evidence_domain_key, evidence_domain_route,
     evidence_presentation,
@@ -67,6 +68,9 @@ pub fn collect_core_collection() -> CoreCollection {
     let mut s = evaluate_facts_with_deviations(&facts, &load_accepted_deviations());
     s.schema = SNAPSHOT_V1_SCHEMA.into();
     s.generated_at = Utc::now();
+    s.boot_id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .ok()
+        .map(|value| value.trim().to_owned());
     s.evaluator_version = CURRENT_EVALUATOR_VERSION.into();
     s.collection_issues.append(&mut issues);
     let usb = facts
@@ -138,6 +142,7 @@ mod tests {
             AdapterFacts::SecurityUpdates(SecurityUpdatesFacts {
                 backend: UpdateBackendState::Operational,
                 available_count: Some(5),
+                within_update_window: false,
             }),
         ]);
         assert_eq!(
@@ -160,8 +165,25 @@ mod tests {
         );
     }
     #[test]
+    fn recent_updates_keep_visible_evidence_without_a_review() {
+        let snapshot = evaluate_facts(&[AdapterFacts::SecurityUpdates(SecurityUpdatesFacts {
+            backend: UpdateBackendState::Operational,
+            available_count: Some(3),
+            within_update_window: true,
+        })]);
+        let check = snapshot
+            .checks
+            .iter()
+            .find(|c| c.check_id.as_str() == "system.security-updates")
+            .unwrap();
+        let value = evidence_presentation(check, &[]);
+        assert_eq!(value.summary_key, "evidence.finding.securityUpdates.recent");
+        assert_eq!(value.values["count"], "3");
+    }
+    #[test]
     fn network_posture_keeps_known_and_unavailable_distinct() {
         let known = evaluate_facts(&[AdapterFacts::Network(NetworkFacts {
+            profile_uuid: None,
             active_connection: Some("wired".into()),
             interface: Some("eth0".into()),
             connection_type: Some("ethernet".into()),
@@ -179,6 +201,7 @@ mod tests {
             greyward_security_domain::PostureState::Secure
         );
         let unavailable = evaluate_facts(&[AdapterFacts::Network(NetworkFacts {
+            profile_uuid: None,
             active_connection: Some("wired".into()),
             interface: Some("eth0".into()),
             connection_type: Some("ethernet".into()),
@@ -221,6 +244,7 @@ mod tests {
             ),
         ] {
             let facts = NetworkFacts {
+                profile_uuid: None,
                 active_connection: None,
                 interface: None,
                 connection_type: None,

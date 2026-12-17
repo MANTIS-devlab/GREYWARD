@@ -115,13 +115,13 @@ def validate_operation(value, reference):
 
 
 class WorkflowTransport:
-    def reset_owner(self):
-        if self.bus is not None:
-            self.bus.close()
-        self.bus = None
-        self.owner = None
+    """A single authenticated connection owns the current reviews."""
 
-    """One fixed root connection retains broker execution ownership of reviews."""
+    def reset_owner(self):
+        bus, self.bus, self.owner = self.bus, None, None
+        if bus is not None and bus.get_is_connected():
+            bus.close()
+
     def __init__(self):
         self.bus = None
         self.owner = None
@@ -158,6 +158,10 @@ class WorkflowTransport:
                 raise ApplicationReadError("BROKER_CHANGED")
             return result
         except (OSError, dbus.DBusException, TypeError, ValueError) as error:
+            # A rejected descriptor can sever the *client* connection even
+            # while the original root owner remains live. Its leases are lost.
+            if self.bus is not None and not self.bus.get_is_connected():
+                raise ApplicationReadError("BROKER_CHANGED") from error
             raise ApplicationReadError("BROKER_UNAVAILABLE") from error
 
 
@@ -178,7 +182,7 @@ class ApplicationSecurityWorkflows:
         self.transport = transport or WorkflowTransport()
         self.clock = clock
         self.owners = {}
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.record = record or self._record
         self.published = set()
         self.launches = {}
@@ -187,20 +191,21 @@ class ApplicationSecurityWorkflows:
         self.event_source = "UNKNOWN"
 
     def _call(self, member, signature, arguments):
-        try:
-            return self.transport.call(member, signature, arguments)
-        except ApplicationReadError as error:
-            if str(error) == "BROKER_CHANGED":
-                # Never replay a mutation or carry leases across root owners.
-                # A subsequent call must authenticate the new root owner.
-                self.owners.clear()
-                self.published.clear()
-                self.launches.clear()
-                self.event_cursor = 0
-                self.access_blocks.clear()
-                self.event_source = "UNAVAILABLE"
-                self.transport.reset_owner()
-            raise
+        with self.lock:
+            try:
+                return self.transport.call(member, signature, arguments)
+            except ApplicationReadError as error:
+                if str(error) == "BROKER_CHANGED":
+                    # Never replay a mutation or carry leases across root owners.
+                    # A subsequent call must authenticate the new root owner.
+                    self.owners.clear()
+                    self.published.clear()
+                    self.launches.clear()
+                    self.event_cursor = 0
+                    self.access_blocks.clear()
+                    self.event_source = "UNAVAILABLE"
+                    self.transport.reset_owner()
+                raise
 
     def reconcile_access_events(self):
         """Ingestion only. Projections never mutate history or grant authority."""
@@ -262,9 +267,19 @@ class ApplicationSecurityWorkflows:
                         quality={"source_state": "PARTIAL" if value["truncated"] else "AVAILABLE",
                                  "attribution": "UNKNOWN", "confidence": "KERNEL_DECISION"}), user_store())
                     if recorded:
-                        previous = self.access_blocks.get(item["resource_ref"], {})
-                        self.access_blocks[item["resource_ref"]] = {"resource_ref": item["resource_ref"],
-                            "count": min(1000000, previous.get("count", 0) + 1), "expires": self.clock() + 300}
+                        # Keep historical denials in History. Never present a
+                        # replayed audit entry as an access attempt just now.
+                        stamp_ms = item.get("occurred_at_ms")
+                        age = time.time() - stamp_ms / 1000 if stamp_ms is not None else 0
+                        if not -5 <= age < 300:
+                            continue
+                        ref = item["resource_ref"]
+                        now = self.clock()
+                        previous = self.access_blocks.get(ref, {})
+                        count = previous.get("count", 0) if previous.get("expires", 0) > now else 0
+                        self.access_blocks[ref] = {"resource_ref": ref, "action": item["action"],
+                            "process_name": (item.get("process") or {}).get("executable_name"),
+                            "count": min(1000000, count + 1), "expires": now + 300 - max(age, 0)}
                 self.event_cursor = value["cursor"]
                 self.event_source = value["source_state"]
             except (ApplicationReadError, OSError, ValueError, RuntimeError):
@@ -276,7 +291,7 @@ class ApplicationSecurityWorkflows:
 
     def recent_access_blocks(self):
         with self.lock:
-            return [{"resource_ref": item["resource_ref"], "count": item["count"]}
+            return [{k: item[k] for k in ("resource_ref", "count", "action", "process_name")}
                     for item in self.access_blocks.values() if item["expires"] > self.clock()]
 
     @staticmethod
@@ -377,6 +392,12 @@ class ApplicationSecurityWorkflows:
             self.published.intersection_update(self.owners)
             if len(self.owners) >= 32:
                 raise ApplicationReadError("WORKFLOW_CAPACITY")
+            # Never forward a descriptor to a read-only broker. A rejected
+            # SCM_RIGHTS delivery would disconnect the system-bus client.
+            if member == "PreviewResourceRegistration":
+                status = self.grants()
+                if not status["capabilities"]["policy_changes"] or status["policy_revision"] != arguments[-1]:
+                    raise ApplicationReadError("POLICY_UNAVAILABLE")
             started = self.clock()
             value = decode(str(self._call(member, signature, arguments)))
             review = validate_preview(value, os.getuid())

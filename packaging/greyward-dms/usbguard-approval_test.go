@@ -9,6 +9,16 @@ import (
 	"time"
 )
 
+func TestIPCEnvironmentKeepsJSONChannelClean(t *testing.T) {
+	t.Setenv("LC_ALL", "C")
+	for _, entry := range ipcEnvironment("/run/test") {
+		if entry == "LC_ALL=C.UTF-8" {
+			return
+		}
+	}
+	t.Fatal("Qt requires an explicit UTF-8 locale for JSON IPC")
+}
+
 func TestValidReference(t *testing.T) {
 	for _, reference := range []string{
 		"0123456789abcdef0123456789abcdef",

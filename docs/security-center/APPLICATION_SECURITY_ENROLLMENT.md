@@ -178,6 +178,18 @@ this is an explicit trust boundary, not a Protected Data application grant.
 Missing readiness refuses administration and never weakens ordinary coverage.
 
 ### Protected desktop startup transition
+Before the greeter hands off the console, Guard requests one admission from the
+pinned broker owner. The reply budget includes queueing, caller resolution and
+the bounded seat helper. Guard verifies the owner again after the reply.
+A failed or late request never falls back to an unprotected desktop.
+
+For cold-start qualification, use an isolated two-vCPU guest with an independent
+serial console. Pause only the new seat preparation helper for 6.4 seconds
+before it creates any workers, then resume it. Check for one admitted session,
+a ready guardian, the protected shell and SELinux enforcing. Repeat with a
+delay beyond the helper deadline. Expect the greeter to return, no admitted
+session and a successful subsequent login without rebooting.
+
 
 The current appearance source is `authentication/assemble.py`'s shared
 `STARTUP_CONTENT`: a graphite background, canonical GREYWARD symbol, platinum

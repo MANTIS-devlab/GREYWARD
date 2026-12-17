@@ -4,10 +4,46 @@ set -euo pipefail
 # Runtime acceptance for an installed GREYWARD system. The retryable first-boot
 # finalizer calls this with --pre-marker and creates the completion marker only
 # after every check below passes. Normal invocations also require that marker.
+# Only the packaged mirror DNS preflight may defer definition acquisition
+# on an offline first boot. Never exempt the scanner or a failed daemon.
+freshclam_dns_retry() {
+  local snapshot
+  systemctl is-enabled --quiet clamav-freshclam.service || return 1
+  # A retry can coincide with final acceptance. Give its bounded DNS
+  # preflight time to settle before deciding whether it failed.
+  local attempt
+  for attempt in {1..7}; do
+    snapshot=$(LC_ALL=C systemctl show clamav-freshclam.service \
+      -p ActiveState -p SubState -p Result -p Restart -p RestartUSec -p ExecStartPre -p InvocationID) || return 1
+    grep -Fxq 'SubState=start-pre' <<<"$snapshot" || break
+    sleep 1
+  done
+  if grep -Fxq 'SubState=running' <<<"$snapshot"; then
+    systemctl is-active --quiet clamav-freshclam.service || return 1
+    return 0
+  fi
+  local expected
+  for expected in ActiveState=activating SubState=auto-restart Result=exit-code Restart=on-failure RestartUSec=2min; do
+    grep -Fxq "$expected" <<<"$snapshot" || return 1
+  done
+  if ! grep -Eq '^ExecStartPre=\{ path=/usr/bin/sh ; .*getent ahosts database[.]clamav[.]net .*FreshClam mirror DNS unavailable.* ; code=exited ; status=1 \}$' <<<"$snapshot"; then
+    # daemon-reload during enrollment clears ExecStartPre's exit status.
+    # Require the exact message from this invocation, never an older retry.
+    local invocation
+    invocation=$(sed -n 's/^InvocationID=//p' <<<"$snapshot")
+    [[ "$invocation" =~ ^[0-9a-f]{32}$ ]] || return 1
+    journalctl -b --no-pager -o cat -n 8 _SYSTEMD_UNIT=clamav-freshclam.service \
+      "_SYSTEMD_INVOCATION_ID=$invocation" |
+      grep -Fx 'FreshClam mirror DNS unavailable; retrying in two minutes' >/dev/null || return 1
+  fi
+  printf '%s\n' 'GREYWARD: FreshClam is waiting for DNS. Definition updates will retry in two minutes.' >&2
+}
+
 require_marker=true
 case "${1:-}" in
   '') ;;
   --pre-marker) require_marker=false ;;
+  --freshclam-dns-retry) freshclam_dns_retry; exit $? ;;
   *) printf 'usage: %s [--pre-marker]\n' "$0" >&2; exit 2 ;;
 esac
 
@@ -106,7 +142,12 @@ for provider_service in opensnitch.service greyward-opensnitch-control-plane.ser
   greyward-opensnitch-policy.service greyward-clamav-scan.service \
   clamav-freshclam.service greyward-secure-dns.service usbguard.service \
   usbguard-dbus.service greyward-update-worker.socket; do
-  systemctl is-active --quiet "$provider_service" || fail "Security provider service is not active: $provider_service"
+  if ! systemctl is-active --quiet "$provider_service"; then
+    if ! $require_marker && [[ "$provider_service" == clamav-freshclam.service ]] && freshclam_dns_retry; then
+      continue
+    fi
+    fail "Security provider service is not active: $provider_service"
+  fi
 done
 test -s /usr/share/backgrounds/greyward/greyward-wallpaper-black-art-4k.jpg || fail 'GREYWARD desktop wallpaper is missing'
 test -x /usr/local/libexec/greyward-sync-greeter-wallpaper || fail 'GREYWARD greeter wallpaper sync helper is missing'
@@ -132,6 +173,14 @@ test -s /etc/audit/rules.d/40-greyward.rules || fail 'GREYWARD audit policy is m
 grep -q -- '-w /etc/passwd.*-k identity' /etc/audit/audit.rules || fail 'GREYWARD identity audit rule is not loaded'
 grep -q -- '-a always,exit.*key=module-load' /etc/audit/audit.rules || fail 'GREYWARD module audit rule is not loaded'
 semodule -l | grep -qx greyward-dms-greeter || fail 'GREYWARD greeter SELinux policy is not loaded'
+if [[ $(rpm -E '%fedora') == 45 ]]; then
+  portal=/etc/xdg-desktop-portal/greyward/labwc-portals.conf
+  test -e /etc/xdg-desktop-portal/greyward/gtk.portal || fail 'GTK file portal is missing'
+  for interface in Screenshot ScreenCast; do
+    grep -Fxq "org.freedesktop.impl.portal.$interface=none" "$portal" || fail "Protected Labwc portal mismatch ($interface)"
+  done
+  cmp -s "$portal" /etc/xdg-desktop-portal/labwc-portals.conf || fail 'Labwc portal configurations disagree'
+fi
 test "$(rpm -qf --qf '%{NAME}' /usr/local/libexec/greyward-start-labwc)" = greyward-session || fail 'UWSM Labwc launcher is not package-owned'
 if is_enabled gdm; then fail 'temporary GDM setup path is still enabled'; fi
 checkpoint 'Anaconda account and Initial Setup removal'

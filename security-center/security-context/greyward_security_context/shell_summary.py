@@ -9,6 +9,10 @@ ACTIVE_UPDATE_PHASES = {
     "AUTHENTICATING",
     "DOWNLOADING",
     "INSTALLING",
+    "CHECKPOINTING",
+    "UPDATING_APPLICATIONS",
+    "UPDATING_FIRMWARE",
+    "UPDATING_SECURITY",
     "VERIFYING",
     "PREPARING_RESTART",
     "RESTARTING",
@@ -131,15 +135,13 @@ def _network(network):
 
 
 def _malware(summary, clamav):
-    events = summary.get("recent_events") if isinstance(summary, dict) else []
-    events = events if isinstance(events, list) else []
-    threat = any(
-        isinstance(item, dict)
-        and (str(item.get("state") or "").upper() == "THREAT" or "THREAT" in str(item.get("kind") or "").upper())
-        for item in events
-    )
     value = clamav if isinstance(clamav, dict) else {}
-    status = "THREAT" if threat else str(value.get("status") or "UNAVAILABLE").upper()
+    count = value.get("active_threats")
+    status = str(value.get("status") or "UNAVAILABLE").upper()
+    if type(count) is int and count > 0:
+        status = "THREAT"
+    elif status == "CURRENT" and (type(count) is not int or count != 0):
+        status = "UNAVAILABLE"
     if status not in {"CURRENT", "OUTDATED", "THREAT", "UNAVAILABLE", "INITIALIZING", "UPDATING"}:
         status = "UNAVAILABLE"
     age = value.get("database_age_seconds")
@@ -213,8 +215,11 @@ def _vpn(value, provider_fresh, current):
     valid = (provider_fresh and value.get("schema") == "greyward.secure-dns/v1"
              and 0 <= age <= 60 and isinstance(links, list) and len(links) <= 64
              and all(isinstance(link, str) and 0 < len(link) <= 64 for link in links)
-             and str(value.get("effective_policy") or "").upper()
-             in {"DISCONNECTED", "VPNOWNED", "NETWORKDEFAULT", "SECUREPROVIDER"})
+             and (str(value.get("effective_policy") or "").upper()
+                  in {"DISCONNECTED", "VPNOWNED", "NETWORKDEFAULT", "SECUREPROVIDER"}
+                  or (value.get("effective_policy") == "Unavailable" and links
+                      and value.get("degradation_reason") == "VpnDnsUnconfirmed"
+                      and value.get("tunnel_detected") is True)))
     # Contradictory/missing evidence remains unknown. No interface names leave
     # this bounded projection and no encryption/routing guarantee is inferred.
     active = bool(links) or value.get("tunnel_detected") is True

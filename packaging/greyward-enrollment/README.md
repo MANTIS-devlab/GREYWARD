@@ -1,5 +1,7 @@
 # Installer enrollment candidate
 
+Release 125 verifies the workflows service against its own SELinux entry point after a protected migration. The separate admission service still requires the main executable. If migration stops after publication, keep the pending intent and retry the upgrade service with a quiescent seat. Never remove the intent to force success.
+
 This package reuses the existing broker, SELinux modules, protected Labwc patches,
 authentication assembler and Administration worker. It adds no permission daemon
 or generic Flatpak grant mechanism. It is a **test candidate**, not production
@@ -98,14 +100,32 @@ matched Application Security RPM. The session worker must use the private
 socket path is joined to that directory and cannot reach the compositor. The
 migration verifies the existing desktop and Administration receipts, records
 both updated inputs in those receipts, and refuses while the local graphical
-seat is active. Run it only after logging out; each replacement has rollback
-data until final receipt verification succeeds.
+seat is active. Run it only after logging out. Both protected trees are
+exchanged together. Recovery verifies the live pair against the recorded
+transition and finishes the corresponding receipt. It never restores policy
+from the discarded staging tree.
 
 When only the protected-seat verifier changes, run
 `greyward-migrate-protected-dms-shell --refresh-verifier-only` after logging out.
 This uses the same root-owned source and quiescent checks, updates only
-`verify.py` plus the desktop and Administration integrity receipts, and restores
-all three from the prior receipt if final verification fails.
+`verify.py` plus the desktop and Administration integrity receipts, and
+uses the same publication and recovery rules.
+
+## Protected startup on Fedora 45
+
+Enrollment 130 makes both pre-login checks required by greetd. An unneeded
+upgrade is skipped. A verified previous installation can keep working when
+only the RPM pre-install ran. A partially installed package or inconsistent
+receipt requires repair. A failed check displays instructions on tty1.
+Retry once by restarting the computer. Persistent failure needs the encrypted
+maintenance console described below.
+
+From that console, inspect `journalctl -b -1 -u greyward-seat-upgrade -u
+greyward-sync-auth-dbus`. Preserve the journal and the installation receipts.
+Repair missing or damaged packages from verified media before restarting.
+Never delete pending receipts, weaken SELinux or start an alternate desktop.
+Do not explicitly stop or restart either prerequisite during a graphical
+session. Systemd can propagate that operation to greetd.
 
 SELinux Enforcing, protected authentication, Administration approval, terminal-
 scoped sudo authentication and ordinary sensitive-resource denials remain required.

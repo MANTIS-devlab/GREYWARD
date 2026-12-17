@@ -50,6 +50,22 @@ class JournalFixture:
 
 
 class HistoryEvidenceTests(unittest.TestCase):
+    def test_running_observer_needs_readonly_sensor_subtree(self):
+        import tempfile
+        check = runtime_check_module()
+        state = dict(type="greyward_intelligence_t", effective=0, bounding=0, no_new_privileges=True)
+        self.assertFalse(check.accepted(state, state["type"], 0))
+        template = "10 1 0:25 / /var/lib/greyward/intelligence/sensor{} {},nodev - btrfs /dev/test rw\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            ro = template.format("", "ro")
+            for text, expected in ((ro, True), ("", False), (template.format("", "rw"), False),
+                                   (ro + template.format("/subdir","rw"), False),
+                                   (template.format("-copy","ro"), False)):
+                (directory / "mountinfo").write_text(text)
+                state["read_only_sensor"] = check.sensor_export_read_only(directory)
+                self.assertEqual(check.accepted(state, state["type"], 0), expected)
+
     def test_only_trusted_unit_and_matching_owner_are_promoted(self):
         rows = [
             scan_record(_UID=1000),
@@ -72,6 +88,10 @@ class HistoryEvidenceTests(unittest.TestCase):
 
     def test_running_domain_privileges_are_checked(self):
         accepted = runtime_check_module().accepted
+        history = {"type":"greyward_history_t", "effective":0, "bounding":0, "no_new_privileges":True}
+        self.assertTrue(accepted(history, "greyward_history_t", 0))
+        for change in ({"type":"unconfined_service_t"}, {"effective":1}, {"bounding":4}):
+            self.assertFalse(accepted({**history, **change}, "greyward_history_t", 0))
         working = {"type": "greyward_scan_t", "effective": 4, "bounding": 4, "no_new_privileges": True}
         self.assertTrue(accepted(working, "greyward_scan_t", 4))
         for update in ({"type": "unconfined_service_t"}, {"effective": 5}, {"bounding": 5}, {"no_new_privileges": False}):

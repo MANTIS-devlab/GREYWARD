@@ -1,9 +1,16 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
- <title>GREYWARD Screenshot</title>
- <defs><linearGradient id="body" x2=".8" y2="1"><stop stop-color="#303C47"/><stop offset="1" stop-color="#0B0D10"/></linearGradient><linearGradient id="silver" x2="1" y2="1"><stop stop-color="#EDF1F4"/><stop offset="1" stop-color="#8D9EAC"/></linearGradient></defs>
- <rect x="13" y="18" width="102" height="92" rx="12" fill="url(#body)" stroke="url(#silver)" stroke-width="2"/>
- <path d="M31 48V36h12m42 0h12v12M31 78v12h12m42 0h12V78" fill="none" stroke="#DDE5EB" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
- <circle cx="64" cy="63" r="16" fill="#202F3C" stroke="#A9BFCF" stroke-width="2"/>
- <circle cx="64" cy="63" r="7" fill="#B6C9DA"/>
- <path d="M78 83 99 62l7 7-21 21-10 3z" fill="#AABCC8" stroke="#E1E8EC" stroke-width="2" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 128 128">
+  <title>GREYWARD Screenshot</title>
+  <defs>
+    <linearGradient id="silver" x2="0" y2="1"><stop offset="0" stop-color="#f8fafb"/><stop offset="0.5" stop-color="#c1cdd4"/><stop offset="1" stop-color="#8799a6"/></linearGradient>
+    <linearGradient id="foil" x2="1" y2="0"><stop offset="0" stop-color="#778a9a"/><stop offset="0.25" stop-color="#d7dfe3"/><stop offset="0.5" stop-color="#f7f8f8"/><stop offset="0.75" stop-color="#adbcc5"/><stop offset="1" stop-color="#748795"/></linearGradient>
+    <linearGradient id="pencil" x2="1" y2="0"><stop offset="0" stop-color="#a27444"/><stop offset="0.333" stop-color="#efc58a"/><stop offset="0.667" stop-color="#d2a162"/><stop offset="1" stop-color="#a37446"/></linearGradient>
+  </defs>
+  <path d="M20 14V77Q20 86 29 86H111M9 29H80Q88 29 88 37V113" stroke="#344754" stroke-linecap="round" stroke-width="9" fill="none"/>
+  <path d="M20 13V75Q20 84 29 84H111M9 27H80Q88 27 88 35V111" stroke="url(#silver)" stroke-linecap="round" stroke-width="6" fill="none"/>
+  <g transform="translate(32 98) rotate(45)">
+    <path d="M-11-22V-107Q-11-114-5-114H5Q11-114 11-107V-22L0 2Z" fill="url(#pencil)" stroke="#6c533a" stroke-width="2"/>
+    <path d="M-10-22H10L0 2Z" fill="#ebd5b9"/>
+    <path d="M-5-8H5L0 2Z" fill="#282f35"/>
+    <path d="M-11-98H11" stroke="url(#foil)" stroke-width="8"/>
+  </g>
 </svg>

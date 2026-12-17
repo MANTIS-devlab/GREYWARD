@@ -42,3 +42,50 @@ class VideoDesktop(unittest.TestCase):
             self.assertNotIn('WAYLAND_DISPLAY', client.call_args.kwargs['env'])
             server.terminate.assert_called_once()
             self.assertEqual(list(Path(runtime).iterdir()), [])
+
+    def test_scoped_signed_codecs(self):
+        import configparser
+        import hashlib
+        import tempfile
+        offline = runpy.run_path(str(ROOT / 'environment/image/build-offline.py'))
+        media = ROOT / 'environment/production/media'
+        key, repo = offline['MEDIA_KEY'], offline['MEDIA_REPO']
+        build = (ROOT / 'environment/image/build.sh').read_text()
+        self.assertIn(hashlib.sha256((media / key).read_bytes()).hexdigest(), build)
+        self.assertIn('ffmpeg-free libavcodec-freeworld vlc-plugins-freeworld', build)
+        with tempfile.TemporaryDirectory() as tmp:
+            configs, future, keys = (Path(tmp) / s for s in ('build', 'future', 'keys'))
+            for folder in (configs, future, keys):
+                folder.mkdir()
+            offline['prepare_media_repositories'](media, configs, future, keys)
+            self.assertEqual((future / repo).read_bytes(), (media / repo).read_bytes())
+            self.assertEqual((keys / key).read_bytes(), (media / key).read_bytes())
+            for directory in (configs, future):
+                parsed = configparser.ConfigParser(interpolation=None)
+                parsed.read(directory / repo)
+                self.assertEqual(set(parsed.sections()), {'greyward-codecs', 'greyward-codecs-updates'})
+                for section in parsed.sections():
+                    options = parsed[section]
+                    self.assertTrue(options.getboolean('gpgcheck'))
+                    self.assertEqual(options.getboolean('skip_if_unavailable'), directory == future)
+                    self.assertTrue(options['metalink'].startswith('https://mirrors.rpmfusion.org/metalink?repo=free-'))
+                    self.assertEqual(set(options['includepkgs'].split(',')), offline['MEDIA_PACKAGES'])
+                    self.assertEqual(options['gpgkey'], (keys / key).resolve().as_uri() if directory == configs
+                                     else f'file:///etc/pki/rpm-gpg/{key}')
+            packages = Path(tmp) / 'packages'
+            packages.mkdir()
+            with self.assertRaisesRegex(ValueError, 'incomplete media'):
+                offline['verify_signatures'](packages, [], Path(tmp))
+            rpms = {packages / (name + '-1.x86_64.rpm') for name in offline['MEDIA_PACKAGES']}
+            base = packages / 'fedora-base.rpm'
+            for path in rpms | {base, keys / 'fedora.gpg'}:
+                path.touch()
+            inv = {name + '.x86_64': [] for name in offline['MEDIA_PACKAGES']}
+            from unittest.mock import Mock
+            verify = Mock()
+            with patch.dict(offline['verify_signatures'].__globals__,
+                            rpm_inventory=Mock(return_value=inv), verify_signed_group=verify):
+                offline['verify_signatures'](packages, [], Path(tmp))
+            verify.assert_any_call(rpms, [keys / key])
+            verify.assert_any_call({base}, [keys / 'fedora.gpg'])
+            self.assertEqual(verify.call_count, 2)

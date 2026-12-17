@@ -105,7 +105,7 @@ class PublicationBoundaryTests(unittest.TestCase):
         result = EXPORT.sanitized_text(text, 'docs/STATUS.md', set())
         self.assertEqual(result, 'ISO: `<local workspace>`.')
 
-    def test_public_readme_retains_approved_sophon_gallery(self):
+    def test_public_readme_retains_approved_cicada_gallery(self):
         text = (ROOT / 'README.md').read_text(encoding='utf-8')
         result = EXPORT.sanitized_text(text, 'README.md', set())
         for name in ('greyward-desktop-browser.png', 'greyward-desktop-threat-notification.png',
@@ -113,11 +113,18 @@ class PublicationBoundaryTests(unittest.TestCase):
                      'security-center-network-activity.png', 'security-center-updates.png'):
             self.assertNotIn(name, result)
             self.assertTrue(EXPORT.excluded('docs/assets/screenshots/' + name, POLICY))
-        captures = re.findall(r'<img[^>]+src="(docs/assets/screenshots/[^"]+)"', result)
-        captures += re.findall(r'!\[[^]]*\]\((docs/assets/screenshots/[^)]+)\)', result)
-        expected = ['docs/assets/screenshots/2026-10-25/writer.png']
-        expected.extend('docs/assets/screenshots/0.5.8/' + name + '.png'
-                        for name in ('desktop', 'overview', 'protected-data', 'sign-in', 'playback'))
+        captures = re.findall(r'<img[^>]+src="(docs/assets/[^"]+)"', result)
+        captures += re.findall(r'!\[[^]]*\]\((docs/assets/[^)]+)\)', result)
+        expected = [
+            'docs/assets/gen2/terminal-files-full-2048x1152.webp',
+            'docs/assets/screenshots/0.5.8/greyward-desktop-overview.gif',
+            'docs/assets/gen2/greyward.svg',
+            'docs/assets/gen2/network.webp',
+            'docs/assets/gen2/connection.svg',
+            'docs/assets/gen2/folder.svg',
+            'docs/assets/gen2/updates-panel-full-2048x1152.webp',
+            'docs/assets/screenshots/0.5.8/luks-unlock.gif',
+        ]
         self.assertCountEqual(captures, expected)
         for path in captures:
             self.assertTrue((ROOT / path).is_file(), path)

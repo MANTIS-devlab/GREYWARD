@@ -19,7 +19,8 @@ class NetworkPolkitContractTests(unittest.TestCase):
     def test_session_service_callers_require_fresh_self_authentication(self):
         root = Path(__file__).parents[1] / 'polkit'
         rule = (root / '49-greyward-recovery.rules').read_text()
-        branch = rule.split('if (action.id === "org.greyward.NetworkRules1.manage")', 1)[1].split('}', 1)[0]
+        branch = rule.split('if (action.id === "org.greyward.NetworkRules1.manage"', 1)[1].split('}', 1)[0]
+        self.assertIn('action.id === "org.greyward.NetworkRules1.dns"', branch)
         self.assertIn('subject.isInGroup("wheel")', branch)
         self.assertIn('polkit.Result.AUTH_SELF : polkit.Result.NO', branch)
         self.assertNotIn('AUTH_SELF_KEEP', branch)
@@ -36,6 +37,18 @@ class NetworkAuthorizationTests(unittest.TestCase):
         self.subject.bus = Mock()
         self.subject.authorizations = {}
         self.subject.bus.get_unix_user.return_value = 1001
+
+    def test_late_firewall_recovers_and_rereads_before_marking_healthy(self):
+        manager = self.subject.manager = Mock()
+        manager.store.read.return_value = {"firewall_pending": {"native_before": []}}
+        manager.recover.side_effect = [OSError("firewalld starting"), None]
+        with self.assertLogs(level="ERROR"):
+            self.subject.check_copy()
+        self.assertIn("unavailable", manager.store.backup_error)
+        manager.store.seed_recovery.assert_not_called()
+        self.subject.check_copy()
+        self.assertEqual(manager.recover.call_count, 2)
+        manager.store.seed_recovery.assert_called_once()
 
     def test_wheel_membership_does_not_authorize_non_administrator(self):
         with patch.object(service.pwd, 'getpwuid', return_value=SimpleNamespace(pw_name='ordinary', pw_gid=1001)), \
@@ -88,13 +101,15 @@ class NetworkAuthorizationTests(unittest.TestCase):
         self.assertEqual(command['operation'], 'upsert')
         self.assertNotIn('dns_exception', command['rule'])
 
-    def auth(self, *, remote=False, active=True, display=True, locked=False, result=(True, False, None), changed=False):
+    def auth(self, *, remote=False, active=True, display=True, locked=False, result=(True, False, None), changed=False, after=None):
         self.subject.peer = Mock(side_effect=[1001, 1002] if changed else [1001, 1001])
         self.subject.engine_ready = Mock()
         bus, login, user, session, authority = (Mock() for _ in range(5))
         login.GetUser.return_value = '/user'
-        user.Get.side_effect = ['active', ('123', '/session') if display else ('', '/')]
-        session.GetAll.return_value = {'Remote': remote, 'Active': active, 'LockedHint': locked, 'Seat': ('seat0', '/seat')}
+        user.Get.side_effect = ['active', ('123', '/session') if display else ('', '/')] * 2
+        session.GetAll.return_value = {'Remote': remote, 'Active': active, 'LockedHint': locked, 'Seat': ('seat0', '/seat'), 'User': (1001,'/user')}
+        if after is not None:
+            session.GetAll.side_effect = [session.GetAll.return_value, dict(session.GetAll.return_value,**after)]
         authority.CheckAuthorization.return_value = (result[0], result[1], result[2] or {})
         bus.get_object.side_effect = lambda name, path: {'/org/freedesktop/login1': login, '/user': user, '/session': session, '/org/freedesktop/PolicyKit1/Authority': authority}[str(path)]
         transaction = {'provider': 'application', 'before': {'revision': 7}, 'changes': [{'operation': 'create', 'rule': {'path': '/usr/bin/curl', 'uid': 1001}}]}
@@ -102,10 +117,29 @@ class NetworkAuthorizationTests(unittest.TestCase):
             self.subject.authorize(':1.2', 1001, 'review-token', transaction)
         return authority
 
+    def test_reorder_does_not_invent_permanent_global_grant(self):
+        tx = {"provider": "application", "before": {"revision": 8}, "changes": [
+            {"operation": "restore order", "rule": {"name": "application rule order and membership"}},
+            {"operation": "remove", "rule": {"path": "/usr/bin/sleep", "uid": 1001,
+                                             "action": "deny", "lifetime": "15m"}}]}
+        with patch.object(self.subject, "authenticate") as prompt:
+            self.subject.authorize(":1.2", 1001, "token", tx)
+            message = prompt.call_args.args[4]["polkit.message"]
+            self.assertIn("Restore application rule order", message)
+            self.assertIn("user 1001", message)
+            self.assertNotIn("all users", message)
+            self.assertNotIn("permanent", message)
+
     def test_remote_inactive_and_missing_desktop_refused(self):
         for options in ({'remote': True}, {'active': False}, {'display': False}, {'locked': True}):
             with self.subTest(options=options), self.assertRaises(service.PolicyError):
                 self.auth(**options)
+
+    def test_seat_rechecked_after_authorization(self):
+        for after in ({'LockedHint': True}, {'Seat': ('seat1','/other')}, {'Remote':True},
+                      {'Active':False}, {'User':(1002,'/other')}):
+            with self.subTest(after=after), self.assertRaises(service.PolicyError):
+                self.auth(after=after)
 
     def test_cancel_challenge_and_cached_authority_refused(self):
         for result in ((False, False, {}), (True, True, {}), (True, False, {'polkit.temporary_authorization_id': 'cached'})):

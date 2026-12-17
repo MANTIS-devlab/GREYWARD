@@ -5,6 +5,7 @@ This is a projection, not a second security evaluator or evidence store.
 import datetime as dt
 import hashlib
 from pathlib import Path
+from .notice_response import intent
 from .scan_notices import results as scan_results, subject as scan_subject
 
 RANK = {"CRITICAL": 0, "ACTION": 1, "WARNING": 2, "INFO": 3}
@@ -28,10 +29,14 @@ def build_experience(shell, capsule, devices, usb_error, files, network, operati
         # Root-confirmed denials are context, not malware or protection coverage.
         reference = str(block.get('resource_ref') or '')
         if not reference.startswith('resource_') or not isinstance(block.get('count'), int): continue
+        verb = {'READ': 'read', 'WRITE': 'write', 'OPEN': 'open'}.get(block.get('action'), 'access')
+        process = block.get('process_name')
+        context = f"Process reported by the kernel: {process}. " if process else ""
+        requests = "1 request" if block["count"] == 1 else f"{block['count']} requests"
         pending.append(item('application-block:' + reference, 'application-security', 'INFO',
                             'Sensitive access blocked',
-                            'Protected Data denied access. Application identity is unknown. '
-                            + str(block['count']) + ' recorded attempt(s).', 'protected-data',
+                            f"Protected Data blocked {requests}. Latest operation: {verb}. "
+                            + context + "Application identity is unknown.", 'protected-data',
                             [action('open', 'Review'), action('dismiss', 'Dismiss')],
                             resource_ref=reference, timeout_ms=8000))
     for signal in capsule.get("signals", []):
@@ -66,17 +71,22 @@ def build_experience(shell, capsule, devices, usb_error, files, network, operati
             ref = device.get("connection_ref", "")
             op = operations.get(ref, {})
             if device.get("state") in {"BLOCK", "REJECT"}:
+                features = device.get("features") or []
+                capabilities = ", ".join(features)
+                warning = "Blocked until you approve this device."
+                if len(features) > 1:
+                    warning = "Approval allows all interfaces: " + capabilities + "."
                 actions = [action("trust_once", "Trust once")]
                 if device.get("can_persist"):
                     actions.append(action("trust_always", "Trust always"))
                 busy = op.get("state") in {"PENDING", "VERIFYING", "INDETERMINATE"}
                 pending.append(item("usb:" + ref, "usb", "ACTION", device.get("name") or "USB device",
-                                    op.get("detail") or "Blocked until you approve this device.", "devices",
+                                    op.get("detail") or warning, "devices",
                                     [] if busy else actions, connection_ref=ref, operation=op.get("state", "IDLE"),
                                     notification_title="USB device needs approval", notification_detail=(device.get('name') or 'USB device') + ': Open the GREYWARD taskbar panel to approve this device.'))
             elif device.get("authorized"):
                 activity.append({"id": "usb:" + ref, "kind": "usb", "icon": "usb", "title": device.get("name") or "USB device",
-                                 "detail": "Trusted device connected" if device.get("trusted") else "Allowed for this connection", "route": "devices"})
+                                 "detail": "Device rule matched" if device.get("trusted") else "Allowed by general policy" if device.get("access_scope") == "GENERAL_RULE" else "Allowed now", "route": "devices"})
 
     # Shared evaluator results include the existing accepted-deviation decision.
     # Raw detail-provider failures remain details, not invented protection checks.
@@ -108,20 +118,35 @@ def build_experience(shell, capsule, devices, usb_error, files, network, operati
             continue
         try:
             timestamp = dt.datetime.fromisoformat(str(event.get("occurred_at") or event.get("timestamp")).replace("Z", "+00:00"))
-            if (dt.datetime.now(dt.timezone.utc) - timestamp).total_seconds() > 300: continue
+            if not 0 <= ((now_value or dt.datetime.now(dt.timezone.utc)) - timestamp).total_seconds() <= 300: continue
         except (TypeError, ValueError):
             continue
         app = str(event.get("application") or "An application")[:80]
         key = hashlib.sha256((app + str(event["threat"].get("ip"))).encode()).hexdigest()[:24]
         if not any(x["id"] == "network:" + key for x in pending):
-            pending.append(item("network:" + key, "network", "INFO", "Malicious connection blocked", app + " was prevented from reaching a known threat.", "threats", timeout_ms=8000))
+            pending.append(item("network:" + key, "network", "INFO", "Malicious connection blocked", app + " was prevented from reaching a known threat.", "threats", application=app, timeout_ms=8000))
 
-    for detection in files.get("detections", [])[:64]:
-        if detection.get("state") not in {"DETECTED", "QUARANTINE_FAILED", "QUARANTINE_PENDING"} or detection.get("source_status") == "MISSING": continue
+    for detection in files.get("detections", [])[:128]:
+        review = intent(detection, files.get("state") == "AVAILABLE" and files.get("administrator"))
+        if detection.get("allowed_until") and review:
+            # Show only a newly issued exception. On a later login, File
+            # Security retains the revocation control for the entire lease.
+            try:
+                expiry = dt.datetime.fromisoformat(detection["allowed_until"].replace("Z", "+00:00"))
+                remaining = (expiry - (now_value or dt.datetime.now(dt.timezone.utc))).total_seconds()
+            except (TypeError, ValueError, AttributeError):
+                remaining = 0
+            if 86340 < remaining <= 86400:
+                name = scan_subject(detection.get("original_path"))
+                pending.append(item("exception:" + review["review_ref"], "file-review", "INFO",
+                                    "Temporary exception", name + " is allowed for up to 24 hours or until restart.",
+                                    "files", timeout_ms=14000, **review))
+            continue
+        if detection.get("state") not in {"DETECTED", "QUARANTINE_FAILED", "QUARANTINE_PENDING"} or detection.get("allowed_until"): continue
         reference = str(detection.get("detection_id") or detection.get("id") or "")
         name = scan_subject(detection.get("original_path") or detection.get("path") or "A file")
         pending.append(item("detection:" + reference, "malware", "CRITICAL", "Threat detected", name + " needs review in File Security.", "files",
-                            [action("open", "Review finding")], scan_status="THREAT", scan_subject=name, notification_title=name))
+                            [action("open", "Review finding")], scan_status="THREAT", scan_subject=name, notification_title=name, **review))
     scan = files.get("active_scan") or {}
     if scan:
         activity.append({"id": "scan:" + str(scan.get("operation_id", "active")), "kind": "scan", "icon": "search", "title": "Scanning files", "detail": "View scan progress in Security Center", "route": "files"})
@@ -173,7 +198,7 @@ def build_experience(shell, capsule, devices, usb_error, files, network, operati
         unavailable = (previous.get('kind') == 'usb' and usb_error) or (previous.get('kind') == 'malware' and files.get('state') == 'UNAVAILABLE')
         if unavailable and previous.get('id') not in present:
             detail = 'Current state cannot be confirmed. Review when protection is available.'
-            pending.append({**previous, 'actions': [], 'stale': True, 'detail': detail, 'notification_detail': detail})
+            pending.append({**previous, 'actions': [], 'responses': [], 'stale': True, 'detail': detail, 'notification_detail': detail})
     pending = sorted({x["id"]: x for x in pending}.values(), key=lambda x: (RANK[x["severity"]], x["id"]))[:64]
     grouped = []
     for entry in activity:

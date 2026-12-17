@@ -8,7 +8,8 @@ function renderStartupFailure(error) {
   if (window.__greywardStartupInteractive && app.querySelector(".content-frame")) {
     console.error("Security Center view failed", error);
     const frame = app.querySelector(".content-frame");
-    frame.innerHTML = pageFailure(localize("view.interrupted", "View interrupted. Refresh to check the current state."));
+    frame.innerHTML = contextNavigation(currentPage) + pageFailure(localize("view.interrupted", "View interrupted. Refresh to check the current state."));
+    bindPageLinks();
     frame.querySelector("[data-retry]")?.addEventListener("click", () => loadPage(currentPage, {force:true}));
     return;
   }
@@ -23,7 +24,31 @@ const copy = (key, values) => t(key, values);
 const applicationSecurity = window.GREYWARD_APPLICATION_SECURITY.create({request: invokeBounded});
 const guardQueries = {applications: "", resources: ""};
 
-const behavioral = window.GREYWARD_BEHAVIORAL.create({request: invokeBounded, onChange: channel => {
+const behavioral = window.GREYWARD_BEHAVIORAL.create({request: invokeBounded, onScan: async path => {
+  const request = requestSequence + 1;
+  await loadPage("files", {force:true});
+  if (currentPage === "files" && requestSequence === request)
+    await startFileSecurityScan("FILE", path, app.querySelector("[data-file-scan-file]"));
+}, onDetections: async path => {
+  const request = requestSequence + 1;
+  await loadPage("files", {force:true});
+  if (currentPage !== "files" || requestSequence !== request) return;
+  const row = Array.from(app.querySelectorAll(".file-detection-row"))
+    .find(item => item.dataset.detectionPath === path);
+  const target = row || app.querySelector(".file-detection-list");
+  if (target) {
+    for (let parent = target.closest("details"); parent; parent = parent.parentElement?.closest("details"))
+      parent.open = true;
+    target.tabIndex = -1;
+    target.focus({preventScroll:true});
+    target.scrollIntoView({block:"center"});
+  }
+}, onContain: async event_id => {
+  const request = requestSequence + 1;
+  await loadPage("network-rules", {force: true});
+  if (currentPage === "network-rules" && requestSequence === request)
+    await networkRules.reviewCommands([{operation:"contain",event_id}]);
+}, onChange: channel => {
   loadPage(currentPage,{force:true});
 }});
 let networkSeveritySort = false;
@@ -57,7 +82,6 @@ let guardExpiryTimer = null;
 let assessmentTimer = null;
 let stopGuardWatch = null;
 let updateRequestBusy = false;
-let updatePhase = "IDLE";
 let eventsBound = false;
 const pageCache = new Map();
 const pageDataRequests = new Map();
@@ -73,6 +97,7 @@ const UPDATE_ACTIVE_PHASES = Object.freeze(["AUTHENTICATING", "RESOLVING", "DOWN
 const UPDATE_TERMINAL_PHASES = Object.freeze(["COMPLETE", "CANCELLED", "FAILED"]);
 const UPDATE_PHASE_PRESENTATION = Object.freeze({
   CHECKING: {stateKey: "updates.phase.checking", messageKey: "updates.message.reading", action: "none", busy: true, progress: true},
+  HELD: {stateKey: "updates.phase.held", messageKey: "updates.message.held", action: "check", busy: false, progress: false},
   REVIEW: {stateKey: "updates.phase.review", messageKey: "updates.message.hold", action: "check", busy: false, progress: false},
   CURRENT: {stateKey: "updates.phase.current", messageKey: "updates.message.current", action: "check", busy: false, progress: false},
   AVAILABLE: {stateKey: "updates.phase.available", messageKey: "updates.message.review", action: "apply", busy: false, progress: false},
@@ -101,7 +126,6 @@ let historyQuerySequence = 0;
 let fileContextDismissed = false;
 let fileContextActionPending = false;
 const privacyState = {feedback: "", exportPath: "", profilePending: null, localActionPending: false, feedbackScope: "local"};
-const updateListState = {limit: UPDATE_PAGE_SIZE};
 const fileSecurityState = {starting: false, operationId: null, polling: null, pollDelayMs: 900, requestBusy: false, feedback: ""};
 const deviationState = {feedback: "", acknowledged: new Set()};
 const DEFAULT_NETWORK_ACTIVITY_FILTERS = Object.freeze({
@@ -137,7 +161,7 @@ const networkActivityState = {
   renderedSummaryMarkup: null,
   renderedProtocolOptions: null,
 };
-const networkActionState = {feedback: ""};
+const networkActionState = {feedback: "", changingZone: false};
 let focusedThreatEventId = "";
 const recoveryOperationLabels = Object.freeze({
   create_recovery_point: ["backup.queue.localPoint", "backup.queue.localPointCopy"],
@@ -283,7 +307,7 @@ function stateLabel(value) {
     ACTIVE: "state.active", INACTIVE: "state.inactive", DISABLED: "state.inactive", ERROR: "state.unavailable",
     DETECTED: "file.state.detected", QUARANTINED: "file.state.quarantined", RESTORED: "file.state.restored",
     SOURCE_MISSING: "file.state.sourceMissing", DELETED: "file.state.deleted", QUARANTINE_FAILED: "file.state.quarantineFailed", RESTORE_FAILED: "file.state.restoreFailed",
-    DELETE_FAILED: "file.state.deleteFailed", SCANNING: "file.state.scanning", FINALIZING: "file.state.finalizing", QUEUED: "file.state.queued",
+    DELETE_PENDING: "file.state.deletePending", DELETE_FAILED: "file.state.deleteFailed", SCANNING: "file.state.scanning", FINALIZING: "file.state.finalizing", QUEUED: "file.state.queued",
   };
   if (labels[normalized]) return copy(labels[normalized]);
   return normalized.replace(/_/g, " ");
@@ -371,7 +395,10 @@ function shell(content, options = {}) {
 function mountPage(content, options = {}) {
   const root = app.querySelector(".app-shell"), frame = app.querySelector(".content-frame");
   if (!root || !frame) { app.innerHTML = shell(content, options); return; }
+  // :focus can stop matching while the webview is in the background.
+  const tab = document.activeElement?.closest(".context-navigation [data-page]")?.dataset.page;
   frame.innerHTML = content;
+  if (tab) frame.querySelector(`.context-navigation [data-page="${CSS.escape(tab)}"]`)?.focus({preventScroll:true});
   root.setAttribute("aria-busy", options.busy ? "true" : "false");
   app.querySelectorAll(".nav-item").forEach(button => {
     const active = currentPage === normalizePage(button.dataset.page) || pageParents[currentPage] === button.dataset.page;
@@ -383,8 +410,9 @@ function mountPage(content, options = {}) {
 }
 function pageHeader(eyebrow, title, copy, action = "") {
   return `<header class="page-header"><div class="page-heading"><div class="page-heading-row"><h1>${esc(title)}</h1></div>${copy ? `<p>${esc(copy)}</p>` : ""}</div>${action ? `<div class="page-header-action">${action}</div>` : ""}</header>`;
-}function actionButton(label, detail, kind = "secondary", attrs = "", glyph = "arrow") {
-  return `<button class="action-button ${kind}" ${attrs} title="${esc(detail || label)}"><span class="action-icon">${icon(glyph)}</span><span class="action-label">${esc(label)}</span>${kind === "primary" && glyph !== "arrow" ? `<span class="action-arrow">${icon("arrow")}</span>` : ""}</button>`;
+}
+function actionButton(label, detail, kind = "secondary", attrs = "", glyph = "arrow") {
+  return `<button class="action-button ${kind}" ${attrs} title="${esc(detail || label)}"><span class="action-icon">${icon(glyph)}</span><span class="action-label">${esc(label)}</span></button>`;
 }
 function statusRow(row, compact = false, action = "") {
   const safeRow = row || {label_key: "ui.unavailable", value: "UNAVAILABLE", detail_key: "ui.unavailableCopy"};
@@ -402,7 +430,7 @@ function errorState(title, copy, retry = true) {
   return `<section class="state-panel error-state"><span class="state-panel-icon">${icon("warning")}</span><div><div class="eyebrow">${esc(t("error.eyebrow"))}</div><h2>${esc(title)}</h2><p>${esc(copy)}</p></div>${retry ? actionButton(t("ui.retry"), t("error.retry.detail"), "primary", "data-retry", "refresh") : ""}</section>`;
 }
 function loadingState(label = t("loading.status")) {
-  return `<section class="loading-state" role="status" aria-live="polite" aria-busy="true"><div class="loading-orb">${icon("shield")}</div><div><div class="eyebrow">${esc(t("loading.eyebrow"))}</div><h2>${esc(label)}</h2><p>${esc(t("ui.readingEvidence"))}</p></div><div class="loading-line" aria-hidden="true"><span></span></div></section>`;
+  return `<div class="loading-state" role="status"><span>${esc(label)}</span></div>`;
 }
 function technicalDisclosure(title, count, content) {
   return `<details class="technical-disclosure"><summary><span>${esc(title)}</span>${count ? `<span class="section-meta">${esc(count)}</span>` : ""}</summary><div class="technical-disclosure-content">${content}</div></details>`;
@@ -435,7 +463,9 @@ function activityMarkup(item) {
 function localizedTime(value, fallback = copy("ui.unavailable")) {
   if (!value) return fallback;
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString(globalThis.GREYWARD_I18N?.locale || [], {dateStyle: "medium", timeStyle: "short"});
+  if (Number.isNaN(date.getTime())) return String(value);
+  localizedTime.formatter ??= new Intl.DateTimeFormat(globalThis.GREYWARD_I18N?.locale || [], {dateStyle: "medium", timeStyle: "short"});
+  return localizedTime.formatter.format(date);
 }
 function deviationAction(row) {
   const accepted = row.accepted_deviation === true;
@@ -544,14 +574,12 @@ function domainEmblem(domains) {
     const color = tone(domain.tone || domain.state);
     const label = copy(domain.name_key || "", domain.copy_values || {}) || domain.name || copy("overview.domain.unnamed");
     return `<g class="signal-${color}" data-domain-segment="${index}"><title>${esc(label)} · ${esc(stateLabel(domain.state))}</title>
-      <path d="M${pointAt(index,64)} L${pointAt(index+1,64)} L${pointAt(index+1,50)} L${pointAt(index,50)}Z" fill="currentColor" opacity=".09"/>
-      <path d="M${pointAt(index,60)} L${pointAt(index+1,60)}" pathLength="100" stroke="currentColor" stroke-width="3" stroke-dasharray="0 4 92 4"/>
-      <circle cx="70" cy="10" r="1.5" transform="rotate(${360*index/size} 70 70)" fill="currentColor"/></g>`;
+      <path d="M${pointAt(index+.025,57)} A57 57 0 0 1 ${pointAt(index+.975,57)}" stroke="currentColor" stroke-width="18" opacity=".055"/>
+      <path d="M${pointAt(index+.026,57)} A57 57 0 0 1 ${pointAt(index+.974,57)}" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></g>`;
   }).join("");
   return `<div class="domain-emblem" aria-hidden="true">
     <svg viewBox="0 0 140 140" fill="none" focusable="false">
-      <circle cx="70" cy="70" r="68" stroke="currentColor" stroke-width="2" stroke-dasharray="1 5.28" opacity=".45"/>
-      <circle cx="70" cy="70" r="41" stroke="currentColor" opacity=".18"/>${segments}
+      <circle cx="70" cy="70" r="47" stroke="currentColor" opacity=".18"/>${segments}
     </svg><img src="./greyward-security-center.svg" alt="">
   </div>`;
 }
@@ -583,29 +611,58 @@ function overviewMarkup(data, digest = {}, guard = {}) {
   const nextAction = next?.destination === "updates"
     ? "data-review-updates"
     : `data-page="${esc(normalizePage(next?.destination || "system"))}"`;
-  const decision = next ? `<div class="brief-decision"><div class="eyebrow">${esc(t("overview.next"))}</div><h2>${esc(nextTitle)}</h2><p>${esc(nextSummary)}</p>${actionButton(copy("overview.reviewAction", {name: nextTitle}), copy("overview.reviewAction.detail"), "primary", nextAction, "arrow")}</div>` : `<div class="brief-decision ${settled ? "calm" : "review"}"><div class="eyebrow">${esc(t("overview.next"))}</div><h2>${esc(copy(posture.state === "UNAVAILABLE" ? "overview.unavailable.title" : limited ? "overview.limited.title" : settled ? "overview.noAction.title" : "overview.reviewChecks"))}</h2>${actionButton(t("overview.viewSystem"), copy("overview.viewSystem.detail"), "secondary", 'data-page="system"', "shield")}</div>`;
-  const findingsSection = remainingFindings.length ? `<section class="overview-section priority-section"><div class="section-heading"><div><div class="eyebrow">${esc(copy("overview.more.eyebrow"))}</div><h2>${esc(copy("overview.more.count", {count: remainingFindings.length}))}</h2></div></div><div class="finding-list">${remainingFindings.map((finding, index) => findingMarkup(finding, index + 2)).join("")}</div></section>` : "";
+  const systemLink = `<button class="text-button" data-page="system">${esc(copy("overview.domains.action"))} ${icon("arrow")}</button>`;
+  const reviewLabel = copy("overview.reviewAction", {name: nextTitle});
+  const decision = next
+    ? `<div class="brief-decision"><div class="eyebrow">${esc(t("overview.next"))}</div><h2>${esc(nextTitle)}</h2><p>${esc(nextSummary)}</p>${actionButton(copy("overview.reviewShort"), reviewLabel, "primary", `${nextAction} aria-label="${esc(reviewLabel)}"`, "arrow")}</div>`
+    : settled ? `<div class="brief-link">${systemLink}</div>` : `<div class="brief-decision review"><div class="eyebrow">${esc(t("overview.next"))}</div><h2>${esc(copy(posture.state === "UNAVAILABLE" ? "overview.unavailable.title" : limited ? "overview.limited.title" : "overview.reviewChecks"))}</h2>${actionButton(t("overview.viewSystem"), copy("overview.viewSystem.detail"), "secondary", 'data-page="system"', "shield")}</div>`;
+  const findingsSection = remainingFindings.length ? `<section class="overview-section priority-section"><div class="section-heading"><div><div class="eyebrow">${esc(copy("overview.more.eyebrow"))}</div><h2>${esc(copy(remainingFindings.length === 1 ? "overview.more.one" : "overview.more.count", {count: remainingFindings.length}))}</h2></div></div><div class="finding-list">${remainingFindings.map((finding, index) => findingMarkup(finding, index + 2)).join("")}</div></section>` : "";
   const setupNote = (tpmGuideReadThisSession || overview.tpm_guide_read !== false) ? "" : `<section class="overview-protection"><span class="guard-item-icon" aria-hidden="true">${icon("devices")}</span><div><strong>${esc(copy("devices.tpm.intro"))}</strong><p>${esc(copy("devices.tpm.optional"))}</p></div><button class="text-button" data-tpm-guide-open>${esc(copy("devices.tpm.learn"))} ${icon("arrow")}</button></section>`;
-  const administration = `<section class="overview-protection"><span class="guard-item-icon" aria-hidden="true">${icon("terminal")}</span><div><strong>${esc(copy("administration.title"))}</strong><p>${esc(copy("administration.copy"))}</p><p id="administration-status" role="status"></p></div><button class="secondary" data-administration-open disabled>${esc(copy("administration.open"))}</button></section>`;
-  return `${pageHeader(copy("overview.eyebrow"), t("nav.overview"), "", actionButton(t("ui.refresh"), copy("overview.refresh.detail"), "secondary", "data-refresh", "refresh"))}<section class="overview-brief tone-${tone(posture.tone)}">${domainEmblem(domains)}<div class="brief-main"><div class="brief-state"><div class="eyebrow">${esc(copy("design.overview.scope"))}</div><h2>${esc(copy(`design.posture.${posture.tone === "action" ? "action" : posture.state === "SECURE" ? "secure" : posture.state === "PROTECTED" ? "protected" : posture.state === "REVIEW NEEDED" ? "review" : "unavailable"}`))}</h2></div>${posture.state === "REVIEW NEEDED" && posture.tone !== "action" ? "" : `<p>${esc(postureMessage)}</p>`}<div class="brief-context"><span>${esc(["SECURE","PROTECTED"].includes(posture.state) && !limited ? "" : copy(posture.care_key || "", postureValues) || posture.care || copy("overview.posture.unavailable.care"))}</span><time>${esc(t("ui.checked", {time: localizedTime(posture.evaluated_at, copy("ui.unknown"))}))}</time></div></div>${decision}</section><div data-overview-findings>${findingsSection}</div><section id="guard-overview" aria-live="polite">${applicationView.overviewSummary(guard)}</section><div class="overview-lower product-overview"><section class="overview-section domain-section"><div class="section-heading"><div><div class="eyebrow">${esc(copy("overview.domains.eyebrow"))}</div><h2>${esc(copy("overview.domains.title"))}</h2></div><button class="text-button" data-page="system">${esc(copy("overview.domains.action"))} ${icon("arrow")}</button></div><div class="domain-list">${domains.map(domainMarkup).join("")}</div></section>${setupNote}${administration}${overviewActivitySection(overview, digest)}</div>`;
+  const administration = `<section class="overview-protection"><span class="guard-item-icon" aria-hidden="true">${icon("terminal")}</span><div><strong>${esc(copy("administration.title"))}</strong><p>${esc(copy("administration.copy"))}</p><p id="administration-status" role="status"></p></div>${actionButton(copy("administration.open"), "", "secondary", "data-administration-open disabled", "terminal")}</section>`;
+  return `${pageHeader(copy("overview.eyebrow"), t("nav.overview"), "", actionButton(t("ui.refresh"), copy("overview.refresh.detail"), "secondary", "data-refresh", "refresh"))}<section class="overview-brief tone-${tone(posture.tone)}${settled && !next ? " settled" : ""}">${domainEmblem(domains)}<div class="brief-main"><div class="brief-state"><div class="eyebrow">${esc(copy("design.overview.scope"))}</div><h2>${esc(copy(`design.posture.${posture.tone === "action" ? "action" : posture.state === "SECURE" ? "secure" : posture.state === "PROTECTED" ? "protected" : posture.state === "REVIEW NEEDED" ? "review" : "unavailable"}`))}</h2></div>${posture.state === "REVIEW NEEDED" && posture.tone !== "action" ? "" : `<p>${esc(postureMessage)}</p>`}<div class="brief-context"><span>${esc(["SECURE","PROTECTED"].includes(posture.state) && !limited ? "" : copy(posture.care_key || "", postureValues) || posture.care || copy("overview.posture.unavailable.care"))}</span><time>${esc(t("ui.checked", {time: localizedTime(posture.evaluated_at, copy("ui.unknown"))}))}</time></div></div>${decision}</section><section class="incident-brief" aria-live="polite" aria-busy="true"><div class="case-heading">${esc(copy("loading.history"))}</div></section><div data-overview-findings>${findingsSection}</div><section id="guard-overview" aria-live="polite">${applicationView.overviewSummary(guard)}</section><div class="overview-lower product-overview"><section class="overview-section domain-section"><div class="section-heading"><div><h2>${esc(copy("overview.domains.title"))}</h2></div>${next ? systemLink : ""}</div><div class="domain-list">${domains.map(domainMarkup).join("")}</div></section>${setupNote}${administration}${overviewActivitySection(overview, digest)}</div>`;
 }function plainSection(eyebrow, title, rows, glyph) { return `<section class="plain-section"><div class="section-heading"><div><div class="eyebrow">${esc(eyebrow)}</div><h2>${esc(title)}</h2></div></div>${rows.length ? rows.map((row) => statusRow(row, true)).join("") : emptyState(copy("ui.unavailable"), copy("ui.unavailableCopy"), glyph)}</section>`; }
 
 function secureDnsMarkup(dns) {
   const state = String(dns.effective_policy || "UNAVAILABLE");
   const transport = String(dns.effective_transport || "UNKNOWN");
   const mode = String(dns.desired_policy || "");
-  const toneName = state === "SecureProvider" ? "positive" : state === "VPNOwned" ? "neutral" : state === "CompatibilityFallback" ? "review" : "unavailable";
+  const toneName = state === "SecureProvider" ? "positive" : ["VPNOwned", "Disconnected"].includes(state) ? "neutral" : ["CompatibilityFallback", "NetworkDefault"].includes(state) ? "review" : "unavailable";
   const options = [["Automatic", "network.dns.mode.automatic"], ["Privacy", "network.dns.mode.privacy"], ["NetworkDefault", "network.dns.mode.networkDefault"]].map(([value, labelKey]) => `<option value="${value}"${value === mode ? " selected" : ""}>${esc(copy(labelKey))}</option>`).join("");
-  const chain = (Array.isArray(dns.provider_order) ? dns.provider_order : []).map((value) => ({quad9:"Quad9", controld:"Control D", adguard:"AdGuard"}[value] || value)).join(" \u2192 ");
-  const stateKey = {SecureProvider:"network.dns.state.secure", VPNOwned:"network.dns.state.vpn", CompatibilityFallback:"network.dns.state.fallback"}[state] || "network.dns.state.unavailable";
-  const detail = toneName === "unavailable" ? copy("dns.noObservation") : dns.degradation_reason ? copy("network.dns.detail.degraded") : (dns.effective_owner === "VPN" ? copy("network.dns.detail.vpn") : copy(dns.public_scope === "system" && state === "SecureProvider" ? "network.dns.detail.split" : "network.dns.detail.measured"));
-  const facts = `<p>${esc(copy("network.dns.facts", {transport, validation:dns.validation || copy("network.dns.unknown"), provider:dns.provider || copy("network.dns.unknown")}))}</p>`;
+  const choices = [["quad9","Quad9"],["controld","Control D"],["adguard","AdGuard"]];
+  const chain = (Array.isArray(dns.provider_order) ? dns.provider_order : []).map((value) => (choices.find(([id]) => id === value)?.[1] || value)).join(" \u2192 ");
+  const stateKey = {Disconnected:"network.dns.state.offline", NetworkDefault:"network.dns.state.network", SecureProvider:"network.dns.state.secure", VPNOwned:"network.dns.state.vpn", CompatibilityFallback:"network.dns.state.fallback"}[state] || "network.dns.state.unavailable";
+  const detail = state === "Disconnected" ? copy("network.dns.detail.offline")
+    : state === "NetworkDefault" ? copy("network.dns.detail.network")
+    : toneName === "unavailable" ? copy("dns.noObservation") : dns.degradation_reason ? copy("network.dns.detail.degraded") : (dns.effective_owner === "VPN" ? copy("network.dns.detail.vpn") : copy(dns.public_scope === "system" && state === "SecureProvider" ? "network.dns.detail.split" : "network.dns.detail.measured"));
+  const facts = state !== "SecureProvider" ? "" : `<p>${esc(copy("network.dns.facts", {transport, validation:dns.validation || copy("network.dns.unknown"), provider:choices.find(([id]) => id === dns.provider)?.[1] || copy("network.dns.unknown")}))}</p>`;
   const configured = ["Automatic", "Privacy", "NetworkDefault"].includes(mode);
   const readOnly = !configured || dns.runtime_mutation !== "ENABLED";
-  return `<section class="secure-dns-panel tone-${toneName}"><div><div class="eyebrow">${esc(copy("network.dns.eyebrow"))}</div><h3>${esc(copy(stateKey))}</h3><p>${esc(detail)}</p><div class="secure-dns-facts"><span><b>${esc(copy("network.dns.configuredMode"))}</b> ${esc(copy({Automatic:"network.dns.mode.automatic", Privacy:"network.dns.mode.privacy", NetworkDefault:"network.dns.mode.networkDefault"}[mode] || "network.dns.unknown"))}</span><span><b>${esc(copy("network.dns.failoverChain"))}</b> ${esc(chain || copy("network.dns.unknown"))}</span></div>${technicalDisclosure(copy("network.dns.resolverDetails"), "", facts)}</div><div class="secure-dns-controls"><label for="secure-dns-mode">${esc(copy("network.dns.modeLabel"))}</label><select id="secure-dns-mode" data-secure-dns-mode${readOnly ? ' disabled aria-disabled="true"' : ""}>${configured ? "" : `<option selected disabled>${esc(copy("network.dns.unknown"))}</option>`}${options}</select><button class="text-button" data-secure-dns-retry${readOnly ? ' disabled aria-disabled="true"' : ""}>${esc(copy("network.dns.retry"))} ${icon("refresh")}</button><small>${esc(readOnly ? copy("network.dns.readOnly") : copy("network.dns.verifyAfterChange"))}</small></div></section>`;
+  const preferred = dns.configured_provider || dns.provider_order?.[0];
+  const editable = !readOnly && choices.some(([id]) => id === preferred);
+  const providerControl = editable ? `<label for="secure-dns-provider">${esc(copy("network.dns.preferred"))}</label><select id="secure-dns-provider" data-secure-dns-provider>${choices.map(([id,label]) => `<option value="${id}"${preferred === id ? " selected" : ""}>${label}</option>`).join("")}</select>` : "";
+  const warning = dns.continuity === "DEGRADED" ? `<p role="status">${esc(copy("network.dns.continuity"))}</p>` : "";
+  return `<section class="secure-dns-panel tone-${toneName}"><div><div class="eyebrow">${esc(copy("network.dns.eyebrow"))}</div><h3>${esc(copy(stateKey))}</h3><p>${esc(detail)}</p><div class="secure-dns-facts"><span><b>${esc(copy("network.dns.configuredMode"))}</b> ${esc(copy({Automatic:"network.dns.mode.automatic", Privacy:"network.dns.mode.privacy", NetworkDefault:"network.dns.mode.networkDefault"}[mode] || "network.dns.unknown"))}</span><span><b>${esc(copy("network.dns.failoverChain"))}</b> ${esc(chain || copy("network.dns.unknown"))}</span></div>${technicalDisclosure(copy("network.dns.resolverDetails"), "", facts)}</div><div class="secure-dns-controls"><label for="secure-dns-mode">${esc(copy("network.dns.modeLabel"))}</label><select id="secure-dns-mode" data-secure-dns-mode${readOnly ? ' disabled aria-disabled="true"' : ""}>${configured ? "" : `<option selected disabled>${esc(copy("network.dns.unknown"))}</option>`}${options}</select>${providerControl}${warning}<button class="text-button" data-secure-dns-retry${readOnly ? ' disabled aria-disabled="true"' : ""}>${esc(copy("network.dns.retry"))} ${icon("refresh")}</button><small>${esc(readOnly ? copy("network.dns.readOnly") : copy("network.dns.verifyAfterChange"))}</small></div></section>`;
 }
 
+function networkEvidenceDeadline(route, data, now = Date.now()) {
+  if (route === "network") {
+    const generated = Date.parse(data?.generated_at);
+    const expires = Date.parse(data?.fresh_until);
+    return generated <= now && expires > now ? Math.min(expires, generated + 30000) : NaN;
+  }
+  if (route === "threats" && data?.enabled === true && ["READY", "EMPTY"].includes(data.state)) {
+    const updated = Date.parse(data.last_successful_update);
+    if (updated <= now) return updated + 86400000;
+  }
+  return NaN;
+}
 function networkProtectionMarkup(data) {
+  const checked = localizedTime(data.generated_at);
+  if (!(networkEvidenceDeadline("network", data) > Date.now())) {
+    return pageHeader(copy("network.protection.eyebrow"), copy("network.protection"), "",
+      actionButton(copy("ui.refresh"), copy("network.protection.refresh"), "secondary", "data-refresh", "refresh"))
+      + emptyState(copy("network.protection.unavailable"), copy("network.protection.expired", {time:checked}), "network");
+  }
   const opensnitch = data.opensnitch || {};
   const linkState = String(opensnitch.state || "UNAVAILABLE").toUpperCase();
   const healthState = String(opensnitch.health?.state || "UNKNOWN").toUpperCase();
@@ -656,7 +713,9 @@ function networkProtectionMarkup(data) {
     : zone === "public"
       ? `${actionButton(copy("network.protection.trust"), copy("network.protection.trustDetail"), "secondary", 'data-zone="trusted"', "lock")}<span class="network-zone-current">${esc(copy("network.protection.publicActive"))}</span>`
       : `${actionButton(copy("network.protection.trust"), copy("network.protection.trustDetail"), "secondary", 'data-zone="trusted"', "lock")}${actionButton(copy("network.protection.restorePublic"), copy("network.protection.restorePublicDetail"), "secondary", 'data-zone="public"', "network")}`;
-  const controls = firewalld.interface && !firewallUnavailable ? `<div class="action-stack">${zoneControls}</div>` : emptyState(copy("network.protection.noConnection"), copy("network.protection.noConnectionCopy"), "network");
+  const controls = firewalld.interface && firewalld.connection && firewalld.profile_uuid && !firewallUnavailable
+    ? `<div class="action-stack" data-zone-profile="${esc(firewalld.profile_uuid)}" data-zone-interface="${esc(firewalld.interface)}" data-expected-zone="${esc(zone)}"><strong><bdi>${esc(firewalld.connection)}</bdi> · ${esc(firewalld.interface)}</strong>${zoneControls}</div>`
+    : emptyState(copy("network.protection.noConnection"), copy("network.protection.noConnectionCopy"), "network");
   const appRows = applications.length ? applications.map((item) => `<article class="network-app-row"><div class="network-app-title">${networkIdentityMark("application", [item.application, item.executable])}<div><strong>${esc(item.application || copy("network.protection.unknownApplication"))}</strong><small>${esc(item.executable || copy("network.protection.pathUnavailable"))}</small></div></div><div class="network-app-metrics"><span><b>${esc(item.allowed ?? 0)}</b> ${esc(copy("network.protection.allowed"))}</span><span><b>${esc(item.blocked ?? 0)}</b> ${esc(copy("network.protection.blocked"))}</span><span><b>${esc(item.unknown ?? 0)}</b> ${esc(copy("network.protection.unknown"))}</span></div><div class="network-app-destinations">${(item.destinations || []).slice(0, 4).map((destination) => `<span class="network-destination-chip">${networkDestinationIdentity(destination)}<span>${esc(destination)}</span></span>`).join("") || `<span>${esc(copy("network.protection.noDestination"))}</span>`}</div>${mutationAvailable && item.executable ? `<div class="network-app-actions"><button class="text-button" data-network-set data-application="${esc(item.executable)}" data-network-action="allow">${esc(copy("network.protection.alwaysAllow"))} ${icon("arrow")}</button><button class="text-button" data-network-set data-application="${esc(item.executable)}" data-network-action="deny">${esc(copy("network.protection.alwaysBlock"))} ${icon("arrow")}</button></div>` : ""}</article>`).join("") : emptyState(
     linkState === "UNAVAILABLE" ? copy("network.protection.visibility.unavailable") : copy("network.protection.noActivity"),
     linkState === "UNAVAILABLE" ? copy("network.protection.detail.unavailable") : copy("network.protection.noActivityCopy"),
@@ -665,7 +724,7 @@ function networkProtectionMarkup(data) {
   const ruleRows = rules.length ? rules.map((rule) => `<article class="network-rule-row"><div><strong>${esc(rule.name || copy("network.protection.connectionRule"))}</strong><p class="network-rule-scope"><span class="network-activity-identity">${networkIdentityMark("application", rule.scope?.application)}<span>${esc(rule.scope?.application || copy("network.protection.allApplications"))}</span></span>${rule.scope?.destination ? ` \u00b7 <span class="network-activity-identity">${networkDestinationIdentity(rule.scope.destination.host || rule.scope.destination.ip || copy("network.protection.noDestination"))}<span>${esc(rule.scope.destination.host || rule.scope.destination.ip || copy("network.protection.noDestination"))}${rule.scope.destination.port ? `:${esc(rule.scope.destination.port)}` : ""}</span></span>` : ""}</p></div>${status(rule.action || "UNKNOWN", rule.action === "ALLOW" ? "allowed" : "review")}${rule.mutable ? `<button class="text-button" data-network-remove data-rule-id="${esc(rule.id)}" title="${esc(copy("network.protection.removeRuleDetail"))}">${esc(copy("network.protection.removeRule"))} ${icon("clean")}</button>` : `<span class="network-readonly">${esc(copy("network.protection.managedElsewhere"))}</span>`}</article>`).join("") : emptyState(copy("network.protection.noRules"), linkState === "UNAVAILABLE" ? copy("network.protection.noRulesUnavailable") : copy("network.protection.noRulesCopy"), "shield");
   const capabilityDetails = `${statusRow({label:copy("network.protection.capability.installed"),value:opensnitch.capabilities?.installed ? "INSTALLED" : "UNAVAILABLE",tone:opensnitch.capabilities?.installed ? "positive" : "unavailable",detail:copy("network.protection.capability.installedDetail")}, true)}${statusRow({label:copy("network.protection.capability.activity"),value:opensnitch.capabilities?.activity && linkState === "OPERATING" ? "AVAILABLE" : "UNAVAILABLE",tone:opensnitch.capabilities?.activity && linkState === "OPERATING" ? "positive" : "unavailable",detail:copy("network.protection.capability.activityDetail")}, true)}${statusRow({label:copy("network.protection.capability.rules"),value:mutationAvailable ? "AVAILABLE" : "UNAVAILABLE",tone:mutationAvailable ? "positive" : "unavailable",detail:mutationAvailable ? copy("network.protection.capability.rulesAvailable") : copy("network.protection.capability.rulesUnavailable")}, true)}`;
   const actionStatus = data.probe_feedback || networkActionState.feedback || (opensnitch.capabilities?.interactive_prompts === "DEFERRED" ? copy("network.protection.interactiveDeferred") : statusMessage);
-  return `${pageHeader(copy("network.protection.eyebrow"), copy("network.protection"), copy("network.protection.copy"), actionButton(copy("ui.refresh"), copy("network.protection.refresh"), "secondary", "data-refresh", "refresh") + actionButton(copy("network.protection.test"), copy("network.protection.testDetail"), "secondary", "data-network-probe", "network"))}<section class="network-protection-hero tone-${tone(overallState)}"><div><h2>${esc(connectionHeadline)}</h2><p>${esc(overallState === "PROTECTED" ? copy("network.protection.detail.protected") : overallState === "UNAVAILABLE" ? copy("design.network.unavailable") : copy("design.network.attention"))}</p></div></section>${policyStatus}<section class="network-protection-grid"><article class="network-capability-card"><div class="eyebrow">${esc(copy("network.protection.appControl"))}</div><h3>${esc(healthLabel)}</h3>${technicalDisclosure(copy("ui.technical"), "", `<p>${esc(statusMessage)}</p>`)}<button class="text-button" data-page="activity">${esc(copy("network.protection.viewActivity"))} ${icon("arrow")}</button></article><article class="network-capability-card"><div class="eyebrow">${esc(copy("network.protection.firewallControl"))}</div><h3>${esc(firewalld.zone || copy("network.protection.noZone"))}</h3><p>${esc(copy("network.protection.firewallBoundary"))}</p><div class="network-card-actions">${controls}</div></article></section>${secureDnsMarkup(dns)}<div class="network-action-status" id="network-action-status" role="status" aria-live="polite">${esc(actionStatus)}</div><section class="plain-section network-applications-section"><div class="section-heading"><div><div class="eyebrow">${esc(copy("network.protection.appControl"))}</div><h2>${esc(copy("network.protection.observedApplications"))}</h2></div><span class="section-meta">${esc(applications.length)}</span></div><div class="network-app-list">${appRows}</div></section><section class="plain-section"><button class="text-button" data-page="network-rules">${esc(copy("network.rules.title"))} ${icon("arrow")}</button></section>${technicalDisclosure(copy("network.protection.savedRules"), rules.length, `<div class="network-rule-list">${ruleRows}</div>`)}${technicalDisclosure(copy("network.protection.capability"), "", capabilityDetails)}`;
+  return `${pageHeader(copy("network.protection.eyebrow"), copy("network.protection"), copy("network.protection.copy"), actionButton(copy("ui.refresh"), copy("network.protection.refresh"), "secondary", "data-refresh", "refresh") + actionButton(copy("network.protection.test"), copy("network.protection.testDetail"), "secondary", "data-network-probe", "network"))}<section class="network-protection-hero tone-${tone(overallState)}"><div><h2>${esc(connectionHeadline)}</h2><p>${esc(overallState === "PROTECTED" ? copy("network.protection.detail.protected") : overallState === "UNAVAILABLE" ? copy("design.network.unavailable") : copy("design.network.attention"))}</p><small>${esc(copy("network.protection.checked", {time:checked}))}</small></div></section>${policyStatus}<section class="network-protection-grid"><article class="network-capability-card"><div class="eyebrow">${esc(copy("network.protection.appControl"))}</div><h3>${esc(healthLabel)}</h3>${technicalDisclosure(copy("ui.technical"), "", `<p>${esc(statusMessage)}</p>`)}<button class="text-button" data-page="activity">${esc(copy("network.protection.viewActivity"))} ${icon("arrow")}</button></article><article class="network-capability-card"><div class="eyebrow">${esc(copy("network.protection.firewallControl"))}</div><h3>${esc(firewalld.zone || copy("network.protection.noZone"))}</h3><p>${esc(copy("network.protection.firewallBoundary"))}</p><div class="network-card-actions">${controls}</div></article></section>${secureDnsMarkup(dns)}<div class="network-action-status" id="network-action-status" role="status" aria-live="polite">${esc(actionStatus)}</div><section class="plain-section network-applications-section"><div class="section-heading"><div><div class="eyebrow">${esc(copy("network.protection.appControl"))}</div><h2>${esc(copy("network.protection.observedApplications"))}</h2></div><span class="section-meta">${esc(applications.length)}</span></div><div class="network-app-list">${appRows}</div></section><section class="plain-section"><button class="text-button" data-page="network-rules">${esc(copy("network.rules.title"))} ${icon("arrow")}</button></section>${technicalDisclosure(copy("network.protection.savedRules"), rules.length, `<div class="network-rule-list">${ruleRows}</div>`)}${technicalDisclosure(copy("network.protection.capability"), "", capabilityDetails)}`;
 }
 function threatEventMarkup(item, focused = false) {
   const destination = item.destination || {};
@@ -695,11 +754,13 @@ function threatProtectionMarkup(data) {
   }
   const recent = Array.isArray(threat.recent_blocked_connections) ? threat.recent_blocked_connections : [];
   const exceptions = Array.isArray(threat.exceptions) ? threat.exceptions : [];
-  const exceptionRows = !exceptions.length && (unknown || !Array.isArray(threat.exceptions)) ? missing() : exceptions.length ? exceptions.map((rule) => `<article class="network-rule-row"><div><strong>${esc(rule.name || copy("network.threats.exceptions"))}</strong><p>${esc(rule.scope?.application || copy("network.protection.unknownApplication"))} \u00b7 ${esc(rule.scope?.destination?.ip || "")}:${esc(rule.scope?.destination?.port || "")}</p></div><button class="text-button" data-network-remove data-rule-id="${esc(rule.id)}">${esc(copy("network.threats.revoke"))} ${icon("clean")}</button></article>`).join("") : emptyState(copy("network.threats.noExceptions"), copy("network.threats.noExceptionsCopy"), "shield");
+  const exceptionRows = !exceptions.length && (unknown || !Array.isArray(threat.exceptions)) ? missing() : exceptions.length ? exceptions.map((rule) => `<article class="network-rule-row"><div><strong>${esc(rule.name || copy("network.threats.exceptions"))}</strong><p>${esc(rule.scope?.application || copy("network.protection.unknownApplication"))} \u00b7 ${esc(rule.scope?.destination?.ip || "")}:${esc(rule.scope?.destination?.port || "")}</p><small>${esc(copy(rule.enabled && rule.expires_at * 1000 > Date.now() ? "network.threats.limited" : "network.threats.inactive"))}</small></div><button class="text-button" data-network-remove data-rule-id="${esc(rule.id)}">${esc(copy("network.threats.revoke"))} ${icon("clean")}</button></article>`).join("") : emptyState(copy("network.threats.noExceptions"), copy("network.threats.noExceptionsCopy"), "shield");
   const recentRows = !recent.length && (unknown || !Array.isArray(threat.recent_blocked_connections)) ? missing() : recent.length ? recent.map((item) => threatEventMarkup(item, String(item.event_id) === focusedThreatEventId)).join("") : emptyState(copy("network.threats.empty"), copy("network.threats.emptyCopy"), "network");
   const statusText = state === "DISABLED" ? copy("network.threats.disabled") : state === "STALE" ? copy("feed.stale") : state === "EMPTY" ? copy("feed.empty") : state === "READY" ? copy("feed.loaded") : copy("network.threats.unavailable");
+  const refreshWarning = threat.last_error && ["READY", "EMPTY"].includes(state)
+    ? '<p role="status">' + esc(copy("feed.retained")) + '</p>' : "";
   const toggle = unknown ? "" : actionButton(state === "DISABLED" ? copy("network.threats.enable") : copy("network.threats.disable"), copy("network.threats.action"), state === "DISABLED" ? "primary" : "secondary", `data-threat-toggle="${state === "DISABLED"}"`, state === "DISABLED" ? "shield" : "clean");
-  return `${pageHeader(copy("network.threats.eyebrow"), copy("network.threats"), copy("network.threats.copy"), actionButton(copy("ui.refresh"), copy("network.protection.refresh"), "secondary", "data-refresh", "refresh"))}<section class="network-threat-hero tone-${tone(state)}"><div><div class="eyebrow">${esc(copy("network.threats.state"))}</div><h2>${esc(state === "EMPTY" ? copy("feed.noEntries") : state === "READY" ? copy("feed.ready") : stateLabel(state))}</h2><p>${esc(statusText)}</p><div class="network-card-actions">${toggle}</div></div><div class="network-threat-facts"><span><b>${esc(copy("network.threats.provider"))}</b> Feodo</span><span><b>${esc(copy("network.threats.indicators"))}</b> ${esc(unknown ? copy("ui.unavailable") : count ?? copy("ui.unavailable"))}</span><span><b>${esc(copy("network.threats.lastUpdate"))}</b> ${esc(localizedTime(threat.last_successful_update, copy("ui.unavailable")))}</span></div></section><div class="network-action-status" id="network-action-status" role="status" aria-live="polite">${esc(networkActionState.feedback || (focusedThreatEventId ? copy("network.threats.focused") : ""))}</div><section class="plain-section"><div class="section-heading"><div><h2>${esc(copy("network.threats.recent"))}</h2></div><span class="section-meta">${esc((unknown && !recent.length) || !Array.isArray(threat.recent_blocked_connections) ? "—" : recent.length)}</span></div><div class="network-threat-list">${recentRows}</div></section><section class="plain-section"><div class="section-heading"><div><h2>${esc(copy("network.threats.exceptions"))}</h2></div><span class="section-meta">${esc((unknown && !exceptions.length) || !Array.isArray(threat.exceptions) ? "—" : exceptions.length)}</span></div><div class="network-rule-list">${exceptionRows}</div></section>`;
+  return `${pageHeader(copy("network.threats.eyebrow"), copy("network.threats"), copy("network.threats.copy"), actionButton(copy("ui.refresh"), copy("network.protection.refresh"), "secondary", "data-refresh", "refresh"))}<section class="network-threat-hero tone-${tone(state)}"><div><div class="eyebrow">${esc(copy("network.threats.state"))}</div><h2>${esc(state === "EMPTY" ? copy("feed.noEntries") : state === "READY" ? copy("feed.ready") : stateLabel(state))}</h2><p>${esc(statusText)}</p>${refreshWarning}<div class="network-card-actions">${toggle}</div></div><div class="network-threat-facts"><span><b>${esc(copy("network.threats.provider"))}</b> Feodo</span><span><b>${esc(copy("network.threats.indicators"))}</b> ${esc(unknown ? copy("ui.unavailable") : count ?? copy("ui.unavailable"))}</span><span><b>${esc(copy("network.threats.lastUpdate"))}</b> ${esc(localizedTime(threat.last_successful_update, copy("ui.unavailable")))}</span></div></section><div class="network-action-status" id="network-action-status" role="status" aria-live="polite">${esc(networkActionState.feedback || (focusedThreatEventId ? copy("network.threats.focused") : ""))}</div><section class="plain-section"><div class="section-heading"><div><h2>${esc(copy("network.threats.recent"))}</h2></div><span class="section-meta">${esc((unknown && !recent.length) || !Array.isArray(threat.recent_blocked_connections) ? "—" : recent.length)}</span></div><div class="network-threat-list">${recentRows}</div></section><section class="plain-section"><div class="section-heading"><div><h2>${esc(copy("network.threats.exceptions"))}</h2></div><span class="section-meta">${esc((unknown && !exceptions.length) || !Array.isArray(threat.exceptions) ? "—" : exceptions.length)}</span></div><div class="network-rule-list">${exceptionRows}</div></section>`;
 }
 function networkActivityDestination(item) {
   const destination = item?.destination || {};
@@ -731,7 +792,8 @@ function networkCountrySignal(destination) {
   if (!code) return {code: "", label: copy("network.activity.country.unknown"), confidence, source, converged: false, flag: ""};
   let label = code;
   try {
-    label = new Intl.DisplayNames([i18n.locale || "en"], {type: "region"}).of(code) || code;
+    networkCountrySignal.names ??= new Intl.DisplayNames([i18n.locale || "en"], {type: "region"});
+    label = networkCountrySignal.names.of(code) || code;
   } catch (_) { /* Older WebViews can still show the ISO code in the tooltip. */ }
   return {code, label, confidence, source, converged: object.country_converged !== false};
 }
@@ -1167,10 +1229,10 @@ async function refreshNetworkActivity() {
 function startNetworkActivityPolling() {
   if (currentPage !== "activity") return;
   if (updatePoll) { window.clearInterval(updatePoll); updatePoll = null; }
-  if (currentPage !== "activity" || networkActivityState.mode !== "live") return;
+  if (networkActivityState.mode !== "live") return;
+  // Initial route load, Live and visibility resume each own their first read.
   networkActivityState.assessmentRefreshAt = 0;
   updatePoll = window.setInterval(refreshNetworkActivity, 2000);
-  void refreshNetworkActivity();
 }
 function buildNetworkHistoryQuery(filters, now) {
   const iso = value => new Date(Math.floor(value / 1000) * 1000).toISOString().replace(".000Z", "Z");
@@ -1398,12 +1460,15 @@ function applicationsMarkup(data) {
     const access = reportedCategories ? reportedCategories.map(applicationAccessLabel).join(" \u00b7 ") : copy("applications.access.unavailable");
     const review = Array.isArray(item.review_reasons) ? item.review_reasons.map(applicationAccessLabel) : [];
     const technical = item.technical || {};
-    const rawPermissions = technical.effective_permissions || technical.manifest_permissions || [];
-    const detail = `<p>${esc(copy("applications.technical.identifier"))}: <code>${esc(technical.app_id || copy("ui.unavailable"))}</code></p><p>${esc(copy("applications.technical.scope"))}: ${esc(technical.scope || copy("ui.unavailable"))}</p><p>${esc(copy("applications.technical.source"))}: ${esc(technical.origin || copy("ui.unavailable"))} \u00b7 ${esc(technical.version || copy("ui.unavailable"))}</p><p>${esc(copy("applications.technical.runtime"))}: ${esc(technical.runtime || copy("ui.unavailable"))}</p><p>${esc(copy("applications.technical.permissions"))}: ${rawPermissions.length ? rawPermissions.map(esc).join(" \u00b7 ") : esc(copy("applications.technical.none"))}</p>`;
+    const rawPermissions = technical.effective_permissions || [];
+    const commit = technical.identity_state === "AVAILABLE" && /^[a-f0-9]{64}$/.test(technical.deployment_commit || "") ? technical.deployment_commit : "";
+    const reference = [technical.app_id, technical.arch, technical.branch].every(Boolean)
+      ? [technical.app_id, technical.arch, technical.branch].join("/") : technical.app_id;
+    const detail = `<p>${esc(copy("applications.technical.identifier"))}: <code>${esc(reference || copy("ui.unavailable"))}</code></p><p>${esc(copy("applications.technical.deployment"))} <code style="overflow-wrap:anywhere">${esc(commit || copy("ui.unavailable"))}</code></p><p>${esc(copy("applications.technical.scope"))}: ${esc(technical.scope || copy("ui.unavailable"))}</p><p>${esc(copy("applications.technical.source"))}: ${esc(technical.origin || copy("ui.unavailable"))} \u00b7 ${esc(technical.version || copy("ui.unavailable"))}</p><p>${esc(copy("applications.technical.runtime"))}: ${esc(technical.runtime || copy("ui.unavailable"))}</p><p>${esc(copy("applications.technical.permissions"))}: ${rawPermissions.length ? rawPermissions.map(esc).join(" \u00b7 ") : esc(copy("applications.technical.none"))}</p>`;
     const reviewCopy = review.length ? copy("applications.review.copy", {access: review.join(", ")}) : reportedCategories ? copy("applications.scoped.copy") : copy("applications.access.unavailableCopy");
     const needsReview = item.access_state === "REVIEW_NEEDED";
     const stateCopy = needsReview ? copy("state.reviewNeeded") : reportedCategories ? copy("state.scoped") : copy("state.unavailable");
-    return `<article class="inventory-row application-inventory-row" data-view-key="${esc(`${technical.app_id || item.name}:${technical.scope || ""}`)}"><div><strong>${esc(item.name || copy("applications.unnamed"))}</strong><span>${esc(access)}</span><small>${esc(reviewCopy)}</small></div><span class="${needsReview ? "risk-label" : reportedCategories ? "safe-label" : "risk-label"}">${esc(stateCopy)}</span>${technicalDisclosure(copy("ui.technical"), "", detail)}</article>`;
+    return `<article class="inventory-row application-inventory-row" data-view-key="${esc(`${reference || item.name}:${technical.scope || ""}:${commit}`)}"><div><strong>${esc(item.name || copy("applications.unnamed"))}</strong><span>${esc(access)}</span><small>${esc(reviewCopy)}</small></div><span class="${needsReview ? "risk-label" : reportedCategories ? "safe-label" : "risk-label"}">${esc(stateCopy)}</span>${technicalDisclosure(copy("ui.technical"), "", detail)}</article>`;
   }).join("")}</div>` : emptyState(
     inventoryState === "PARTIAL" ? copy("applications.partial.title") : inventoryState === "UNAVAILABLE" ? copy("applications.unavailable.title") : copy("applications.empty.title"),
     inventoryState === "PARTIAL" ? copy("applications.partial.copy") : inventoryState === "UNAVAILABLE" ? copy("applications.unavailable.copy") : copy("applications.empty.copy"),
@@ -1412,10 +1477,10 @@ function applicationsMarkup(data) {
   const countLabel = inventoryState === "PARTIAL" ? copy("applications.inventory.partialCount", {shown}) : copy("applications.inventory.count", {shown, total});
   const reviewCopy = inventoryState === "PARTIAL" ? copy("applications.inventory.partialReview", {count: reviewNeeded}) : copy("applications.inventory.review", {count: reviewNeeded});
   return `<section class="plain-section inventory-section"><div class="section-heading"><div><h3>${esc(countLabel)}</h3><p>${esc(reviewCopy)}</p></div></div>${inventory}</section>${technicalDisclosure(copy("design.applications.runtime"), "", `<div class="two-column">${plainSection(copy("applications.isolation.eyebrow"), copy("applications.isolation.title"), data.overview || [], "applications")}${plainSection(copy("applications.integration.eyebrow"), copy("applications.integration.title"), data.portal || [], "shield")}</div>`)}`;
-}function recoveryTime(value) {
-  if (!value) return copy("backup.time.notRecorded");
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString(globalThis.GREYWARD_I18N?.locale || [], {dateStyle: "medium", timeStyle: "short"});
+}
+
+function recoveryTime(value) {
+  return localizedTime(value, copy("backup.time.notRecorded"));
 }
 
 let guardResourceLabel = "";
@@ -1428,12 +1493,16 @@ function guardInventoryMarkup(data, kind = "applications") {
 function filterGuardInventory() {
   const kind = currentPage === "protected-data" ? "resources" : "applications";
   const input = app.querySelector("[data-guard-search-input]");
-  if (input) guardQueries[kind] = input.value;
+  if (!input) return;
+  guardQueries[kind] = input.value;
   const query = guardQueries[kind].trim().toLocaleLowerCase();
   const rows = [...app.querySelectorAll("[data-guard-search]")];
-  rows.forEach(row => { row.hidden = !row.dataset.guardSearch.includes(query); });
+  for (const row of rows) {
+    const hide = !row.dataset.guardSearch.includes(query);
+    if (row.hidden !== hide) row.hidden = hide;
+  }
   app.querySelectorAll(".guard-category").forEach(group => {
-    group.hidden = ![...group.querySelectorAll("[data-guard-search]")].some(row => !row.hidden);
+    group.hidden = !group.querySelector("[data-guard-search]:not([hidden])");
   });
   const empty = app.querySelector(".guard-no-results");
   if (empty) empty.hidden = !rows.length || rows.some(row => !row.hidden);
@@ -1441,11 +1510,71 @@ function filterGuardInventory() {
 function applicationProductMarkup(data) {
   // Provider permissions keep their own evidence and semantics. Do not merge
   // installations by a display name or invent enforcement for a Flatpak row.
-  const permissions = data.providerPending ? loadingState(copy("loading.status")) : applicationsMarkup(data);
-  return `${pageHeader(copy("guard.protection"), copy("route.apps"), copy("guard.applications.copy"), actionButton(copy("applications.openSoftware"), copy("applications.openSoftware.detail"), "secondary", "data-open-software", "applications") + actionButton(copy("ui.refresh"), copy("applications.refresh.detail"), "secondary", "data-refresh", "refresh"))}${guardInventoryMarkup(data.guard)}<section class="guard-provider-permissions"><div class="section-heading"><div><h2>${esc(copy("guard.flatpak.title"))}</h2><p>${esc(copy("guard.flatpak.copy"))}</p></div><span class="ui-icon">${icon("applications")}</span></div>${permissions}</section>`;
+  const permissions = data.providerPending ? loadingState(copy("loading.applications")) : applicationsMarkup(data);
+  return `${pageHeader(copy("guard.protection"), copy("route.apps"), copy("guard.applications.copy"), actionButton(copy("applications.openSoftware"), copy("applications.openSoftware.detail"), "secondary", "data-open-software", "applications") + actionButton(copy("ui.refresh"), copy("applications.refresh.detail"), "secondary", "data-refresh", "refresh"))}${guardInventoryMarkup(data.guard)}<section class="guard-provider-permissions"><div class="section-heading"><div><h2>${esc(copy("guard.flatpak.title"))}</h2><p>${esc(copy("guard.flatpak.copy"))}</p></div><span class="ui-icon">${icon("applications")}</span></div><div data-provider-inventory>${permissions}</div></section>`;
 }
+let lockBusy = false, lockFeedback = "";
+function folderLocksMarkup(data) {
+  const snapshot = data?.locks;
+  const rows = applicationSecurity.locksCurrent(snapshot) ? snapshot.rows : null;
+  const label = key => esc(copy("locks." + key));
+  const suggested = rows && rows.length < 32 && snapshot.privateFolder;
+  const button = (operation, id = "") => {
+    const quick = operation === "LOCK" && id === "private";
+    const primary = quick || (operation === "LOCK" && !suggested);
+    const glyph = quick ? icon("lock") : operation === "LOCK" ? icon("plus") : "";
+    return `<button class="action-button ${primary ? "primary" : "secondary"}" data-folder-action="${operation}" data-folder-id="${esc(id)}" ${lockBusy ? "disabled" : ""}>${glyph}${label(quick ? "quick" : operation)}</button>`;
+  };
+  return `<section class="folder-locks" aria-labelledby="locks-title">
+    <header><span class="guard-item-icon" aria-hidden="true">${icon("lock")}</span>
+    <div><h2 id="locks-title">${label("title")}</h2><p>${label("scope")}</p></div>
+    ${rows && rows.length < 32 ? button("LOCK") : ""}</header>
+    ${suggested ? `<div class="lock-row">
+      <span class="guard-item-icon" aria-hidden="true">${icon("folder")}</span>
+      <div><strong dir="auto">~/${esc(suggested)}</strong><p>${label("private")}</p></div>
+      ${button("LOCK","private")}</div>` : ""}
+    ${!rows ? '<p class="lock-warning">' + label("UNAVAILABLE") + '</p>' :
+      !rows.length && !suggested ? '<p>' + label("empty") + '</p>' : rows.map(row => `<div class="lock-row">
+        <span class="guard-badge ${row.state === "LOCKED" ? "is-verified" : "lock-warning"}">${label(row.state)}</span>
+        <div><strong dir="auto">~/${esc(row.folder)}</strong>${row.state === "REVIEW" ? "<p>" + label("review") + "</p>" : ""}</div>
+        ${row.state === "REVIEW" ? button("REPAIR",row.id) : ""}${button("RELEASE",row.id)}</div>`).join("")}
+    <details><summary>${label("rules")}</summary><p>${label("help")}</p></details>
+    <div role="status" id="lock-feedback">${lockFeedback ? label(lockFeedback) : ""}</div></section>`;
+}
+async function reviewFolder(button) {
+  if (lockBusy || currentPage !== "protected-data") return;
+  const sequence = requestSequence, action = button.dataset.folderAction;
+  const active = () => sequence === requestSequence && currentPage === "protected-data";
+  lockBusy = true;
+  app.querySelectorAll("[data-folder-action]").forEach(b => b.disabled = true);
+  let result = "";
+  try {
+    lockFeedback = "REVIEWING";
+    setStatus("#lock-feedback", copy("locks.REVIEWING"));
+    const review = await invokeBounded("review_folder", {action, id:button.dataset.folderId || null}, 200000);
+    if (!review) return;
+    const approve = active() && await confirmAction(copy("locks." + action), copy("locks.confirm." + action),
+      copy("locks." + action), action === "RELEASE", [
+        [copy("locks.folder"), "~/" + review.folder], [copy("locks.count"), review.entries],
+        [copy("guard.review.authorization"), copy("locks.auth")],
+      ]) && active();
+    if (approve) {
+      lockFeedback = "AUTHORIZE";
+      setStatus("#lock-feedback", copy("locks.AUTHORIZE"));
+    }
+    result = await invokeBounded("finish_folder_review", {token:review.token, approve}, 55000);
+  } catch (error) {
+    result = ["CHANGED","UNSUPPORTED"].includes(error) ? error : "UNAVAILABLE";
+  } finally {
+    lockBusy = false;
+    applicationSecurity.invalidateFolders();
+    lockFeedback = active() ? result : "";
+    if (currentPage === "protected-data" || currentPage === "overview") await loadPage(currentPage, {force:true});
+  }
+}
+
 function protectedDataMarkup(data) {
-  return `${pageHeader(copy("guard.protection"), copy("guard.resources.title"), copy("guard.resources.copy"), actionButton(copy("ui.refresh"), copy("guard.resources.refresh"), "secondary", "data-refresh", "refresh"))}${guardInventoryMarkup(data, "resources")}`;
+  return `${pageHeader(copy("guard.protection"), copy("guard.resources.title"), copy("guard.resources.copy"), actionButton(copy("ui.refresh"), copy("guard.resources.refresh"), "secondary", "data-refresh", "refresh"))}${folderLocksMarkup(data)}${guardInventoryMarkup(data, "resources")}`;
 }
 
 async function showGuardDetail(button) {
@@ -1470,7 +1599,7 @@ async function showGuardDetail(button) {
     panel.onkeydown = event => { if (event.key === "Escape") { event.preventDefault(); close(); } };
     panel.querySelector("article").focus({preventScroll: true});
     panel.scrollIntoView({block: "nearest", behavior: "instant"});
-    panel.querySelector("[data-page]")?.addEventListener("click", () => loadPage("network-rules"));
+    panel.querySelector("[data-page]")?.addEventListener("click", event => loadPage(event.currentTarget.dataset.page));
     panel.querySelector("[data-guard-grant]")?.addEventListener("click", event => runGuardReview("grant", event.currentTarget));
     panel.querySelectorAll("[data-guard-revoke]").forEach(control => control.addEventListener("click", event => runGuardReview("revocation", event.currentTarget)));
     if (item) {
@@ -1567,7 +1696,9 @@ async function loadMoreGuard(button) {
   try {
     const next = await applicationSecurity.more(button.dataset.guardMore, before.guard || before);
     if (route !== currentPage || request !== requestSequence) return;
-    const data = route === "applications" ? {...before, guard: next} : next;
+    // A real policy change replaces the control. Never revive that page.
+    if (!button.isConnected) return;
+    const data = route === "applications" ? {...pageCache.get(route)?.data, guard: next} : next;
     const view = captureViewState();
     pageCache.set(route, {data, loadedAt: Date.now()});
     app.querySelector(".content-frame").innerHTML = renderContent(route, data);
@@ -1667,7 +1798,7 @@ function recoveryMarkup(data) {
     NOT_CAPTURED: "backup.recovery.bootLegacy",
   };
   const pointRows = points.length
-    ? points.map((point) => `<article class="recovery-point-row"><div><strong>${esc(point.reason === "pre-update" ? copy("backup.recovery.point.preUpdate") : copy("backup.recovery.point.manual"))}</strong><p>${esc(recoveryTime(point.created_at))} \u00b7 ${esc(copy("backup.recovery.point.snapshots", {count: (point.snapshots || []).length}))}${Object.hasOwn(bootArchiveLabel, point.boot_files) ? " · " + esc(copy(bootArchiveLabel[point.boot_files])) : ""}</p></div>${status(point.status === "valid" ? "AVAILABLE" : "INCOMPLETE", point.status === "valid" ? "positive" : "review")}</article>`).join("")
+    ? points.map((point) => `<article class="recovery-point-row"><div><strong>${esc(point.reason === "pre-update" ? copy("backup.recovery.point.preUpdate") : copy("backup.recovery.point.manual"))}</strong><p>${esc(recoveryTime(point.created_at))} \u00b7 ${esc(copy("backup.recovery.point.snapshots", {count: (point.snapshots || []).length}))}${Object.hasOwn(bootArchiveLabel, point.boot_files) ? " · " + esc(copy(bootArchiveLabel[point.boot_files])) : ""}</p><p>${esc(copy(point.continuity === "RECORDED" ? "backup.receipt.recorded" : point.continuity === "PARTIAL" ? "backup.receipt.partial" : "backup.receipt.missing"))}</p>${point.status === "valid" && point.boot_files === "CAPTURED" ? `<button class="text-button" data-compare-point="${esc(point.id)}">${esc(copy("backup.compare.start"))}</button><div role="status" class="policy-comparison"></div>` : ""}</div>${status(point.status === "valid" ? "AVAILABLE" : "INCOMPLETE", point.status === "valid" ? "positive" : "review")}</article>`).join("")
     : emptyState(recoveryUnavailable ? copy("backup.recovery.pointsUnavailable") : copy("backup.recovery.noPoints"), recoveryUnavailable ? recoveryProblem : copy("backup.recovery.createPrompt"), "recovery");
   const backupState = backupUnavailable ? "UNAVAILABLE" : !backup.configured ? "NOT CONFIGURED" : backupDestinationUnavailable ? "DESTINATION UNAVAILABLE" : repositoryMissing ? copy("backup.repository.unavailable") : backup.last_backup_status === "SUCCESSFUL" ? "SUCCESSFUL" : backup.last_backup_status === "PARTIAL" ? copy("backup.status.partialLabel") : backup.last_backup_status === "FAILED" ? "FAILED" : "NOT RUN YET";
   const backupTone = backupUnavailable || !backup.configured || backupDestinationUnavailable || repositoryMissing ? "unknown" : backup.last_backup_status === "SUCCESSFUL" ? "positive" : backup.last_backup_status === "FAILED" ? "critical" : "review";
@@ -1691,19 +1822,83 @@ function recoveryMarkup(data) {
   const cleanupControl = cleanupAvailable ? `<button class="text-button" data-recovery-cleanup>${esc(copy("backup.recovery.cleanup"))} ${icon("clean")}</button>` : "";
   return `${recoveryQueueMarkup(data)}<div class="recovery-workspaces"><section class="recovery-v1-panel"><div class="recovery-v1-heading"><div><div class="eyebrow">${esc(copy("backup.recovery.localEyebrow"))}</div><h2>${esc(copy("backup.recovery.title"))}</h2><p>${esc(copy("backup.recovery.copy"))}</p></div>${recoveryUnavailable ? status(stateLabel("UNAVAILABLE"), "unknown") : latest ? status(stateLabel("AVAILABLE"), "positive") : points.length ? status(copy("recovery.incomplete"), "review") : status(copy("recovery.noPoint"), "muted")}</div><div class="recovery-facts"><div><span>${esc(copy("backup.recovery.latest"))}</span><strong>${esc(recoveryUnavailable ? copy("backup.verify.unavailable") : latest ? recoveryTime(latest.created_at) : copy("backup.recovery.notCreated"))}</strong></div><div><span>${esc(copy("backup.recovery.retention"))}</span><strong>${esc(recoveryUnavailable ? copy("backup.verify.unavailable") : copy("backup.recovery.retentionValue"))}</strong></div><div><span>${esc(copy("backup.recovery.home"))}</span><strong>${esc(recoveryUnavailable ? copy("backup.verify.unavailable") : copy("backup.recovery.homeExcluded"))}</strong></div></div><div class="recovery-actions">${actionButton(copy("backup.recovery.create"), copy("backup.recovery.createDetail"), "primary", recoveryActionAttrs, "recovery")}${cleanupControl}</div><div id="recovery-point-status" class="action-status" role="status" aria-live="polite"></div><details class="technical-disclosure"><summary><span>${esc(copy("backup.recovery.availablePoints"))}</span><span class="section-meta">${esc(recoveryUnavailable ? "—" : points.length)}</span></summary><div class="recovery-point-list">${pointRows}</div></details></section><section class="recovery-v1-panel"><div class="recovery-v1-heading"><div><div class="eyebrow">${esc(copy("backup.panel.eyebrow"))}</div><h2>${esc(copy("backup.panel.title"))}</h2><p>${esc(copy("backup.panel.copy"))}</p></div>${status(repositoryMissing || backup.last_backup_status === "PARTIAL" && backupReady ? backupState : stateLabel(backupState), backupTone)}</div><div class="recovery-facts"><div><span>${esc(copy("backup.panel.destination"))}</span><strong>${esc(backupDestination)}</strong></div><div><span>${esc(copy("backup.panel.lastBackup"))}</span><strong>${esc(backupUnavailable ? copy("backup.verify.unavailable") : recoveryTime(backup.last_backup_at))}</strong></div><div><span>${esc(copy("backup.panel.integrity"))}</span><strong>${esc(integrityLabel)}</strong></div></div><div class="recovery-actions">${actionButton(backupConfigureLabel, backupConfigureDetail, backupReady ? "secondary" : "primary", backupConfigureAttrs, "folder")}${actionButton(backupNowLabel, backupNowDetail, backupReady ? "primary" : "secondary", backupNowAttrs, "export")}${actionButton(copy("backup.verify"), copy("backup.panel.verifyDetail"), "secondary", backupVerifyAttrs, "check")}${actionButton(copy("backup.restore"), copy("backup.panel.restoreDetail"), "secondary", backupRestoreAttrs, "file")}</div><div id="backup-action-status" class="action-status" role="status" aria-live="polite">${backupActionStatus}</div>${restorePanel}<details class="technical-disclosure"><summary><span>${esc(copy("backup.panel.scope"))}</span></summary><div class="technical-disclosure-content"><p>${scope} \u00b7 ${esc(retention)} \u00b7 ${esc(copy("backup.panel.noSystemFiles"))}</p></div></details></section></div>`;
 }
-function devicesMarkup(data) {
-  const history = data.device_history || {};
-  const summary = history.summary || {};
-  const measured = summary.source_state === "AVAILABLE" && Array.isArray(history.devices)
-    && Array.isArray(summary.new_unknown) && [summary.connected_external, summary.new_unknown_count]
-      .every(count => Number.isSafeInteger(count) && count >= 0);
-  const records = measured ? summary.new_unknown : [];
-  const connected = measured ? history.devices.filter((item) => item.connected) : [];
-  const deviceRows = connected.length ? connected.map((item) => `<article class="activity-row device-history-row"><span class="activity-icon">${icon("devices")}</span><div><strong>${esc(item.name || copy("devices.history.externalDevice"))}</strong><p>${esc(item.device_class || copy("devices.history.externalDevice"))} \u00b7 ${esc(item.trusted ? copy("devices.history.known") : copy("devices.history.unknown"))}</p></div><time>${esc(item.last_seen || copy("ui.unknown"))}</time></article>`).join("") : emptyState(!measured ? copy("devices.history.unavailable") : copy("devices.history.empty"), !measured ? copy("devices.history.unavailableCopy") : copy("devices.history.emptyCopy"), "devices");
-  const unknownRows = records.length ? records.map((item) => `<article class="activity-row device-history-row"><span class="activity-icon">${icon("warning")}</span><div><strong>${esc(item.name || copy("devices.history.unknownDevice"))}</strong><p>${esc(item.connected ? copy("devices.history.firstSeenCurrent", {time: item.first_seen || copy("ui.unknown")}) : copy("devices.history.firstSeenLast", {first: item.first_seen || copy("ui.unknown"), last: item.last_seen || copy("ui.unknown")}))}</p></div>${status(item.connected ? "REVIEW NEEDED" : copy("devices.history.recorded"), item.connected ? "review" : "muted", {canonical: item.connected})}</article>`).join("") : emptyState(copy(!measured ? "devices.history.unavailable" : "devices.history.noNew"), copy(!measured ? "devices.history.unavailableCopy" : "devices.history.noNewCopy"), "devices");
-  const usbRows = (data.usb || []).length ? data.usb.map((row) => statusRow(row)).join("") : emptyState(copy("devices.usb.unavailable"), copy("devices.usb.unavailableCopy"), "devices");
-  return `${pageHeader(copy("devices.eyebrow"), copy("route.devices"), copy("devices.copy"), actionButton(copy("ui.refresh"), copy("devices.refresh.detail"), "secondary", "data-refresh", "refresh"))}<div class="action-status deviation-action-status" role="status" aria-live="polite"></div><div class="device-inventory"><section class="device-history-section"><div class="section-heading"><div><div class="eyebrow">${esc(copy("devices.history.connectedEyebrow"))}</div><h2>${esc(!measured ? copy("state.unavailable") : copy("devices.history.connected", {count: summary.connected_external ?? 0}))}</h2></div></div>${deviceRows}</section><section class="device-history-section"><div class="section-heading"><div><div class="eyebrow">${esc(copy("devices.history.weekEyebrow"))}</div><h2>${esc(copy("devices.history.newUnknown"))}</h2></div><span class="section-meta">${esc(!measured ? copy("state.unavailable") : summary.new_unknown_count ?? 0)}</span></div>${unknownRows}</section></div><div class="two-column"><section class="plain-section feature-section"><div class="feature-heading"><span class="feature-icon">${icon("devices")}</span><div><div class="eyebrow">${esc(copy("devices.usb.eyebrow"))}</div><h2>${esc(copy("devices.usb.title"))}</h2></div></div>${usbRows}</section>${tpmGuideMarkup(data.tpm, data.tpm_guide_read)}</div>`;
+let usbReviewPending = false;
+let usbFeedback = "";
+function usbFeatures(item) {
+  const keys = new Set(["input","storage","network","camera","media","printer","hub","card","audio","wireless","vendor","other"]);
+  const features = Array.isArray(item.features) ? item.features.filter(key=>keys.has(key)) : [];
+  return features.map(key=>copy("usb.interface."+key)).join(" · ") || copy("devices.history.externalDevice");
 }
+
+function usbConnection(item, running) {
+  const access = ["BLOCKED","REJECTED","DEVICE_RULE","GENERAL_RULE","CURRENT"].includes(item.access) ? item.access : "UNKNOWN";
+  const review = running && access === "BLOCKED" && /^[a-f0-9]{32}$/.test(item.reference);
+  const title = esc(item.name || copy("devices.history.externalDevice"));
+  const button = mode => `<button class="action-button secondary" data-usb-review="${mode}" data-attachment="${item.reference}" ${usbReviewPending ? "disabled" : ""}>${esc(copy("usb."+mode))}</button>`;
+  return `<article class="usb-connection">
+    <span class="activity-icon">${icon("devices")}</span>
+    <div><strong><bdi>${title}</bdi></strong><p>${esc(usbFeatures(item))}</p></div>
+    <span class="usb-access" data-access="${access}">${esc(copy("usb.access."+access))}</span>
+    ${review ? `<div class="usb-actions">${button("once")}${item.can_persist === true ? button("always") : ""}</div>` : ""}
+    </article>`;
+}
+
+async function reviewUsb(button) {
+  if (usbReviewPending || !button.isConnected) return;
+  const row = button.closest(".usb-connection");
+  const permanent = button.dataset.usbReview === "always";
+  const reference = button.dataset.attachment;
+  if (!row || !/^[a-f0-9]{32}$/.test(reference)) return;
+  const confirmed = await confirmAction(copy("usb.review"), copy(permanent ? "usb.future" : "usb.session"),
+    copy(permanent ? "usb.always" : "usb.once"), false, [
+      [copy("usb.device"), row.querySelector("bdi").textContent],
+      [copy("usb.interfaces"), row.querySelector("p").textContent]]);
+  if (!confirmed || !button.isConnected || usbReviewPending || currentPage !== "devices") return;
+  usbReviewPending = true;
+  app.querySelectorAll("[data-usb-review]").forEach(node=>{node.disabled=true;});
+  usbFeedback=copy("usb.waiting");
+  setStatus("[data-usb-message]", usbFeedback);
+  const result = await invokeBounded("review_usb_device",{reference, permanent},165000).catch(()=>"INDETERMINATE");
+  usbReviewPending=false;
+  const outcome=["COMPLETE","CANCELLED","STALE","DENIED","UNAVAILABLE"].includes(result) ? result : "INDETERMINATE";
+  usbFeedback=copy("usb.result."+outcome);
+  pageCache.delete("devices");
+  if (currentPage === "devices") await loadPage("devices",{force:true});
+}
+
+function devicesMarkup(data) {
+  const history=data.device_history || {}, summary=history.summary || {};
+  const measured=summary.source_state === "AVAILABLE" && Array.isArray(summary.new_unknown)
+    && Number.isSafeInteger(summary.new_unknown_count) && summary.new_unknown_count >= 0;
+  const live=Array.isArray(history.live_devices) && summary.connected_external === history.live_devices.length;
+  const service=data.usb?.find(row=>row.label==="USBGUARD")?.value;
+  const running=service==="RUNNING";
+  const state=running && live ? "running" : service==="STOPPED" ? "stopped" : "unavailable";
+  const deviceRows=!live ? emptyState(copy("devices.usb.unavailable"),copy("devices.usb.unavailableCopy"),"devices")
+    : history.live_devices.map(item=>usbConnection(item,running)).join("") ||
+      emptyState(copy("devices.history.empty"),copy("devices.history.emptyCopy"),"devices");
+  const records = measured ? summary.new_unknown : [];
+  const recent = records.map(item=>`<article class="activity-row device-history-row">
+    <span class="activity-icon">${icon("devices")}</span><div><strong><bdi>${esc(item.name || copy("devices.history.unknownDevice"))}</bdi></strong>
+    <p>${esc(copy(item.connected ? "devices.history.firstSeenCurrent" : "devices.history.firstSeenLast",
+      {time:localizedTime(item.first_seen),first:localizedTime(item.first_seen),last:localizedTime(item.last_seen)}))}</p></div></article>`).join("");
+  const message = usbFeedback;
+  if (!usbReviewPending) usbFeedback="";
+  const heading=live ? copy("devices.history.connected",{count:summary.connected_external}) : copy("state.unavailable");
+  return `${pageHeader(copy("devices.eyebrow"),copy("route.devices"),copy("devices.copy"),
+      actionButton(t("ui.refresh"),copy("devices.refresh.detail"),"secondary","data-refresh","refresh"))}
+    <div class="action-status" data-usb-message role="status">${esc(message)}</div>
+    <section class="device-history-section usb-current">
+      <div class="section-heading"><h2>${esc(heading)}</h2><span class="usb-service" data-state="${state}">${esc(copy("usb."+state))}</span></div>
+      ${deviceRows}
+      ${live ? `<p class="usb-asof">${esc(copy("usb.checked",{time:localizedTime(history.observed_at)}))}</p>` : ""}
+    </section>
+    <details class="technical-disclosure usb-history"><summary>${esc(copy("devices.history.newUnknown"))} · ${esc(measured ? summary.new_unknown_count : copy("state.unavailable"))}</summary>
+      ${recent || emptyState(copy(measured?"devices.history.noNew":"devices.history.unavailable"),
+        copy(measured?"devices.history.noNewCopy":"devices.history.unavailableCopy"),"devices")}
+    </details>${tpmGuideMarkup(data.tpm, data.tpm_guide_read)}`;
+}
+
 function evidenceMarkup(data) {
   const sections = Array.isArray(data.sections) ? data.sections : [];
   const rows = sections.flatMap(section => Array.isArray(section?.rows) ? section.rows : []);
@@ -1767,31 +1962,45 @@ function filesMarkup(data) {
     : data.clamav
     ? `<div class="fact-line"><div><span>${esc(copy("file.definitions"))}</span><strong>${esc(stateLabel(clamavState))}</strong></div><div><span>${esc(copy("file.lastUpdate"))}</span><strong>${esc(localizedTime(data.clamav.database_timestamp))}</strong></div><div><span>${esc(copy("file.definitionFreshness"))}</span><strong>${esc(definitionAge)}</strong></div><div><span>${esc(copy("file.updater"))}</span><strong>${esc(data.clamav.update_service_state || copy("ui.unavailable"))}</strong></div></div>${data.arrival_scanning ? `<p class="muted">${esc(copy("file.arrivalState"))}: ${esc(data.arrival_scanning.state)} · ${esc(data.arrival_scanning.pending ?? "—")} ${esc(copy("file.arrivalPending"))}. ${esc(data.arrival_scanning.detail || "")}</p>` : ""}${data.clamav.update_failure_state ? `<p class="muted">${esc(copy("file.updateRetry"))}</p>` : ""}${technicalDisclosure(copy("file.scannerDetails"), "", `<p>${esc(copy("file.engineDatabase", {engine: data.clamav.engine_version || copy("ui.unavailable"), database: data.clamav.database_version || copy("ui.unavailable")}))}</p><p>${esc(copy("file.definitionAge", {age: definitionAge}))}</p><p>${esc(data.clamav.detail || "")}</p>`)}`
     : emptyState(copy("file.scannerUnavailable"), copy("file.scannerUnavailableCopy"), "shield");
+  const admin = data.administrator === true;
   const renderDetection = (item) => {
-    const state = item.state === "DETECTED" && item.source_status === "MISSING" ? "SOURCE_MISSING" : String(item.state || "DETECTED").toUpperCase();
-    const action = ["DETECTED", "QUARANTINE_FAILED"].includes(state)
+    const state = item.state === "DETECTED" && !item.quarantine_id && item.source_status === "MISSING" ? "SOURCE_MISSING" : String(item.state || "DETECTED").toUpperCase();
+    const scanPath = state === "RESTORED" ? item.restore_staging_path :
+      state === "DETECTED" && item.source_status === "PRESENT" ? item.original_path : null;
+    const rescan = scanPath && scanAvailable && !data.active_scan && !fileSecurityState.starting
+      ? `<button class="text-button" data-file-recheck="${esc(scanPath)}">${esc(copy("file.action.recheck"))} ${icon("refresh")}</button>`
+      : "";
+    const action = !admin ? "" : ["DETECTED", "QUARANTINE_FAILED"].includes(state)
       ? `<button class="text-button" data-file-quarantine="${esc(item.detection_id)}">${esc(copy("file.action.quarantine"))} ${icon("arrow")}</button>`
       : ["QUARANTINED", "RESTORE_FAILED"].includes(state)
         ? `<button class="text-button" data-file-restore="${esc(item.detection_id)}">${esc(copy("file.action.restore"))} ${icon("arrow")}</button><button class="text-button danger-text" data-file-delete="${esc(item.detection_id)}">${esc(copy("file.action.delete"))} ${icon("clean")}</button>`
         : state === "RESTORED"
           ? `<button class="text-button danger-text" data-file-delete="${esc(item.detection_id)}">${esc(copy("file.action.deleteCopy"))} ${icon("clean")}</button>`
-        : state === "DELETE_FAILED"
+        : ["DELETE_FAILED", "DELETE_PENDING"].includes(state)
           ? `<button class="text-button danger-text" data-file-delete="${esc(item.detection_id)}">${esc(copy("file.action.retryDelete"))} ${icon("clean")}</button>`
         : "";
-    const durableDetail = state === "RESTORED" && item.restore_staging_path
+    const reviewed = item.allowed_until && Date.parse(item.allowed_until) > Date.now();
+    const eligible = admin && item.state === "DETECTED" && !item.quarantine_id
+      && /^[a-f0-9]{64}$/.test(item.file_hash || "") && (reviewed || (item.source_status === "PRESENT" && item.exception_eligible !== false
+        && item.detection_name && item.detection_name !== "Known threat" && item.detection_name.length < 160));
+    const review = eligible ? `<button class="text-button" data-file-review="${esc(item.detection_id)}"
+      data-digest="${esc(item.file_hash)}" data-decision="${reviewed ? "REVOKE" : "ALLOW_24H"}"
+      data-signature="${esc(item.detection_name)}" data-source="${esc(item.original_path)}">${esc(copy(reviewed ? "file.review.revoke" : "file.review.allow"))}</button>` : "";
+    const durableDetail = reviewed ? " · " + copy("file.review.until", {time: localizedTime(item.allowed_until)})
+      : state === "RESTORED" && item.restore_staging_path
       ? ` \u00b7 ${copy("file.restore.stagedAt", {path: item.restore_staging_path})}`
       : state.endsWith("FAILED") ? ` \u00b7 ${copy("file.action.notCompleted")}` : "";
-    return `<article class="quarantine-row file-detection-row"><div><strong>${esc(item.detection_name || copy("file.detection.unnamed"))}</strong><p>${esc(item.original_path || copy("file.detection.pathUnavailable"))}</p><small>${esc(copy("file.detection.detectedAt", {time: localizedTime(item.detected_at)}))} \u00b7 ${esc(item.scanner_version || "ClamAV")}${esc(durableDetail)}</small></div>${status(state, state === "DETECTED" || state === "QUARANTINED" ? "review" : state.endsWith("FAILED") ? "critical" : "muted", {canonical:true})}<div class="file-detection-actions">${action}</div></article>`;
+    return `<article class="quarantine-row file-detection-row" data-detection-path="${esc(item.original_path || "")}"><div><strong>${esc(item.detection_name || copy("file.detection.unnamed"))}</strong><p>${esc(item.original_path || copy("file.detection.pathUnavailable"))}</p><small>${esc(copy("file.detection.detectedAt", {time: localizedTime(item.detected_at)}))} \u00b7 ${esc(item.scanner_version || "ClamAV")}${esc(durableDetail)}</small></div>${status(state, state === "DETECTED" || state === "QUARANTINED" ? "review" : state.endsWith("FAILED") ? "critical" : "muted", {canonical:true})}<div class="file-detection-actions">${action}${rescan}${review}</div></article>`;
   };
-  const missing = (item) => item.state === "DETECTED" && item.source_status === "MISSING";
-  const handled = (item) => ["QUARANTINED", "DELETED"].includes(String(item.state || "").toUpperCase()) || missing(item);
-  const pendingDetections = detections.filter((item) => !handled(item));
+  const handled = (item) => ["QUARANTINED", "DELETED"].includes(String(item.state || "").toUpperCase());
+  const allowed = detections.filter(item => item.allowed_until && Date.parse(item.allowed_until) > Date.now());
+  const pendingDetections = detections.filter((item) => !handled(item) && !allowed.includes(item));
   const resolvedDetections = detections.filter(handled);
   const reviewCount = Number.isSafeInteger(data.detection_review_count)
-    ? Math.max(data.detection_review_count - detections.filter(missing).length, pendingDetections.length)
+    ? Math.max(data.detection_review_count, pendingDetections.length)
     : pendingDetections.length;
   const detectionRows = !detectionsAvailable
-    ? emptyState(copy(loading ? "file.detections.loading" : "file.detections.unavailable"), copy("file.detections.unavailableCopy"), "file")
+    ? emptyState(copy(loading ? "file.detections.loading" : "file.detections.unavailable"), copy(loading ? "ui.readingEvidence" : "file.detections.unavailableCopy"), "file")
     : reviewCount ? pendingDetections.map(renderDetection).join("") + (reviewCount > pendingDetections.length
       ? `<p class="section-meta">${esc(copy("file.detections.additional", {count: reviewCount - pendingDetections.length}))}</p>` : "")
       : emptyState(copy("file.detections.none"), copy("file.detections.noneCopy"), "file");
@@ -1807,16 +2016,29 @@ function filesMarkup(data) {
   const protectionCopy = active && !reviewCount ? copy("scan.busyCopy") : loading ? copy("file.protection.checkingCopy") : reviewCount ? copy("file.protection.reviewCopy") : clamavState === "INITIALIZING" ? copy("file.protection.initializingCopy") : clamavState === "UPDATING" ? copy("file.protection.updatingCopy") : !scanAvailable ? (data.state === "UNAVAILABLE" ? copy("file.protection.unavailableState") : copy("file.protection.updateRequired")) : copy("file.protection.readyCopy");
   const scanAttrs = scanAvailable && !active && !fileSecurityState.starting ? "" : 'disabled aria-disabled="true"';
   const unavailableHint = scanAvailable || loading ? "" : `<p class="action-status" role="status">${esc(copy("file.protection.disabledHint"))}</p>`;
-  const scanActions = `<div class="file-scan-actions">${actionButton(copy("files.scanFile"), copy("file.scan.fileDetail"), "primary", `${scanAttrs} data-file-scan-file`, "file")}${actionButton(copy("files.scanFolder"), copy("file.scan.folderDetail"), "secondary", `${scanAttrs} data-file-scan-folder`, "folder")}${actionButton(copy("files.scanSystem"), copy("file.scan.systemDetail"), "secondary", `${scanAttrs} data-file-scan-system`, "shield")}</div>`;
+  const scanActions = `<div class="file-scan-actions">${actionButton(copy("files.scanFile"), copy("file.scan.fileDetail"), "primary", `${scanAttrs} data-file-scan-file`, "file")}${actionButton(copy("files.scanFolder"), copy("file.scan.folderDetail"), "secondary", `${scanAttrs} data-file-scan-folder`, "folder")}${admin ? actionButton(copy("files.scanSystem"), copy("file.scan.systemDetail"), "secondary", `${scanAttrs} data-file-scan-system`, "shield") : data.state === "AVAILABLE" ? `<p class="section-meta">${esc(copy("file.adminHint"))}</p>` : ""}</div>`;
   const scanFeedback = `<div id="file-security-action-status" class="action-status" role="status" aria-live="polite">${esc(fileSecurityState.feedback)}</div>${unavailableHint}`;
   const scanSurface = `<section class="plain-section file-scan-surface"><div id="file-security-operation">${operation}</div></section>`;
-  return `${pageHeader(copy("file.eyebrow"), copy("file.title"), copy("file.copy"), actionButton(copy("ui.refresh"), copy("file.refresh.detail"), "secondary", "data-refresh", "refresh"))}${scanActions}${scanFeedback}${active ? scanSurface : ""}<section class="file-security-hero" data-scanner="${loading ? "loading" : reviewCount ? "review" : active ? "busy" : scanAvailable ? "current" : "unavailable"}"><div><div class="eyebrow">${esc(copy("file.protection.eyebrow"))}</div><h2>${esc(protectionState)}</h2><p>${esc(protectionCopy)}</p></div><div class="file-security-definitions">${clamav}</div></section><section class="plain-section"><div class="section-heading"><div><div class="eyebrow">${esc(copy("file.detections.eyebrow"))}</div><h2>${esc(copy("file.detections.title"))}</h2></div>${detectionsAvailable ? `<span class="section-meta">${esc(reviewCount)}</span>` : ""}</div><div class="file-detection-list">${detectionRows}</div>${resolvedDetections.length ? technicalDisclosure(copy("design.files.resolved"), resolvedDetections.length, resolvedDetections.map(renderDetection).join("")) : ""}</section>${active ? "" : scanSurface}${technicalDisclosure(copy("file.tools.title"), "", `<div class="file-inspection"><div><h2>${esc(copy("file.tools.heading"))}</h2><p>${esc(copy("file.tools.copy"))}</p></div>${safeOpen}</div>`)}${technicalDisclosure(copy("file.activity.title"), activity.length, activity.length ? `<div class="activity-list">${activity.map(activityMarkup).join("")}</div>` : emptyState(copy("file.activity.none"), copy("file.activity.noneCopy"), "activity"))}`;
+  return `${pageHeader(copy("file.eyebrow"), copy("file.title"), copy("file.copy"), actionButton(copy("ui.refresh"), copy("file.refresh.detail"), "secondary", "data-refresh", "refresh"))}<section class="file-security-hero" data-scanner="${loading ? "loading" : reviewCount ? "review" : active ? "busy" : scanAvailable ? "current" : "unavailable"}"><div><div class="eyebrow">${esc(copy("file.protection.eyebrow"))}</div><h2>${esc(protectionState)}</h2><p>${esc(protectionCopy)}</p></div><div class="file-security-definitions">${clamav}</div>${scanActions}</section>${scanFeedback}${active ? scanSurface : ""}<section class="plain-section"><div class="section-heading"><div><div class="eyebrow">${esc(copy("file.detections.eyebrow"))}</div><h2>${esc(copy("file.detections.title"))}</h2></div>${detectionsAvailable ? `<span class="section-meta">${esc(reviewCount)}</span>` : ""}</div><div class="file-detection-list">${detectionRows}</div>${allowed.length ? `<section class="plain-section"><h3>${esc(copy("file.review.title"))}</h3><p class="section-meta">${esc(copy("file.review.detail"))}</p>${allowed.map(renderDetection).join("")}</section>` : ""}${resolvedDetections.length ? technicalDisclosure(copy("design.files.resolved"), resolvedDetections.length, resolvedDetections.map(renderDetection).join("")) : ""}</section>${active ? "" : scanSurface}${technicalDisclosure(copy("file.tools.title"), "", `<div class="file-inspection"><div><h2>${esc(copy("file.tools.heading"))}</h2><p>${esc(copy("file.tools.copy"))}</p></div>${safeOpen}</div>`)}${technicalDisclosure(copy("file.activity.title"), activity.length, activity.length ? `<div class="activity-list">${activity.map(activityMarkup).join("")}</div>` : emptyState(copy("file.activity.none"), copy("file.activity.noneCopy"), "activity"))}`;
 }
 
 function privacyHistoryLabel(data) {
   return data.activity_state !== "AVAILABLE"
     ? copy("privacy.history.unavailable")
     : copy("privacy.history.summary", {count: (data.activity || []).length, max: data.max_activity_items || 0, days: data.retention_days || 0});
+}
+
+function sensorPreferenceMarkup(preferences) {
+  const available = typeof preferences?.sensor_start === "boolean";
+  const label = esc(copy("privacy.notifications.sensorStart"));
+  return `<section class="sensor-preference">
+    <div><h2>${esc(copy("privacy.notifications.title"))}</h2>
+      ${available ? `<label for="sensor-start">${label}</label>` : `<span>${label}</span>`}
+      <p id="sensor-explanation">${esc(copy("privacy.notifications.sensorCopy"))}</p>
+    </div>
+    ${available ? `<input id="sensor-start" role="switch" aria-describedby="sensor-explanation" type="checkbox" data-sensor-start-notifications ${preferences.sensor_start ? "checked" : ""}>` : ""}
+    <p data-notification-preferences-status role="status" aria-live="polite">${available ? "" : esc(copy("privacy.notifications.unavailable"))}</p>
+  </section>`;
 }
 
 function privacyMarkup(data) {
@@ -1833,7 +2055,7 @@ function privacyMarkup(data) {
   const localBusy = Boolean(privacyState.localActionPending);
   const actionBusy = profileBusy || localBusy;
   const profileButton = (value, labelKey, detailKey, glyph) => `<button class="profile-choice" data-profile="${value}" aria-pressed="${value.toUpperCase() === normalizedProfile}"${actionBusy ? ' disabled aria-disabled="true"' : ''}><span class="profile-choice-heading"><span class="action-label">${esc(copy(labelKey))}</span>${value.toUpperCase() === normalizedProfile ? `<small>${esc(copy("design.privacy.current"))}</small>` : ""}</span><span class="profile-choice-copy">${esc(copy(`design.privacy.${value.toLowerCase()}`))}</span></button>`;
-  return `${pageHeader(copy("privacy.eyebrow"), copy("nav.privacy"), "", actionButton(copy("ui.refresh"), copy("privacy.refresh.detail"), "secondary", "data-refresh", "refresh"))}<section class="plain-section"><h2>${esc(copy("privacy.notifications.title"))}</h2><label><input type="checkbox" data-sensor-start-notifications ${data.notification_preferences?.sensor_start === true ? "checked" : ""} ${data.notification_preferences ? "" : "disabled"}> ${esc(copy("privacy.notifications.sensorStart"))}</label><p>${esc(copy("privacy.notifications.sensorCopy"))}</p><p data-notification-preferences-status role="status" aria-live="polite">${data.notification_preferences ? "" : esc(copy("privacy.notifications.unavailable"))}</p></section><section class="plain-section privacy-profile" data-privacy-profile-state data-profile-current="${esc(normalizedProfile)}" data-profile-pending="${esc(profilePending)}" aria-busy="${profileBusy ? "true" : "false"}"><div class="section-heading"><div><div class="eyebrow">${esc(copy("privacy.profile.eyebrow"))}</div><h2>${esc(copy("design.privacy.choose"))}</h2><p>${esc(copy("design.privacy.scope"))}</p></div></div><div class="profile-commands">${profileButton("Standard", "privacy.profile.standard", "privacy.profile.standardDetail", "network")}${profileButton("Private", "privacy.profile.private", "privacy.profile.privateDetail", "privacy")}${profileButton("Travel", "privacy.profile.travel", "privacy.profile.travelDetail", "travel")}</div><div id="profile-action-status" class="action-status" role="status" aria-live="polite">${esc(privacyState.feedbackScope === "profile" ? privacyState.feedback : "")}</div><div class="privacy-observed"><h3>${esc(copy("design.privacy.measured"))}</h3><div class="profile-facts">${profileFacts}</div></div></section><section class="privacy-contract"><div><div class="eyebrow">${esc(copy("privacy.local.eyebrow"))}</div><h2>${esc(copy("privacy.local.title"))}</h2><p>${esc(copy("privacy.local.copy"))}</p></div>${technicalDisclosure(copy("design.privacy.localDetails"), "", local)}<aside><div class="eyebrow">${esc(copy("privacy.history.eyebrow"))}</div><p>${esc(historyLabel)}</p><div id="action-status" data-privacy-action-status class="action-status" role="status" aria-live="polite">${esc(privacyState.feedbackScope === "local" ? privacyState.feedback : "")}</div><div class="action-stack">${actionButton(copy("privacy.export"), copy("privacy.export.detail"), "primary", `data-action="export"${actionBusy ? " disabled aria-disabled=\"true\"" : ""}`, "export")}${actionButton(copy("privacy.clear"), copy("privacy.clear.detail"), "secondary", `data-action="clear"${actionBusy ? " disabled aria-disabled=\"true\"" : ""}`, "clean")}</div></aside></section><section class="plain-section"><div class="section-heading"><div><div class="eyebrow">${esc(copy("privacy.disclosure.eyebrow"))}</div><h2>${esc(copy("privacy.disclosure.title"))}</h2></div></div>${disclosures || emptyState(copy("privacy.disclosure.empty"), copy("privacy.disclosure.emptyCopy"), "privacy")}</section>`;
+  return `${pageHeader(copy("privacy.eyebrow"), copy("nav.privacy"), "", actionButton(copy("ui.refresh"), copy("privacy.refresh.detail"), "secondary", "data-refresh", "refresh"))}${sensorPreferenceMarkup(data.notification_preferences)}<section class="plain-section privacy-profile" data-privacy-profile-state data-profile-current="${esc(normalizedProfile)}" data-profile-pending="${esc(profilePending)}" aria-busy="${profileBusy ? "true" : "false"}"><div class="section-heading"><div><div class="eyebrow">${esc(copy("privacy.profile.eyebrow"))}</div><h2>${esc(copy("design.privacy.choose"))}</h2><p>${esc(copy("design.privacy.scope"))}</p></div></div><div class="profile-commands">${profileButton("Standard", "privacy.profile.standard", "privacy.profile.standardDetail", "network")}${profileButton("Private", "privacy.profile.private", "privacy.profile.privateDetail", "privacy")}${profileButton("Travel", "privacy.profile.travel", "privacy.profile.travelDetail", "travel")}</div><div id="profile-action-status" class="action-status" role="status" aria-live="polite">${esc(privacyState.feedbackScope === "profile" ? privacyState.feedback : "")}</div><div class="privacy-observed"><h3>${esc(copy("design.privacy.measured"))}</h3><div class="profile-facts">${profileFacts}</div></div></section><section class="privacy-contract"><div><div class="eyebrow">${esc(copy("privacy.local.eyebrow"))}</div><h2>${esc(copy("privacy.local.title"))}</h2><p>${esc(copy("privacy.local.copy"))}</p></div>${technicalDisclosure(copy("design.privacy.localDetails"), "", local)}<aside><div class="eyebrow">${esc(copy("privacy.history.eyebrow"))}</div><p>${esc(historyLabel)}</p><div id="action-status" data-privacy-action-status class="action-status" role="status" aria-live="polite">${esc(privacyState.feedbackScope === "local" ? privacyState.feedback : "")}</div><div class="action-stack">${actionButton(copy("privacy.export"), copy("privacy.export.detail"), "primary", `data-action="export"${actionBusy ? " disabled aria-disabled=\"true\"" : ""}`, "export")}${actionButton(copy("privacy.clear"), copy("privacy.clear.detail"), "secondary", `data-action="clear"${actionBusy ? " disabled aria-disabled=\"true\"" : ""}`, "clean")}</div></aside></section><section class="plain-section"><div class="section-heading"><div><div class="eyebrow">${esc(copy("privacy.disclosure.eyebrow"))}</div><h2>${esc(copy("privacy.disclosure.title"))}</h2></div></div>${disclosures || emptyState(copy("privacy.disclosure.empty"), copy("privacy.disclosure.emptyCopy"), "privacy")}</section>`;
 }
 
 function updateProviderAvailability(data) {
@@ -1881,11 +2103,17 @@ function updatePresentation(data) {
   else if (!Array.isArray(data?.records) || data?.snapshot_error || transactionProviderFailure || ["DEGRADED", "UNAVAILABLE"].includes(providerState)) {
     state = providerState === "UNAVAILABLE" ? "UNAVAILABLE" : "DEGRADED";
   }
-  else if (held.length || driverIssues.length) state = "REVIEW";
+  else if (driverIssues.length) state = "REVIEW";
+  else if (held.length) {
+    const securityHold = held.some(item => item.security_relevance === "SECURITY_FIX");
+    state = securityHold && !["QUIET","NOTIFY"].includes(data.update_window) ? "REVIEW" : "HELD";
+  }
   else if (phase === "COMPLETE") state = "COMPLETE";
   else if (phase === "CANCELLED") state = "CANCELLED";
   else if (phase === "IDLE") state = "CURRENT";
   const presentation = UPDATE_PHASE_PRESENTATION[state] || UPDATE_PHASE_PRESENTATION.IDLE;
+  const overdue = ["AVAILABLE", "RESOLVED"].includes(state) && data.update_window === "REVIEW"
+    && available.some(item => item.provider === "DNF5" && item.category === "system");
   const action = state === "FAILED" && transaction.restart_required === "REQUIRED"
     ? "restart"
     : presentation.action === "apply" && !available.some(item => item.category !== "firmware")
@@ -1893,6 +2121,7 @@ function updatePresentation(data) {
       : presentation.action;
   return {
     ...presentation,
+    stateKey: overdue ? "updates.phase.review" : presentation.stateKey,
     action,
     phase,
     state,
@@ -1903,8 +2132,29 @@ function updatePresentation(data) {
     providerState,
     snapshotRefreshing,
     transactionActive: UPDATE_ACTIVE_PHASES.includes(phase),
-    terminal: UPDATE_TERMINAL_PHASES.includes(phase) || ["CURRENT", "AVAILABLE", "DEGRADED", "UNAVAILABLE"].includes(state),
+    terminal: UPDATE_TERMINAL_PHASES.includes(phase) || ["CURRENT", "HELD", "REVIEW", "AVAILABLE", "DEGRADED", "UNAVAILABLE"].includes(state),
     progressKey: snapshotRefreshing ? "updates.phase.checking" : presentation.stateKey,
+  };
+}
+
+function refreshOverviewDetails(request) {
+  void readOverviewIncidents(request);
+  invokeBounded("get_overview_activity", undefined, 5000)
+    .then(value => updateOverviewActivity(value, request))
+    .catch(() => updateOverviewActivity({activity: [], activity_state: "UNAVAILABLE"}, request));
+}
+
+async function readOverviewIncidents(sequence) {
+  const target = app.querySelector(".incident-brief");
+  if (!target) return;
+  const value = await invokeBounded("get_behavioral_intelligence",
+    {filters: {view:"incident_brief", limit:1}}, 5000).catch(() => null);
+  if (currentPage !== "overview" || requestSequence !== sequence || !target.isConnected) return;
+  target.innerHTML = window.GREYWARD_BEHAVIORAL.incidentBrief(value);
+  target.setAttribute("aria-busy", "false");
+  target.onclick = event => {
+    const button = event.target.closest("[data-open-case],[data-brief-history]");
+    if (button) void followSecurityNavigation("history|" + (button.dataset.openCase || ""));
   };
 }
 
@@ -1963,15 +2213,12 @@ function updateHistoryVersionLine(item) {
 function updatesMarkup(data) {
   const transaction = data.transaction || {};
   const presentation = updatePresentation(data);
-  updatePhase = presentation.phase;
   const {driverIssues, snapshotRefreshing} = presentation;
   const firmwareItems = presentation.available.filter(item => item.category === "firmware");
   const available = presentation.available.filter(item => item.category !== "firmware");
   const firmwareOnly = firmwareItems.length && !available.length && ["AVAILABLE","RESOLVED"].includes(presentation.state);
   if (reviewedFirmware && (!firmwareItems.length || presentation.busy || presentation.action === "restart"
       || Date.now() >= reviewedFirmware.deadline || performance.now() >= reviewedFirmware.until)) discardFirmwareReview();
-  updateListState.limit = Math.max(UPDATE_PAGE_SIZE, Math.min(updateListState.limit, Math.max(available.length, UPDATE_PAGE_SIZE)));
-  const visibleAvailable = available.slice(0, updateListState.limit);
   const heroState = copy(firmwareOnly ? "firmware.only" : presentation.stateKey);
   const heroMessage = presentation.state === "FAILED" && transaction.error
     ? transaction.error
@@ -1979,15 +2226,17 @@ function updatesMarkup(data) {
       ? copy("updates.message.restartSafe")
       : presentation.transactionActive && transaction.current_item
         ? transaction.current_item
-        : copy(firmwareOnly ? "firmware.separate" : presentation.messageKey);
+        : presentation.state === "REVIEW" && driverIssues.length
+          ? copy("updates.driver.unresolvedCount", {count: driverIssues.length})
+          : copy(firmwareOnly ? "firmware.separate" : presentation.messageKey);
   const action = presentation.action === "none" ? actionButton(copy("updates.action.checking"), copy("updates.action.checkingDetail"), "secondary", 'disabled aria-disabled="true"', "updates")
     : presentation.action === "apply" ? actionButton(copy("updates.action.all"), copy("updates.action.allDetail"), "primary", "data-update-apply", "updates")
       : presentation.action === "restart" ? actionButton(copy("updates.restart"), copy("updates.action.restartDetail"), "primary", "data-update-restart", "updates")
         : presentation.action === "cancel-or-none" && transaction.cancellable === true ? actionButton(copy("ui.cancel"), copy("updates.action.cancelDetail"), "secondary", "data-update-cancel", "clean")
           : presentation.action === "cancel-or-none" ? `<span>${esc(copy("updates.message.notCancellable"))}</span>`
             : actionButton(copy("updates.check"), copy("updates.action.checkDetail"), "secondary", "data-update-resolve", "updates");
-  const hasProgress = Number.isFinite(transaction.progress) && transaction.progress >= 0 && transaction.progress <= 100;
-  const progress = presentation.progress ? `<div class="progress-block ${hasProgress && presentation.transactionActive ? "" : "indeterminate"}" role="progressbar" aria-label="${esc(copy(presentation.progressKey))}" aria-valuemin="0" aria-valuemax="100"${hasProgress && presentation.transactionActive ? ` aria-valuenow="${Math.max(0, Math.min(100, Number(transaction.progress)))}"` : ""}><div class="progress-track"><span${hasProgress && presentation.transactionActive ? ` style="width:${Math.max(0, Math.min(100, Number(transaction.progress)))}%"` : ""}></span></div><p role="status" aria-live="polite">${esc(copy(presentation.progressKey))}</p></div>` : "";
+  const percent = progressPercent(transaction);
+  const progress = presentation.progress ? `<div class="progress-block ${percent !== null && presentation.transactionActive ? "" : "indeterminate"}" role="progressbar" aria-label="${esc(copy(presentation.progressKey))}" aria-valuemin="0" aria-valuemax="100"${percent !== null && presentation.transactionActive ? ` aria-valuenow="${percent}"` : ""}><div class="progress-track"><span${percent !== null && presentation.transactionActive ? ` style="width:${percent}%"` : ""}></span></div><p role="status" aria-live="polite">${esc(copy(presentation.progressKey))}</p></div>` : "";
   const reviewAllowed = !presentation.busy && presentation.action !== "restart";
   const firmwareReview = firmwareItems.length ? `<section class="update-manifest firmware-offers">
     <div class="section-heading"><h2>${esc(copy("firmware.section"))}</h2></div>
@@ -2004,25 +2253,32 @@ function updatesMarkup(data) {
     const detail = [item?.reason, item?.detail].filter(Boolean).join(" ") || copy("updates.provider.noDetails");
     return statusRow({label:`${item?.provider || copy("updates.item.system")} \u00b7 last operation`, value:state, tone:state === "SUCCESS" ? "positive" : state === "DEGRADED" || state === "UNAVAILABLE" ? "review" : "muted", detail}, true);
   }).join("") : "";
-  const updateRows = visibleAvailable.map((item) => {
-    const driver = item?.metadata?.driver_support === true;
-    const packageName = item?.metadata?.package_name || copy("ui.unknown");
-    const body = driver
-      ? copy("updates.driver.required", {package: packageName})
-      : copy("updates.item.versions", {current: item.current_version || copy("ui.unknown"), available: item.available_version || copy("ui.unknown"), restart: item.reboot_required === true ? copy("updates.item.restart") : ""});
-    return `<article class="update-row"><div><span class="eyebrow">${esc(driver ? copy("updates.driver.eyebrow") : `${item.category || copy("updates.item.unnamed")} \u00b7 ${item.provider || copy("updates.item.system")}`)}</span><h3>${esc(item.name || copy("updates.item.unnamed"))}</h3></div>${status("AVAILABLE", "review", {canonical:true})}<p>${esc(body)}</p></article>`;
+  const groups = updatePackageGroups(available);
+  const sections = Object.entries(groups).filter(([, items]) => items.length);
+  const updateRows = sections.map(([key, items], index) => {
+    const pages = [];
+    for (let start = 0; start < items.length; start += UPDATE_PAGE_SIZE) {
+      const end = Math.min(start + UPDATE_PAGE_SIZE, items.length);
+      const range = items.length > UPDATE_PAGE_SIZE ? `${start + 1}–${end} / ${items.length}` : items.length;
+      const first = !index && !start;
+      const defer = !first && available.length > UPDATE_PAGE_SIZE;
+      pages.push(`<details class="technical-disclosure package-group" data-view-key="packages-${key}-${start}" data-package-group="${key}"${first ? " open" : ""}${defer ? ` data-package-offset="${start}"` : ""}>
+        <summary><span>${esc(copy("updates.group." + key))}</span><span class="section-meta">${range}</span></summary>
+        <div>${defer ? "" : items.slice(start, end).map(packageRow).join("")}</div>
+      </details>`);
+    }
+    return pages.join("");
   }).join("");
   const driverIssueRows = driverIssues.map((item) => `<article class="update-row"><div><span class="eyebrow">${esc(copy("updates.driver.reviewEyebrow"))}</span><h3>${esc(item.name || copy("updates.item.unnamed"))}</h3></div>${status("REVIEW", "review", {canonical:true})}<p>${esc(copy("updates.driver.unresolved"))}</p></article>`).join("");
   const history = updateHistoryMarkup(data.history || []);
   const availableSection = available.length
-    ? `<section class="update-manifest"><div class="section-heading"><div><h2>${esc(copy("updates.available.count", {count: available.length}))}</h2></div></div>${updateRows}${visibleAvailable.length < available.length ? `<div class="update-list-more">${actionButton(copy("updates.available.more", {count: Math.min(UPDATE_PAGE_SIZE, available.length - visibleAvailable.length)}), copy("updates.available.moreDetail"), "secondary", "data-updates-show-more", "arrow")}</div>` : ""}</section>`
+    ? `<section class="update-manifest"><div class="section-heading"><div><h2>${esc(copy("updates.available.count", {count: available.length}))}</h2></div></div>${updateRows}</section>`
     : "";
   const driverIssueSection = driverIssues.length
     ? `<section class="update-manifest"><div class="section-heading"><div><div class="eyebrow">${esc(copy("updates.driver.eyebrow"))}</div><h2>${esc(copy("updates.driver.unresolvedCount", {count: driverIssues.length}))}</h2></div></div>${driverIssueRows}</section>`
     : "";
   const heldSection = presentation.held.length ? technicalDisclosure(copy("updates.held"), presentation.held.length,
-    `<p>${esc(copy("updates.held.detail"))}</p>` + presentation.held.map(item =>
-      `<div class="update-row"><strong>${esc(item.name || item.metadata.package_name || item.id || copy("ui.unknown"))}</strong><span>${esc(item.available_version || "—")}</span></div>`).join("")) : "";
+    `<p>${esc(copy("updates.held.detail"))}</p>` + presentation.held.map(packageRow).join("")) : "";
   const coverageGap = available.length && (presentation.providerState !== "AVAILABLE" || data.snapshot_error)
     ? `<p class="source-warning">${esc(copy("updates.message.degraded"))}</p>` : "";
   const sources = (providerRows || providerResultRows) ? `${providerRows}${providerResultRows}` : emptyState(copy("updates.sources.empty"), copy("updates.sources.emptyCopy"), "updates");
@@ -2030,6 +2286,67 @@ function updatesMarkup(data) {
     ? `<details class="technical-disclosure update-diagnostic"><summary>${esc(copy("updates.diagnostic.title"))}</summary><p>${esc(transaction.details)}</p></details>`
     : "";
   return `${pageHeader(copy("updates.eyebrow"), copy("nav.updates"), "", actionButton(copy("ui.refresh"), copy("updates.refresh.detail"), "secondary", "data-updates-refresh", "refresh"))}<section class="transaction-field" data-update-state="${esc(presentation.state)}" data-update-available-count="${available.length}"><div><div class="eyebrow">${esc(copy("updates.status.eyebrow"))}</div><h2>${esc(heroState)}</h2><p data-update-status role="status" aria-live="polite">${esc(heroMessage)}</p>${coverageGap}${progress}${diagnostic}</div><aside>${action}${presentation.ordinaryCount ? `<span>${esc(copy(presentation.ordinaryCount === 1 ? "updates.oneReady" : "updates.available.short", {count: presentation.ordinaryCount}))}</span>` : ""}</aside></section>${firmwareReview}${availableSection}${heldSection}${driverIssueSection}${technicalDisclosure(copy("updates.sources.title"), Object.keys(data.providers || {}).length, sources)}<section class="plain-section journal-section"><div class="section-heading"><div><div class="eyebrow">${esc(copy("updates.history.eyebrow"))}</div><h2>${esc(copy("updates.history.title"))}</h2></div></div>${history || emptyState(copy("updates.history.empty"), copy("updates.history.emptyCopy"), "activity")}</section>`;
+}
+
+function progressPercent(transaction) {
+  const value = transaction.progress;
+  return Number.isFinite(value) && value >= 0 && value <= 100 ? value : null;
+}
+
+function updatePackageGroups(available) {
+  // A package can be held, or have separate firmware approval. Only group
+  // items covered by Update all. Provider decisions stay authoritative.
+  const groups = {security: [], apps: [], system: []};
+  for (const item of available) {
+    const group = item.security_relevance === "SECURITY_FIX" ? "security"
+      : item.category === "application" ? "apps" : "system";
+    groups[group].push(item);
+  }
+  return groups;
+}
+
+function packageRow(item) {
+  const version = (item, value) => (item.provider === "DNF5"
+    ? String(value || "").replace(/^0:/, "") : value) || copy("ui.unknown");
+  const driver = item.metadata?.driver_support === true;
+  const source = driver ? copy("updates.driver.eyebrow")
+    : `${item.category || copy("updates.item.unnamed")} · ${item.provider || copy("updates.item.system")}`;
+  const advisory = item.security_relevance === "SECURITY_FIX" && Array.isArray(item.metadata?.advisories)
+    ? item.metadata.advisories.find(entry => entry?.type === "security" && typeof entry.name === "string")
+    : null;
+  const detail = advisory ? advisory.name : item.provider === "Flatpak"
+    ? [item.source, item.metadata?.branch].filter(Boolean).join(" · ") : "";
+  const current = version(item, item.current_version), next = version(item, item.available_version);
+  const change = driver
+    ? esc(copy("updates.driver.required", {package: item.metadata.package_name || copy("ui.unknown")}))
+    : `<span class="sr-only">${esc(copy("updates.item.versions", {current, available: next, restart: ""}))}</span>
+       <span class="package-change" aria-hidden="true"><span>${esc(current)}</span><span>→</span><strong>${esc(next)}</strong></span>`;
+  return `<article class="update-row package-row">
+    <div><h3>${esc(item.name || copy("updates.item.unnamed"))}</h3>
+    <span class="package-source">${esc(source)}${detail ? " · " + esc(detail) : ""}</span></div>
+    <p>${change}${item.reboot_required === true ? esc(copy("updates.item.restart")) : ""}</p>
+  </article>`;
+}
+
+// Large inventories provide native summaries immediately. Materialize a closed
+// page once, from the same reviewed snapshot, without another provider call.
+function bindPackagePages() {
+  const deferred = app.querySelectorAll("details[data-package-offset]");
+  if (!deferred.length) return;
+  const snapshot = pageCache.get("updates")?.data;
+  if (!snapshot) return;
+  let groups;
+  for (const page of deferred) {
+    const populate = () => {
+      if (!page.open || !page.isConnected) return;
+      groups ??= updatePackageGroups(updatePresentation(snapshot).available.filter(item => item.category !== "firmware"));
+      const start = Number(page.dataset.packageOffset);
+      page.querySelector("div").innerHTML = groups[page.dataset.packageGroup].slice(start, start + UPDATE_PAGE_SIZE).map(packageRow).join("");
+      page.removeEventListener("toggle", populate);
+    };
+    page.addEventListener("toggle", populate);
+    populate();
+  }
 }
 
 function contextNavigation(page) {
@@ -2066,18 +2383,34 @@ function renderContent(page, data) {
   return `${contextNavigation(route)}${content}`;
 }
 
-function armGuardExpiry(route, data) {
+function clearGuardExpiry() {
   if (guardExpiryTimer) window.clearTimeout(guardExpiryTimer);
   guardExpiryTimer = null;
-  const value = data.guard || data;
-  const leases = [value.coverage, value.envelope].filter(item => item?.source_state?.state === "AVAILABLE");
-  const expires = Math.min(...leases.map(item => Date.parse(item.fresh_until)));
-  const remaining = expires - Date.now();
-  if (!Number.isFinite(remaining) || remaining <= 0) return;
+}
+
+function scheduleGuardExpiry(route, value, repaint) {
+  clearGuardExpiry();
+  const deadlines = [value.coverage, value.envelope].filter(applicationSecurity.live)
+    .map(item => Date.parse(item.fresh_until));
+  if (applicationSecurity.locksCurrent(value.locks)) deadlines.push(value.locks.checked + 20000);
+  if (!deadlines.length) return;
   const sequence = requestSequence;
   guardExpiryTimer = window.setTimeout(() => {
     guardExpiryTimer = null;
-    if (currentPage !== route || requestSequence !== sequence) return;
+    if (currentPage !== route) return;
+    if (requestSequence !== sequence) {
+      // An in-place refresh kept the old page visible past its lease.
+      // Withdraw it without issuing another read or cancelling the pending one.
+      mountPage(pageLoading(route), {busy:true});
+      bindPageLinks();
+      return;
+    }
+    repaint();
+  }, Math.max(0, Math.min(...deadlines) - Date.now()) + 2);
+}
+
+function armGuardExpiry(route, data) {
+  scheduleGuardExpiry(route, data.guard || data, () => {
     const frame = app.querySelector(".content-frame");
     if (!frame) return;
     const view = captureViewState();
@@ -2085,8 +2418,9 @@ function armGuardExpiry(route, data) {
     // expired authority; the visible-route watcher will request a fresh read.
     frame.innerHTML = renderContent(route, data);
     bindContent(); restoreViewState(view);
-    setStatus("#guard-action-status", copy("guard.refreshRequired"));
-  }, remaining + 2);
+    // Expiring passive evidence is not a failed owner operation. The
+    // updated panel already reports unavailable evidence in place.
+  });
 }
 
 function updateGuardWorkspace(route, sequence, data) {
@@ -2122,46 +2456,26 @@ function updateGuardOverview(value, sequence) {
   if (cached && !unchanged) {
     const template = document.createElement("template");
     template.innerHTML = overviewMarkup(cached.data.overview || cached.data, cached.data.security_digest || {}, value);
-    const brief = app.querySelector(".overview-brief"), next = template.content.querySelector(".overview-brief");
-    if (brief && next && brief.innerHTML !== next.innerHTML) {
-      const viewState = captureViewState();
-      brief.replaceWith(next);
-      next.querySelector("[data-review-updates]")?.addEventListener("click", reviewUpdates);
+    // Replace the domain heading together with its list. Its action changes
+    // position when a finding displaces the healthy overview shortcut.
+    let view;
+    for (const selector of [".overview-brief", "[data-overview-findings]", ".domain-section", "#guard-overview"]) {
+      const current = app.querySelector(selector);
+      const next = template.content.querySelector(selector);
+      if (!current || !next || current.isEqualNode(next)) continue;
+      view ??= captureViewState();
+      current.replaceWith(next);
+      next.querySelectorAll("[data-review-updates]").forEach(button => button.addEventListener("click", reviewUpdates));
       next.querySelectorAll("[data-page]").forEach(button => button.addEventListener("click", () => loadPage(button.dataset.page)));
-      restoreViewState(viewState);
     }
-    const findings = app.querySelector("[data-overview-findings]");
-    const replacement = template.content.querySelector("[data-overview-findings]");
-    if (findings && replacement && findings.innerHTML !== replacement.innerHTML) {
-      const viewState = captureViewState();
-      findings.replaceWith(replacement);
-      replacement.querySelectorAll("[data-review-updates]").forEach(button => button.addEventListener("click", reviewUpdates));
-      replacement.querySelectorAll("[data-page]").forEach(button => button.addEventListener("click", () => loadPage(button.dataset.page)));
-      restoreViewState(viewState);
-    }
-    const domains = app.querySelector(".domain-list"), nextDomains = template.content.querySelector(".domain-list");
-    if (domains && nextDomains && domains.innerHTML !== nextDomains.innerHTML) {
-      const viewState = captureViewState();
-      domains.replaceWith(nextDomains);
-      nextDomains.querySelectorAll("[data-page]").forEach(button => button.addEventListener("click", () => loadPage(button.dataset.page)));
-      restoreViewState(viewState);
-    }
+    if (view) restoreViewState(view);
   }
-  if (guardExpiryTimer) window.clearTimeout(guardExpiryTimer);
-  guardExpiryTimer = null;
-  const summary = document.createElement("template");
-  summary.innerHTML = applicationView.overviewSummary(value);
-  // Compare parsed markup on both sides: SVG self-closing tags are normalized
-  // by the DOM and must not cause a replacement on every fresh read.
-  if (target.innerHTML !== summary.innerHTML) {
-    target.innerHTML = summary.innerHTML;
-    target.querySelector("button").addEventListener("click", () => loadPage("protected-data"));
-  }
-  const remaining = Date.parse(value?.coverage?.fresh_until) - Date.now();
-  if (remaining > 0 && remaining <= 30000) guardExpiryTimer = window.setTimeout(() => {
-    guardExpiryTimer = null;
-    updateGuardOverview({coverage: {source_state: {state: "UNAVAILABLE"}}}, sequence);
-  }, remaining + 2);
+  scheduleGuardExpiry("overview", value, () => {
+    const renewed = {...value};
+    if (!applicationSecurity.live(value.coverage)) renewed.coverage = {source_state:{state:"UNAVAILABLE"}};
+    if (!applicationSecurity.locksCurrent(value.locks)) renewed.locks = null;
+    updateGuardOverview(renewed, sequence);
+  });
 }
 
 function watchGuardWorkspace(route, sequence) {
@@ -2174,7 +2488,8 @@ function watchGuardWorkspace(route, sequence) {
       const existing = pageCache.get(route)?.data;
       if (existing) updateGuardWorkspace(route, sequence, route === "applications" ? {...existing, guard: value} : value);
     }
-  }, () => !document.hidden && currentPage === route && requestSequence === sequence);
+  }, () => !document.hidden && !lockBusy && currentPage === route && requestSequence === sequence,
+    () => app.querySelectorAll(".guard-items [data-guard-search]").length);
 }
 
 function getPageData(page, force = false) {
@@ -2190,14 +2505,14 @@ function getPageData(page, force = false) {
   const request = page === "network-rules" ? networkRules.load()
     : page === "protected-data" ? applicationSecurity.load("resources")
     : page === "applications" ? applicationSecurity.load("applications").then(guard => ({guard, providerPending: true}))
-    : page === "history" ? securityHistory.read()
+    : page === "history" ? securityHistory.read(force)
     : page === "recovery" ? invokeBounded("get_recovery_workspace", undefined, 25000)
     : page === "activity" ? readNetworkActivity()
         .catch(() => ({state: "UNAVAILABLE", reset: true, session_id: null, events: [], summary: {}}))
     : page === "privacy" ? Promise.all([invokeBounded("get_privacy", undefined, 12000), invokeBounded("get_notification_preferences", undefined, 5000).catch(() => null)]).then(([data, preferences]) => ({...data, notification_preferences: preferences}))
     : page === "overview"
-      ? Promise.all([invokeBounded("get_overview", undefined, 9000), applicationSecurity.coverage()])
-        .then(([overview, coverage]) => ({...overview, guard: {coverage}}))
+      ? Promise.all([invokeBounded("get_overview", undefined, 9000), applicationSecurity.overview()])
+        .then(([overview, guard]) => ({...overview, guard}))
       : invokeBounded(page === "files" ? "get_filesecurity" : page === "network" ? "get_network_protection" : page === "threats" ? "get_threat_protection" : `get_${page}`, undefined, 12000);
   pageDataRequests.set(key, request);
   if (initialOverview) {
@@ -2212,41 +2527,86 @@ function getPageData(page, force = false) {
   return request;
 }
 async function refreshUpdates() {
-  if (currentPage !== "updates" || document.hidden || updateRequestBusy) return;
-  const request = requestSequence;
-  updateRequestBusy = true;
+  if (currentPage !== "updates" || document.hidden || updateRequestBusy?.visit === requestSequence) return;
+  const token = {visit:requestSequence};
+  updateRequestBusy = token;
+  const current = () => updateRequestBusy === token && currentPage === "updates"
+    && !document.hidden && token.visit === requestSequence;
   try {
     const data = await invokeBounded("get_updates", undefined, 12000);
-    if (currentPage !== "updates" || document.hidden || request !== requestSequence) return;
+    if (!current()) return;
+    const previous = pageCache.get("updates")?.data;
     pageCache.set("updates", {data, loadedAt: Date.now()});
     const frame = app.querySelector(".content-frame");
-    if (frame) {
+    if (frame && !retainUpdateView(frame, previous, data)) {
       const viewState = captureViewState();
       frame.innerHTML = renderContent("updates", data);
-      bindContent();
       restoreViewState(viewState);
+      bindContent();
     }
     if (!updatePresentation(data).busy) stopUpdatePolling();
   } catch (_) {
-    if (currentPage !== "updates" || document.hidden || request !== requestSequence) return;
+    if (!current()) return;
     discardFirmwareReview();
     pageCache.delete("updates");
     mountPage(pageFailure(copy("updates.readbackLost")));
     bindContent();
     // Recover on the next poll without resubmitting the operation.
   } finally {
-    updateRequestBusy = false;
+    if (updateRequestBusy === token) updateRequestBusy = false;
   }
 }
+// Do not rebuild the package list for a native download tick. Only the
+// transient counters below may differ. New authority, errors, actions, or
+// package evidence always take the normal rendering path.
+function retainUpdateView(frame, previous, data) {
+  if (!previous || updateCommandBusy || reviewedFirmware || !frame.querySelector("[data-update-state]")) return false;
+  const stable = snapshot => {
+    const transaction = {...snapshot.transaction};
+    for (const key of ["progress", "processed", "total", "downloaded", "download_total", "updated_at", "current_item"]) {
+      delete transaction[key];
+    }
+    return JSON.stringify({...snapshot, transaction});
+  };
+  if (stable(previous) !== stable(data)) return false;
+  const before = previous.transaction || {}, next = data.transaction || {};
+  if (before.current_item === next.current_item && before.progress === next.progress) return true;
+  if (!updatePresentation(data).transactionActive) return false;
+  const message = frame.querySelector("[data-update-status]");
+  const bar = frame.querySelector(".transaction-field [role=progressbar]");
+  const track = bar?.querySelector(".progress-track span");
+  if (!message || !track || (before.current_item !== next.current_item && !next.current_item)) return false;
+  if (before.current_item !== next.current_item) message.textContent = next.current_item;
+  const percent = progressPercent(next);
+  bar.classList.toggle("indeterminate", percent === null);
+  if (percent === null) bar.removeAttribute("aria-valuenow");
+  else bar.setAttribute("aria-valuenow", String(percent));
+  track.style.width = percent === null ? "" : `${percent}%`;
+  return true;
+}
+
 function startUpdatePolling() {
   if (updatePoll || document.hidden) return;
-  updatePoll = window.setInterval(refreshUpdates, 1500);
+  updatePoll = window.setInterval(() => { if (!updateCommandBusy) void refreshUpdates(); }, 1500);
 }
 function stopUpdatePolling() {
   if (updatePoll) window.clearInterval(updatePoll);
   updatePoll = null;
 }
-function pageLoading(page) { const labels = {overview:"loading.overview", system:"loading.system", network:"loading.system", privacy:"loading.privacy", updates:"loading.updates", files:"loading.status", applications:"loading.status", devices:"loading.status", evidence:"loading.status", activity:"loading.status", threats:"network.threats"}; return loadingState(copy(labels[page] || "loading.status")); }
+// Only static copy is available before the read. Keep the destination and
+// its siblings in place, without flashing old decisions or disabled actions.
+const pageIntro = Object.freeze({
+  applications: "guard.applications.copy", "protected-data": "guard.resources.copy",
+  network: "network.protection.copy", threats: "network.threats.copy",
+  evidence: "system.checks.copy", devices: "devices.copy", activity: "network.activity.copy",
+  history: "history.copy", recovery: "workspace.recovery.copy",
+});
+function pageLoading(page) {
+  const title = page === "network" ? copy("network.protection") : pageName(page);
+  const heading = page === "network-rules" && networkRules
+    ? networkRules.heading() : pageHeader("", title, pageIntro[page] ? copy(pageIntro[page]) : "");
+  return contextNavigation(page) + heading + loadingState(copy("ui.readingEvidence"));
+}
 function pageFailure(error) { return pageHeader(copy("error.eyebrow"), pageName(currentPage), t("ui.stillWorks")) + errorState(t("ui.unavailable"), actionError(error, copy("error.view"))); }
 
 function provenanceSummary(value) {
@@ -2272,6 +2632,35 @@ function focusPageTarget(selector, request) {
 function armAssessment(route, data) {
   window.clearTimeout(assessmentTimer);
   assessmentTimer = null;
+  if (route === "network" || route === "threats") {
+    const delay = networkEvidenceDeadline(route, data) - Date.now();
+    // Refresh a failed report while visible, even when it has no future
+    // expiry. This only re-reads the local provider. Never fetch the feed here.
+    if (route === "threats" && data?.state !== "DISABLED" &&
+        (!(delay > 0) || (data?.last_error && delay > 60000))) {
+      assessmentTimer = window.setTimeout(() => {
+        assessmentTimer = null;
+        if (!document.hidden && currentPage === route && pageCache.get(route)?.data === data)
+          void loadPage(route, {force:true});
+      }, 60000);
+      return;
+    }
+    if (!(delay > 0)) return;
+    assessmentTimer = window.setTimeout(() => {
+      assessmentTimer = null;
+      if (currentPage !== route || pageCache.get(route)?.data !== data) return;
+      if (networkEvidenceDeadline(route, data) > Date.now()) return armAssessment(route, data);
+      pageCache.delete(route);
+      // Invalidate positive claims before the asynchronous refresh.
+      const frame = app.querySelector(".content-frame");
+      if (frame) {
+        frame.innerHTML = renderContent(route, data);
+        bindContent();
+      }
+      if (!document.hidden && !networkActionState.changingZone) void loadPage(route, {force:true});
+    }, delay + 1);
+    return;
+  }
   if (!PAGE_CACHE_REUSE_ROUTES.has(route) || !assessmentCurrent(route, data)) return;
   const deadline = assessmentDeadline(route, data);
   assessmentTimer = window.setTimeout(() => {
@@ -2287,9 +2676,9 @@ async function loadPage(page = currentPage, options = {}) {
   applicationSecurity.cancelDetail();
   if (stopGuardWatch) stopGuardWatch();
   stopGuardWatch = null;
-  if (guardExpiryTimer) window.clearTimeout(guardExpiryTimer);
-  guardExpiryTimer = null;
   const destination = normalizePage(page);
+  if (destination !== "protected-data") lockFeedback = "";
+  if (destination !== "history" && behavioral.focus()) behavioral.focus("");
   if (reviewedFirmware) discardFirmwareReview();
   if (destination !== currentPage) deviationState.feedback = "";
   if (!["network", "threats"].includes(destination)) networkActionState.feedback = "";
@@ -2311,10 +2700,12 @@ async function loadPage(page = currentPage, options = {}) {
     ? cachedData : null;
   const canReuseCachedPage = !options.focusTarget && options.force !== true && PAGE_CACHE_REUSE_ROUTES.has(currentPage) && Boolean(initialCachedData) && (Date.now() - cached.loadedAt) < PAGE_CACHE_TTL_MS;
   const refreshInPlace = preserveScroll && Boolean(app.querySelector(".app-shell .content-frame")) && !canReuseCachedPage;
+  if (!refreshInPlace) clearGuardExpiry();
   if (canReuseCachedPage) armAssessment(currentPage, initialCachedData);
   if (canReuseCachedPage && preserveScroll && app.querySelector(".overview-brief, .evidence-banner")) {
     if (currentPage === "overview") {
       updateGuardOverview(initialCachedData.guard, request);
+      refreshOverviewDetails(request);
       watchGuardWorkspace(currentPage, request);
     }
     return;
@@ -2335,11 +2726,12 @@ async function loadPage(page = currentPage, options = {}) {
       requestAnimationFrame(() => startupMarkOnce("first_shell_frame"));
     }
     applyPageScroll(scrollPosition);
-    bind();
+    bind(!initialContent);
   }
   if (canReuseCachedPage) {
     if (currentPage === "overview") {
       updateGuardOverview(initialCachedData.guard, request);
+      refreshOverviewDetails(request);
       watchGuardWorkspace(currentPage, request);
     }
     return;
@@ -2361,6 +2753,7 @@ async function loadPage(page = currentPage, options = {}) {
       app.querySelector(".content-frame").innerHTML = renderContent(currentPage, data);
       restoreViewState(viewState);
       setRefreshBusy(false);
+      if (options.manualRefresh) confirmRefresh();
     } else {
       mountPage(renderContent(currentPage, data));
       if (currentPage === "overview") {
@@ -2379,14 +2772,17 @@ async function loadPage(page = currentPage, options = {}) {
       permissionsRequest.then(permissions => {
         if (request !== requestSequence || currentPage !== "applications") return;
         const current = pageCache.get("applications")?.data;
-        if (current) updateGuardWorkspace("applications", request, {...permissions, guard: current.guard, providerPending: false});
+        // The slow provider owns only this read-only inventory. Do not tear
+        // down a detail view or search while the user is already working.
+        const panel = app.querySelector("[data-provider-inventory]");
+        if (!panel || !current) return;
+        panel.innerHTML = applicationsMarkup(permissions);
+        Object.assign(current, permissions, {guard:current.guard, providerPending:false});
       });
     }
     if (currentPage === "overview") {
       updateGuardOverview(data.guard, request);
-      invokeBounded("get_overview_activity", undefined, 5000)
-        .then(value => updateOverviewActivity(value, request))
-        .catch(() => updateOverviewActivity({activity: [], activity_state: "UNAVAILABLE"}, request));
+      refreshOverviewDetails(request);
     }
     if (currentPage === "overview" && !fileContextDismissed) {
         invokeBounded("get_file_context", undefined, 5000).then((context) => {
@@ -2403,24 +2799,58 @@ async function loadPage(page = currentPage, options = {}) {
     }
     if (currentPage === "updates" && updatePresentation(data).busy) startUpdatePolling();
     if (currentPage === "activity") {
-      if (networkActivityState.mode === "history" && !networkActivityState.historyQuery) void loadNetworkHistory();
-      else startNetworkActivityPolling();
+      if (networkActivityState.mode === "history") {
+        if (!networkActivityState.historyQuery) void loadNetworkHistory();
+      } else {
+        startNetworkActivityPolling();
+        if (data?.has_more) void refreshNetworkActivity();
+        else if (data?.session_id && data.state !== "UNAVAILABLE") networkActivityState.assessmentRefreshAt = Date.now();
+      }
     }
   } catch (error) {
     if (request !== requestSequence) return;
     pageCache.delete(currentPage);
     window.clearTimeout(assessmentTimer);
-    mountPage(pageFailure(error));
+    clearGuardExpiry();
+    mountPage(contextNavigation(currentPage) + pageFailure(error));
     resetPageScroll();
     bind();
   }
+}
+
+// Only a requested view refresh receives feedback. The page itself reports
+// provider availability, and a refresh never implies that checks passed.
+const refreshFeedback = new WeakMap();
+function confirmRefresh() {
+  const button = app.querySelector("[data-refresh], [data-updates-refresh]");
+  const glyph = button?.querySelector(".action-icon");
+  const label = button?.querySelector(".action-label");
+  if (!glyph || !label || button.disabled) return;
+  refreshFeedback.get(button)?.();
+  const original = label.textContent;
+  const originalGlyph = glyph.innerHTML;
+  label.setAttribute("aria-live", "polite");
+  button.classList.add("is-refreshed");
+  glyph.innerHTML = icon("check");
+  label.textContent = copy("ui.refreshed");
+  const reset = () => {
+    window.clearTimeout(timer);
+    refreshFeedback.delete(button);
+    if (!button.isConnected) return;
+    button.classList.remove("is-refreshed");
+    label.removeAttribute("aria-live");
+    label.textContent = original;
+    glyph.innerHTML = originalGlyph;
+  };
+  const timer = window.setTimeout(reset, 1600);
+  refreshFeedback.set(button, reset);
 }
 
 function setRefreshBusy(busy) {
   const shellElement = app.querySelector(".app-shell");
   if (!shellElement) return;
   shellElement.setAttribute("aria-busy", busy ? "true" : "false");
-  const refreshButton = app.querySelector("[data-refresh], [data-updates-refresh]");
+  const refreshButton = app.querySelector("[data-refresh], [data-updates-refresh], [data-retry]");
   if (busy) beginButton(refreshButton, copy("ui.refreshing"));
   else endButton(refreshButton);
 }
@@ -2452,16 +2882,22 @@ function resetPageScroll() {
   });
 }
 
-function bind() {
+function bind(pending = false) {
   try {
     const finder = app.querySelector(".find-page");
     if (finder) finder.onclick = showPageFinder;
     app.querySelectorAll(".nav-item").forEach(element => {
       if (element.dataset.navigationBound === "true") return;
       element.dataset.navigationBound = "true";
-      element.addEventListener("click", () => loadPage(element.dataset.page));
+      element.addEventListener("click", () => {
+        if (normalizePage(element.dataset.page) === currentPage && app.querySelector('.app-shell[aria-busy="true"]')) return;
+        void loadPage(element.dataset.page);
+      });
     });
-    bindContent();
+    // The pending shell contains navigation only. Avoid binding every
+    // workflow twice, especially on short visits between two slow reads.
+    if (pending) bindPageLinks();
+    else bindContent();
     if (!window.__greywardStartupInteractive) {
       window.__greywardStartupInteractive = true;
       startupMarkOnce("interactive_bind");
@@ -2473,7 +2909,13 @@ function bind() {
     console.error("GREYWARD Security Center control binding failed", error);
   }
 }
+function bindPageLinks() {
+  app.querySelectorAll("[data-page]:not(.nav-item)").forEach(element => element.addEventListener("click", () => loadPage(element.dataset.page)));
+}
+
 function bindContent() {
+  app.querySelectorAll("[data-folder-action]").forEach(b => b.onclick = () => reviewFolder(b));
+  app.querySelectorAll("[data-usb-review]").forEach(button=>button.onclick=()=>reviewUsb(button));
   if (["history", "activity"].includes(currentPage)) behavioral.bind(app);
   networkRules?.bind(app.querySelector("[data-network-rules]"));
   const administrationButton = app.querySelector('[data-administration-open]');
@@ -2507,19 +2949,19 @@ function bindContent() {
   app.querySelectorAll("[data-guard-revoke]").forEach(button => button.addEventListener("click", () => runGuardReview("revocation", button)));
   app.querySelector("[data-guard-more]")?.addEventListener("click", (event) => loadMoreGuard(event.currentTarget));
   app.querySelectorAll("[data-review-updates]").forEach((button) => button.addEventListener("click", reviewUpdates));
-  app.querySelectorAll("[data-page]:not(.nav-item)").forEach((element) => element.addEventListener("click", () => loadPage(element.dataset.page)));
+  bindPageLinks();
   app.querySelector("[data-file-context-back]")?.addEventListener("click", () => { fileContextDismissed = true; loadPage("overview"); });
   app.querySelector("[data-retry]")?.addEventListener("click", () => loadPage(currentPage, {force: true}));
-  app.querySelector("[data-refresh]")?.addEventListener("click", () => currentPage === "activity" ? (networkActivityState.mode === "history" ? loadNetworkHistory() : (networkActivityState.assessmentRefreshAt = 0, refreshNetworkActivity())) : loadPage(currentPage, {force: true}));
+  app.querySelector("[data-refresh]")?.addEventListener("click", () => currentPage === "activity" ? (networkActivityState.mode === "history" ? loadNetworkHistory() : (networkActivityState.assessmentRefreshAt = 0, refreshNetworkActivity())) : loadPage(currentPage, {force: true, manualRefresh: true}));
   app.querySelector("[data-network-probe]")?.addEventListener("click", (event) => probeNetwork(event.currentTarget));
-  app.querySelector("[data-updates-refresh]")?.addEventListener("click", () => loadPage("updates", {force: true}));
+  app.querySelector("[data-updates-refresh]")?.addEventListener("click", () => loadPage("updates", {force: true, manualRefresh: true}));
   app.querySelector("[data-update-resolve]")?.addEventListener("click", (event) => runUpdateAction("resolve_system_update", event.currentTarget, "CHECKING"));
+  if (currentPage === "updates") bindPackagePages();
   bindFirmwarePanel();
   app.querySelector("[data-update-apply]")?.addEventListener("click", (event) => runUpdateAction("apply_system_update", event.currentTarget, "RESOLVING"));
   app.querySelector("[data-update-restart]")?.addEventListener("click", (event) => runUpdateAction("restart_apply_update", event.currentTarget, "RESTARTING"));
   app.querySelector("[data-update-cancel]")?.addEventListener("click", (event) => runUpdateAction("cancel_update", event.currentTarget, "CANCELLED"));
-  app.querySelector("[data-updates-show-more]")?.addEventListener("click", () => { updateListState.limit += UPDATE_PAGE_SIZE; loadPage("updates", {force: true}); });
-  app.querySelectorAll("[data-zone]").forEach((button) => button.addEventListener("click", () => changeZone(button.dataset.zone)));
+  app.querySelectorAll("[data-zone]").forEach((button) => button.addEventListener("click", () => changeZone(button)));
   app.querySelectorAll("[data-network-remove]").forEach((button) => button.addEventListener("click", () => removeNetworkRule(button)));
   app.querySelectorAll("[data-acknowledge-check]").forEach(button => button.addEventListener("click", () => {
     deviationState.acknowledged.add(button.dataset.acknowledgeCheck);
@@ -2534,9 +2976,11 @@ function bindContent() {
   app.querySelectorAll("[data-profile]").forEach((button) => button.addEventListener("click", () => changeProfile(button.dataset.profile, button)));
   app.querySelector("[data-sensor-start-notifications]")?.addEventListener("change", setSensorStartNotifications);
   app.querySelector("[data-secure-dns-retry]")?.addEventListener("click", retrySecureDns);
+  app.querySelector("[data-secure-dns-provider]")?.addEventListener("change", (event) => changeSecureDnsMode(event.currentTarget.value, true));
   app.querySelector("[data-secure-dns-mode]")?.addEventListener("change", (event) => changeSecureDnsMode(event.currentTarget.value));
   app.querySelector("[data-tpm-guide-open]")?.addEventListener("click", () => loadPage("devices", {focusTarget: "#tpm-guide-title"}));
   app.querySelector("[data-tpm-guide-read]")?.addEventListener("click", (event) => markTpmGuideRead(event.currentTarget));
+  app.querySelectorAll("[data-compare-point]").forEach(button => button.addEventListener("click", () => comparePoint(button)));
   app.querySelector("[data-recovery-create]")?.addEventListener("click", (event) => runRecoveryAction("create_recovery_point", event.currentTarget, copy("backup.action.createWorking"), "#recovery-point-status", copy("backup.action.createName"), 920000));
   app.querySelector("[data-recovery-cleanup]")?.addEventListener("click", (event) => runRecoveryAction("cleanup_recovery_points", event.currentTarget, copy("backup.action.cleanupWorking"), "#recovery-point-status", copy("backup.action.cleanupName"), 920000));
   app.querySelector("[data-backup-configure]")?.addEventListener("click", (event) => runRecoveryAction("configure_backup", event.currentTarget, copy("backup.action.chooseWorking"), "#backup-action-status", copy("backup.action.configurationName"), 1820000));
@@ -2579,10 +3023,12 @@ function bindContent() {
   app.querySelector("[data-safe-open-pick]")?.addEventListener("click", pickSafeOpen);
   app.querySelector("[data-provenance]")?.addEventListener("click", showProvenance);
   app.querySelector("[data-sanitize]")?.addEventListener("click", createSanitizedCopy);
-  app.querySelector("[data-file-scan-file]")?.addEventListener("click", () => pickAndStartFileSecurityScan("FILE", false));
-  app.querySelector("[data-file-scan-folder]")?.addEventListener("click", () => pickAndStartFileSecurityScan("FOLDER", true));
-  app.querySelector("[data-file-scan-system]")?.addEventListener("click", () => startFileSecurityScan("SYSTEM", null));
+  app.querySelector("[data-file-scan-file]")?.addEventListener("click", event => pickAndStartFileSecurityScan("FILE", false, event.currentTarget));
+  app.querySelector("[data-file-scan-folder]")?.addEventListener("click", event => pickAndStartFileSecurityScan("FOLDER", true, event.currentTarget));
+  app.querySelector("[data-file-scan-system]")?.addEventListener("click", event => startFileSecurityScan("SYSTEM", null, event.currentTarget));
   bindFileSecurityOperation();
+  app.querySelectorAll("[data-file-review]").forEach(button => button.addEventListener("click", () => reviewDetection(button)));
+  app.querySelectorAll("[data-file-recheck]").forEach(button => button.addEventListener("click", () => startFileSecurityScan("FILE", button.dataset.fileRecheck, button)));
   app.querySelectorAll("[data-file-quarantine]").forEach((button) => button.addEventListener("click", () => quarantineFileSecurityDetection(button)));
   app.querySelectorAll("[data-file-restore]").forEach((button) => button.addEventListener("click", () => restoreFileSecurityDetection(button)));
   app.querySelectorAll("[data-file-delete]").forEach((button) => button.addEventListener("click", () => deleteFileSecurityDetection(button)));
@@ -2625,6 +3071,38 @@ function watchBackupProgress(kind, selector, label) {
   timer = window.setTimeout(sample, 5000);
   return () => { stopped = true; window.clearTimeout(timer); };
 }
+function comparisonMarkup(result) {
+  const valid = result?.schema === "greyward.recovery.review/v1" && result.automatic_restore === false && result.requires_reconciliation === true;
+  const receipt = valid && ["VERIFIED","PARTIAL","MISMATCH"].includes(result.encrypted_receipt) ? result.encrypted_receipt : "absent";
+  const label = key => esc(copy("backup.compare." + key));
+  const rows = ["network_rules","firewall","dns","application_access","folder_locks","flatpak","detections","usb_policy","usb","desktop","administration","packages"].map(key => {
+    const value = valid && result.checks?.[key];
+    const state = ["CHANGED","MATCH","SUPERSEDED"].includes(value) ? value : "UNKNOWN";
+    return `<div><span>${label(key)}</span>${status(copy("backup.compare." + state), state === "MATCH" ? "neutral" : "review")}</div>`;
+  });
+  const checkpoint = valid && ["MATCH","CONFLICT"].includes(result.network_checkpoint)
+    ? result.network_checkpoint : "UNKNOWN";
+  const dns = valid && ["MATCH","CONFLICT"].includes(result.dns_checkpoint) ? result.dns_checkpoint : "UNKNOWN";
+  return `<p>${label(receipt)}</p>${rows.join("")}<p role="status">${label("checkpoint." + checkpoint)}</p><p role="status">${label("resolver." + dns)}</p><p>${label("warning")}</p>`;
+}
+
+async function comparePoint(button) {
+  if (recoveryActionInFlight) return;
+  recoveryActionInFlight = true;
+  const panel = button.nextElementSibling;
+  panel.textContent = "";
+  beginButton(button, copy("backup.compare.busy"));
+  try {
+    const result = await invokeBounded("review_recovery_point", {pointId: button.dataset.comparePoint}, 920000);
+    panel.innerHTML = comparisonMarkup(result);
+  } catch (error) {
+    panel.textContent = actionError(error, copy("backup.compare.start"));
+  } finally {
+    recoveryActionInFlight = false;
+    endButton(button);
+  }
+}
+
 async function runRecoveryAction(command, button, label, selector, name, timeout = 120000) {
   if (recoveryActionInFlight) return;
   recoveryActionInFlight = true;
@@ -2806,8 +3284,31 @@ function actionError(error, fallback) {
   if (message.includes("repository") || message.includes("restic")) return copy("feedback.repository", {name: fallback});
   return copy("feedback.retry", {name: fallback});
 }
-function beginButton(button, label) { if (!button) return; if (button.classList.contains("is-busy")) return; button.dataset.originalContent = button.innerHTML; button.disabled = true; button.setAttribute("aria-busy", "true"); button.classList.add("is-busy"); const iconSlot = button.querySelector(".action-icon"); if (iconSlot) iconSlot.innerHTML = '<span class="button-spinner" aria-hidden="true"></span>'; const labelSlot = button.querySelector(".action-label"); if (labelSlot) labelSlot.textContent = label; else button.textContent = label; }
-function endButton(button) { if (!button || !button.classList.contains("is-busy")) return; if (button.dataset.originalContent) button.innerHTML = button.dataset.originalContent; delete button.dataset.originalContent; button.disabled = false; button.removeAttribute("aria-busy"); button.classList.remove("is-busy"); }
+function beginButton(button, label) {
+  if (!button || button.classList.contains("is-busy")) return;
+  if (button.classList.contains("is-refreshed")) refreshFeedback.get(button)?.();
+  button.dataset.wasDisabled = String(button.disabled);
+  button.dataset.originalContent = button.innerHTML;
+  button.disabled = true;
+  button.setAttribute("aria-busy", "true");
+  button.classList.add("is-busy");
+  const iconSlot = button.querySelector(".action-icon");
+  if (iconSlot) iconSlot.innerHTML = '<span class="button-spinner" aria-hidden="true"></span>';
+  const labelSlot = button.querySelector(".action-label");
+  if (labelSlot) labelSlot.textContent = label;
+  else button.textContent = label;
+}
+
+function endButton(button) {
+  if (!button?.classList.contains("is-busy")) return;
+  if (button.dataset.originalContent) button.innerHTML = button.dataset.originalContent;
+  delete button.dataset.originalContent;
+  button.disabled = button.dataset.wasDisabled === "true";
+  delete button.dataset.wasDisabled;
+  button.removeAttribute("aria-busy");
+  button.classList.remove("is-busy");
+}
+
 async function reviewUpdates() {
   await loadPage("updates", {force: true});
   if (currentPage !== "updates") return;
@@ -2866,13 +3367,15 @@ function validFirmwareOffers(offers) {
 function beginUpdateCommand(button, label) {
   if (updateCommandBusy || currentPage !== "updates" || !button?.isConnected || button.disabled) return null;
   updateCommandBusy = true;
+  // A read begun before this decision must not replace its disabled controls.
+  updateRequestBusy = false;
   const controls = [...app.querySelectorAll(".content-frame .action-button:not(:disabled)")];
-  controls.forEach(item => { item.disabled = true; });
   beginButton(button, label);
+  controls.forEach(item => { item.disabled = true; });
   return () => {
     updateCommandBusy = false;
-    controls.forEach(item => { if (item.isConnected) item.disabled = false; });
     endButton(button);
+    controls.forEach(item => { if (item.isConnected) item.disabled = false; });
   };
 }
 async function reviewFirmware(button) {
@@ -2939,8 +3442,55 @@ async function runUpdateAction(command, button, phase) {
     if (requestSequence === visit + 1) setStatus("[data-update-status]", actionError(error, copy("feedback.update")));
   } finally { finish(); }
 }
-async function probeNetwork(button) { beginButton(button, copy("network.feedback.testing")); setStatus("#network-action-status", copy("network.feedback.probing")); try { const result = await invokeBounded("get_network_protection", undefined, 9000); result.probe_feedback = copy("network.feedback.probeComplete"); pageCache.set("network", {data: result, loadedAt: Date.now()}); const frame = app.querySelector(".content-frame"); if (frame && currentPage === "network") { frame.innerHTML = renderContent("network", result); bindContent(); } } catch (error) { setStatus("#network-action-status", actionError(error, copy("network.feedback.probeAction"))); endButton(button); } }
-async function changeZone(target) { const buttons = [...app.querySelectorAll("[data-zone]")]; const button = buttons.find((item) => item.dataset.zone === target); buttons.forEach((item) => { item.disabled = true; }); beginButton(button, target === "trusted" ? copy("network.zone.trusting") : copy("network.zone.restoring")); setStatus("#network-action-status, #action-status", copy("network.zone.changing")); try { const network = await invokeBounded("get_network", undefined, 9000); if (!network.interface) throw new Error("No active connection is available."); const result = await invokeBounded("set_network_trust_zone", {interface: network.interface, target}, 15000); if (!result.ok) throw new Error(result.message || "The network zone could not be changed."); setStatus("#network-action-status, #action-status", copy("network.zone.updated")); await loadPage("network", {force: true}); } catch (error) { setStatus("#network-action-status, #action-status", actionError(error, copy("network.zone.action"))); buttons.forEach((item) => { item.disabled = false; }); endButton(button); } }
+async function probeNetwork(button) {
+  const visit = requestSequence;
+  beginButton(button, copy("network.feedback.testing"));
+  setStatus("#network-action-status", copy("network.feedback.probing"));
+  try {
+    const result = await invokeBounded("get_network_protection", undefined, 9000);
+    if (visit !== requestSequence || currentPage !== "network" || !button.isConnected) return;
+    result.probe_feedback = copy("network.feedback.probeComplete");
+    pageCache.set("network", {data:result, loadedAt:Date.now()});
+    armAssessment("network", result);
+    app.querySelector(".content-frame").innerHTML = renderContent("network", result);
+    bindContent();
+  } catch (error) {
+    if (!button.isConnected) return;
+    setStatus("#network-action-status", actionError(error, copy("network.feedback.probeAction")));
+    endButton(button);
+  }
+}
+async function changeZone(button) {
+  if (networkActionState.changingZone || !button.isConnected || currentPage !== "network") return;
+  const snapshot = button.closest("[data-zone-profile]")?.dataset;
+  const target = button.dataset.zone;
+  if (!snapshot?.zoneProfile || !snapshot.zoneInterface || !snapshot.expectedZone ||
+      !(networkEvidenceDeadline("network", pageCache.get("network")?.data) > Date.now())) {
+    await loadPage("network", {force: true});
+    return;
+  }
+  networkActionState.changingZone = true;
+  app.querySelectorAll("[data-zone]").forEach(item => { item.disabled = true; });
+  beginButton(button, target === "trusted" ? copy("network.zone.trusting") : copy("network.zone.restoring"));
+  setStatus("#network-action-status", copy("network.zone.changing"));
+  let feedback;
+  try {
+    const result = await invokeBounded("set_network_trust_zone", {
+      interface:snapshot.zoneInterface, profileUuid:snapshot.zoneProfile, expectedZone:snapshot.expectedZone, target
+    }, 50000);
+    if (result?.ok !== true) throw new Error(result?.message || copy("network.zone.action"));
+    feedback = copy("network.zone.updated");
+  } catch (error) {
+    feedback = actionError(error, copy("network.zone.action"));
+  } finally {
+    networkActionState.changingZone = false;
+  }
+  if (currentPage === "network") {
+    networkActionState.feedback = feedback;
+    await loadPage("network", {force: true});
+    networkActionState.feedback = "";
+  }
+}
 async function setNetworkRule(button) {
   const destinations = [];
   if (!button.dataset.networkDnsBypass && button.dataset.networkIp) destinations.push({kind: "ip", value: button.dataset.networkIp});
@@ -2978,6 +3528,8 @@ function privacyActionError(error, fallback) { const raw = String(error?.message
 async function setSensorStartNotifications(event) {
     const control = event.target;
     const desired = control.checked;
+    setStatus("[data-notification-preferences-status]", "");
+    control.setAttribute("aria-busy", "true");
     control.disabled = true;
     try {
       const value = await invokeBounded("set_sensor_start_notifications", {enabled: desired}, 5000);
@@ -2988,7 +3540,7 @@ async function setSensorStartNotifications(event) {
     } catch (_) {
       control.checked = !desired;
       setStatus("[data-notification-preferences-status]", copy("privacy.notifications.unavailable"));
-    } finally { control.disabled = false; }
+    } finally { control.disabled = false; control.removeAttribute("aria-busy"); }
 }
 
 function setPrivacyProfilePendingDom(profile) { const surface = app.querySelector("[data-privacy-profile-state]"); if (!surface) return; surface.dataset.profilePending = profile || ""; surface.setAttribute("aria-busy", profile ? "true" : "false"); }
@@ -3019,14 +3571,15 @@ async function changeProfile(profile, button) {
     if (privacyState.profilePending === null) endButton(button);
   }
 }
-async function changeSecureDnsMode(mode) {
-  const control = app.querySelector("[data-secure-dns-mode]");
+async function changeSecureDnsMode(mode, provider = false) {
+  const controls = [...app.querySelectorAll("[data-secure-dns-mode], [data-secure-dns-provider], [data-secure-dns-retry]")].filter(item => !item.disabled);
   const visit = requestSequence;
   const visible = () => currentPage === "network" && visit === requestSequence;
-  if (control) control.disabled = true;
+  controls.forEach(item => { item.disabled = true; });
   setStatus("#network-action-status", copy("network.dns.saving"));
   try {
-    const result = await invokeBounded("set_secure_dns_mode", {mode}, 12000);
+    const result = await invokeBounded(provider ? "set_secure_dns_provider" : "set_secure_dns_mode",
+      provider ? {provider: mode} : {mode}, 130000);
     if (!result.ok) throw new Error(result.detail || "DNS mode was refused.");
     if (!visible()) return;
     if (result.result?.degradation_reason === "ReconciliationPending") {
@@ -3040,9 +3593,12 @@ async function changeSecureDnsMode(mode) {
     }
     if (visible()) await loadPage("network", {force: true});
   } catch (error) {
+    controls.forEach(item => {
+      if (item.isConnected && item.tagName === "SELECT") item.selectedIndex = [...item.options].findIndex(option => option.defaultSelected);
+    });
     if (visible()) setStatus("#network-action-status", actionError(error, copy("network.dns.changeAction")));
   } finally {
-    if (control?.isConnected) control.disabled = false;
+    controls.forEach(item => { if (item.isConnected) item.disabled = false; });
   }
 }
 async function retrySecureDns() { const button = app.querySelector("[data-secure-dns-retry]"); beginButton(button, copy("network.dns.retrying")); setStatus("#network-action-status", copy("network.dns.retrying")); try { const result = await invokeBounded("retry_secure_dns", undefined, 12000); if (!result.ok) throw new Error(result.detail || "Secure DNS retry failed."); await loadPage("network", {force: true}); } catch (error) { setStatus("#network-action-status", actionError(error, copy("network.dns.retryAction"))); endButton(button); } }
@@ -3143,37 +3699,48 @@ async function createSanitizedCopy() {
   } finally { endFileContextAction(button); }
 }
 
-async function startFileSecurityScan(mode, path) {
+function beginScanChoice(control) {
+  const others = [...app.querySelectorAll(".file-scan-actions button:enabled, [data-file-recheck]:enabled")];
+  beginButton(control, control.querySelector(".action-label")?.textContent || copy("loading.status"));
+  others.forEach(item => { item.disabled = true; });
+  return () => {
+    endButton(control);
+    others.forEach(item => { if (item.isConnected) item.disabled = false; });
+  };
+}
+
+async function startFileSecurityScan(mode, path, control) {
   const visit = requestSequence;
-  if (fileSecurityState.starting || currentPage !== "files") return;
+  if (!control?.isConnected || control.disabled || fileSecurityState.starting || currentPage !== "files") return;
   if (mode === "SYSTEM" && !await confirmAction(copy("files.scanSystem"), copy("file.scan.confirm"), copy("files.scanSystem"))) return;
-  if (visit !== requestSequence || fileSecurityState.starting) return;
+  if (visit !== requestSequence || fileSecurityState.starting || !control.isConnected || control.disabled) return;
   fileSecurityState.starting = true;
-  const controls = app.querySelectorAll(".file-scan-actions button:not(:disabled)");
-  controls.forEach(button => { button.disabled = true; });
+  beginScanChoice(control);
+  setFileSecurityFeedback(copy("file.scan.starting"));
   try {
     const result = await invokeBounded("start_file_security_scan", {mode, paths: path ? [path] : []}, 15000);
-    if (visit !== requestSequence) return;
     if (!result?.operation_id) throw new Error(result?.detail || copy("file.scan.action"));
-    fileSecurityState.operationId = result.operation_id;
-    setFileSecurityFeedback(copy("file.feedback.scanStarted"));
-    startFileSecurityPolling();
-    await refreshFileSecurityOperation();
+    // The following read mounts the current operation and owns its poll.
+    // Starting a poll here would immediately invalidate it on navigation.
+    fileSecurityState.feedback = copy("file.feedback.scanStarted");
   } catch (error) {
-    if (visit === requestSequence) setFileSecurityFeedback(actionError(error, copy("file.scan.action")));
+    fileSecurityState.feedback = actionError(error, copy("file.scan.action"));
   } finally {
     fileSecurityState.starting = false;
     if (currentPage === "files" && !document.hidden) void loadPage("files", {force:true});
   }
 }
-async function pickAndStartFileSecurityScan(mode, directory) {
+async function pickAndStartFileSecurityScan(mode, directory, control) {
+  if (control.disabled || fileSecurityState.starting) return;
   const visit = requestSequence;
+  const finish = beginScanChoice(control);
+  let path;
   try {
-    const path = await invokeBounded("pick_file_security_source", {directory}, 300000);
-    if (visit === requestSequence && path) await startFileSecurityScan(mode, path);
+    path = await invokeBounded("pick_file_security_source", {directory}, 300000);
   } catch (error) {
     if (visit === requestSequence) setFileSecurityFeedback(actionError(error, copy("file.selection.action")));
-  }
+  } finally { finish(); }
+  if (visit === requestSequence && path && control.isConnected) await startFileSecurityScan(mode, path, control);
 }
 async function refreshFileSecurityOperation() {
   if (currentPage !== "files" || !fileSecurityState.operationId || fileSecurityState.requestBusy || document.hidden) return;
@@ -3184,10 +3751,31 @@ async function refreshFileSecurityOperation() {
     const result = await invokeBounded("get_file_security_scan_status", {operationId}, 10000);
     if (!isCurrent()) return;
     const operation = app.querySelector("#file-security-operation");
-    if (operation) { operation.innerHTML = fileSecurityOperationMarkup(result); bindFileSecurityOperation(); }
+    if (result?.operation_id !== operationId || !result.state) throw new Error("Unconfirmed scan status");
+    if (operation) {
+      // Keep focus, the progress animation and any pending cancel request
+      // intact while only the scan counters or phase change.
+      const current = operation.querySelector(".file-security-operation.is-active");
+      const template = document.createElement("template");
+      template.innerHTML = fileSecurityOperationMarkup(result);
+      const next = template.content.firstElementChild;
+      if (current?.dataset.fileOperation === operationId && next.classList.contains("is-active")) {
+        for (const selector of [".operation-heading", ".progress-block", ".file-operation-counts"]) {
+          const old = current.querySelector(selector), replacement = next.querySelector(selector);
+          if (!old.isEqualNode(replacement)) old.replaceWith(replacement);
+        }
+      } else {
+        operation.replaceChildren(next);
+        bindFileSecurityOperation();
+      }
+      if ([copy("file.scan.statusUnavailableCopy"), copy("file.feedback.scanStarted")].includes(fileSecurityState.feedback)) {
+        setFileSecurityFeedback("");
+      }
+    }
     const state = String(result?.state || "").toUpperCase();
     if (!["QUEUED", "SCANNING", "FINALIZING"].includes(state)) {
       stopFileSecurityPolling();
+      if (fileSecurityState.feedback === copy("file.feedback.cancelRequested")) setFileSecurityFeedback("");
       window.setTimeout(() => { if (isCurrent()) loadPage("files", {force: true}); }, 250);
     } else {
       // Scan progress is asynchronous and can be slow. Back off while it is
@@ -3225,27 +3813,63 @@ function stopFileSecurityPolling() {
   fileSecurityState.polling = null;
 }
 async function cancelFileSecurityScan(button) {
+  const visit = requestSequence;
+  const current = () => currentPage === "files" && visit === requestSequence &&
+    button.isConnected && fileSecurityState.operationId === button.dataset.fileScanCancel;
+  if (!current() || button.disabled) return;
   beginButton(button, copy("file.scan.cancelling"));
   try {
     const result = await invokeBounded("cancel_file_security_scan", {operationId: button.dataset.fileScanCancel}, 10000);
-    if (String(result?.state || "").toUpperCase() === "UNAVAILABLE") throw new Error(result.detail || "Scan cancellation is unavailable.");
+    if (!current()) return;
+    if (result?.operation_id !== button.dataset.fileScanCancel ||
+        !["QUEUED", "SCANNING", "FINALIZING", "CANCELLED"].includes(result?.state)) {
+      throw new Error(result?.detail || copy("file.action.notCompleted"));
+    }
     setFileSecurityFeedback(copy("file.feedback.cancelRequested"));
     await refreshFileSecurityOperation();
   } catch (error) {
-    setFileSecurityFeedback(actionError(error, copy("file.scan.cancellation")));
+    if (current()) setFileSecurityFeedback(actionError(error, copy("file.scan.cancellation")));
     endButton(button);
   }
 }
+async function reviewDetection(button) {
+  const {fileReview: detectionId, decision, digest, signature, source} = button.dataset;
+  const allow = decision === "ALLOW_24H";
+  const label = copy(allow ? "file.review.allow" : "file.review.revoke");
+  if (allow && !await confirmAction(label, copy("file.review.confirm"), label, true, [
+    [copy("file.review.path"), source], [copy("file.review.signature"), signature], ["SHA-256", digest]
+  ])) return;
+  if (!button.isConnected || currentPage !== "files") return;
+  beginButton(button, label);
+  try {
+    const result = await invokeBounded("review_file_security_detection", {detectionId, digest, decision}, 30000);
+    requireDetectionResult(result, detectionId, allow ? "ALLOWED" : "DETECTED");
+    setFileSecurityFeedback(copy(allow ? "file.review.until" : "file.review.revoked", {time: localizedTime(result.allowed_until)}));
+  } catch (error) {
+    setFileSecurityFeedback(actionError(error, label));
+  } finally {
+    endButton(button);
+    if (currentPage === "files") await loadPage("files", {force:true});
+  }
+}
+
+function requireDetectionResult(result, detectionId, expected) {
+  if (!detectionId || result?.detection_id !== detectionId || result.state !== expected) {
+    throw new Error(result?.detail || result?.last_error || copy("file.action.notCompleted"));
+  }
+}
+
 async function quarantineFileSecurityDetection(button) {
   beginButton(button, copy("file.quarantine.moving"));
   try {
     const result = await invokeBounded("quarantine_file_security_detection", {detectionId: button.dataset.fileQuarantine}, 30000);
-    if (result?.state === "QUARANTINE_FAILED") throw new Error(result.detail || "Quarantine failed.");
+    requireDetectionResult(result, button.dataset.fileQuarantine, "QUARANTINED");
     setFileSecurityFeedback(copy("file.feedback.quarantined"));
-    await loadPage("files", {force: true});
   } catch (error) {
     setFileSecurityFeedback(actionError(error, copy("file.quarantine.action")));
+  } finally {
     endButton(button);
+    if (currentPage === "files") await loadPage("files", {force: true});
   }
 }
 async function restoreFileSecurityDetection(button) {
@@ -3253,12 +3877,13 @@ async function restoreFileSecurityDetection(button) {
   beginButton(button, copy("file.restore.working"));
   try {
     const result = await invokeBounded("restore_file_security_detection", {detectionId: button.dataset.fileRestore, destination: null}, 30000);
-    if (result?.state === "RESTORE_FAILED") throw new Error(result.detail || "Restore failed.");
+    requireDetectionResult(result, button.dataset.fileRestore, "RESTORED");
     setFileSecurityFeedback(copy("file.feedback.restored", {path: result?.staging_path || result?.restore_staging_path || copy("ui.unavailable")}));
-    await loadPage("files", {force: true});
   } catch (error) {
     setFileSecurityFeedback(actionError(error, copy("file.restore.action")));
+  } finally {
     endButton(button);
+    if (currentPage === "files") await loadPage("files", {force: true});
   }
 }
 async function deleteFileSecurityDetection(button) {
@@ -3266,12 +3891,13 @@ async function deleteFileSecurityDetection(button) {
   beginButton(button, copy("file.delete.working"));
   try {
     const result = await invokeBounded("delete_file_security_detection", {detectionId: button.dataset.fileDelete}, 30000);
-    if (result?.state === "DELETE_FAILED") throw new Error(result.detail || "Permanent deletion failed.");
+    requireDetectionResult(result, button.dataset.fileDelete, "DELETED");
     setFileSecurityFeedback(copy("file.feedback.deleted"));
-    await loadPage("files", {force: true});
   } catch (error) {
     setFileSecurityFeedback(actionError(error, copy("file.delete.action")));
+  } finally {
     endButton(button);
+    if (currentPage === "files") await loadPage("files", {force: true});
   }
 }
 
@@ -3283,13 +3909,15 @@ function followSecurityNavigation(raw) {
   if (navigationInFlight?.raw === raw) return navigationInFlight.promise;
   const work = (async () => {
     const [requestedPage, reference] = String(raw).split("|", 2);
-    const page = normalizePage(requestedPage);
+    // Incident links use the complete retained case, even if a connection
+    // has left the live Activity window or the user paused its display.
+    const page = requestedPage === "activity" && reference ? "history" : normalizePage(requestedPage);
     if (!pages.includes(page)) return;
     if (page === "protected-data" && reference && !/^resource_[0-9a-f]{64}$/.test(reference)) return;
     focusedThreatEventId = page === "threats" ? String(reference || "") : "";
     if (["history","activity"].includes(page)) {
       if(reference && !/^incident-[a-f0-9]{24}$/.test(reference)) return;
-      behavioral.focus(reference || "");
+      securityHistory.focusIncident(reference || "");
     }
     await loadPage(page, {force: ["threats", "protected-data", "history", "activity"].includes(page)});
     if (page === "protected-data" && reference && currentPage === page) {
@@ -3347,7 +3975,7 @@ function handleVisibilityChange() {
 function bindStateEvents() {
   if (eventsBound || !window.__TAURI__?.event?.listen) return;
   eventsBound = true;
-  window.__TAURI__.event.listen("security-state-changed", () => { if (!document.hidden && currentPage !== "updates") { if (currentPage === "privacy" && (privacyState.profilePending || privacyState.localActionPending)) return; currentPage === "activity" ? refreshNetworkActivity() : loadPage(currentPage, {force: true}); } });
+  window.__TAURI__.event.listen("security-state-changed", () => { if (!document.hidden && currentPage !== "updates") { if (currentPage === "network" && networkActionState.changingZone) return; if (currentPage === "privacy" && (privacyState.profilePending || privacyState.localActionPending)) return; currentPage === "activity" ? refreshNetworkActivity() : loadPage(currentPage, {force: true}); } });
   window.__TAURI__.event.listen("security-navigation", ({payload}) => {
     followSecurityNavigation(payload).catch(() => {});
   });
@@ -3365,7 +3993,7 @@ const securityHistory = window.GREYWARD_SECURITY_HISTORY.create({request: invoke
     return {applications: Object.fromEntries((liveApps?.applications || []).map(item => [item.record.identity.installation_ref, item.record.identity.display_name])),
       resources: Object.fromEntries((liveResources?.resources || []).map(item => [item.resource_ref, item.label]))};
   }});
-const applicationView = window.GREYWARD_APPLICATION_VIEW.create({esc, copy, icon, live: applicationSecurity.live, time: localizedTime, eventRow: securityHistory.row});
+const applicationView = window.GREYWARD_APPLICATION_VIEW.create({esc, copy, icon, live: applicationSecurity.live, locksCurrent: applicationSecurity.locksCurrent, time: localizedTime, eventRow: securityHistory.row});
 bindStateEvents();
 // A segment is a pointer shortcut to its labelled, keyboard-accessible row.
 // Resolve the current row on every event as live evidence can replace both.
@@ -3447,7 +4075,8 @@ function captureViewState() {
   const frame = app.querySelector(".content-frame");
   const active = document.activeElement;
   return {
-    open: [...(frame?.querySelectorAll("details[open]") || [])].map(disclosureKey),
+    open: new Set([...(frame?.querySelectorAll("details[open]") || [])].map(disclosureKey)),
+    closedPages: new Set([...(frame?.querySelectorAll("details.package-group:not([open])") || [])].map(disclosureKey)),
     focus: frame?.contains(active) ? viewControlKey(active) : null,
     summary: frame?.contains(active) && active.localName === "summary" ? disclosureKey(active.parentElement) : null,
   };
@@ -3455,9 +4084,14 @@ function captureViewState() {
 function restoreViewState(state) {
   const frame = app.querySelector(".content-frame");
   if (!frame || !state) return;
-  for (const details of frame.querySelectorAll("details")) {
-    if (state.open.includes(disclosureKey(details))) details.open = true;
-    if (!document.querySelector("dialog[open]") && state.summary === disclosureKey(details)) details.querySelector("summary")?.focus({preventScroll: true});
+  const canFocus = !document.querySelector("dialog[open]");
+  if (state.open.size || state.closedPages.size || state.summary) {
+    for (const details of frame.querySelectorAll("details")) {
+      const key = disclosureKey(details);
+      if (state.open.has(key)) details.open = true;
+      else if (state.closedPages.has(key)) details.open = false;
+      if (canFocus && state.summary === key) details.querySelector("summary")?.focus({preventScroll: true});
+    }
   }
-  if (state.focus && !document.querySelector("dialog[open]")) frame.querySelector(state.focus)?.focus({preventScroll: true});
+  if (canFocus && state.focus) frame.querySelector(state.focus)?.focus({preventScroll: true});
 }

@@ -43,11 +43,14 @@ def run(command, *, timeout, extra_env=None):
     """Run a fixed native-provider operation without polluting the event stream."""
     command_env = env.copy()
     command_env.update(extra_env or {})
-    result = subprocess.run(command, env=command_env, capture_output=True, text=True, check=False, timeout=timeout)
-    if result.stdout:
-        print(result.stdout, end="", file=sys.stderr)
-    if result.stderr:
-        print(result.stderr, end="", file=sys.stderr)
+    result = subprocess.run(command, env=command_env, capture_output=True, text=True,
+                            errors="replace", check=False, timeout=timeout)
+    # The worker inherits a single socket for stdout and stderr. Never let
+    # native progress, repository text or diagnostics become protocol events.
+    if result.returncode:
+        for line in (result.stdout[-2048:] + "\n" + result.stderr[-2048:]).splitlines()[-8:]:
+            if line.strip():
+                print("Provider: " + line[:480], file=sys.stderr, flush=True)
     return result
 
 
@@ -74,11 +77,26 @@ def validate_driver_packages(packages):
     return list(dict.fromkeys(packages))
 
 
-def offline_restart_is_scheduled():
+def offline_restart_is_scheduled(operation_id):
+    from greyward_security_context.offline_integrity import confirm_schedule
     try:
-        return SYSTEM_UPDATE_LINK.is_symlink() and SYSTEM_UPDATE_LINK.resolve(strict=False) == OFFLINE_DIR
-    except OSError:
-        return False
+        marker = confirm_schedule(operation_id, SYSTEM_UPDATE_LINK)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    from greyward_security_context.update_center import publish_schedule
+    try:
+        publish_schedule(operation_id, marker)
+    except (OSError, ValueError):
+        # The durable native claim already exists. Never rollback or replay
+        # the update just because sessions cannot discover it automatically.
+        print("Update armed but session handoff unavailable.", file=sys.stderr, flush=True)
+    return marker
+
+
+def update_claimed():
+    sys.path.insert(0, "/usr/lib/greyward-security-context")
+    from greyward_security_context.update_center import boot_claimed
+    return boot_claimed(SYSTEM_UPDATE_LINK)
 
 
 def load_recovery_create():
@@ -87,6 +105,25 @@ def load_recovery_create():
             sys.path.insert(0, str(path))
     from greyward_security_context.recovery import create
     return create
+
+
+# DNF5 retries metalink lookups independently of its RPM retry setting.
+# Bound the metadata-only step. Do not apply a short deadline to real downloads.
+METADATA_TIMEOUT = 120
+TRANSFER_OPTIONS = ["--setopt=timeout=12", "--setopt=retries=2"]
+
+
+def repository_problem():
+    emit("phase", phase="RESOLVING", message="Checking system repositories before downloading updates.")
+    try:
+        # Use the configured sources (including local mirrors), proxy, TLS and
+        # normal expiry rules. No external connectivity-test dependency.
+        result = run([DNF, "makecache", "--assumeyes", *TRANSFER_OPTIONS], timeout=METADATA_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return "System repositories did not respond within two minutes. Check the network or VPN and retry. No restart scheduled."
+    if result.returncode and not optional_repo_failure(result):
+        return "System repositories could not be refreshed. Check the network and repository settings, then retry. No restart scheduled."
+    return None
 
 
 def prepare_dnf(driver_packages, operation_id):
@@ -107,7 +144,7 @@ def prepare_dnf(driver_packages, operation_id):
         ]
     else:
         command = [DNF, "upgrade", "--offline", "--assumeyes"]
-    command.extend([offline_comment_option(operation_id), *policy_options])
+    command.extend([offline_comment_option(operation_id), *policy_options, *TRANSFER_OPTIONS])
     deadline = time.monotonic() + PROVIDER_TIMEOUT
     result = run(command, timeout=PROVIDER_TIMEOUT)
     optional_repo_skipped = False
@@ -117,24 +154,75 @@ def prepare_dnf(driver_packages, operation_id):
             result = run([*command, f"--disablerepo={OPTIONAL_REPO}"], timeout=remaining)
             optional_repo_skipped = result.returncode == 0
     if result.returncode != 0:
-        return result.returncode, optional_repo_skipped
+        return result.returncode, optional_repo_skipped, None
 
+    emit("phase", phase="VERIFYING", message="Verifying the downloaded packages and offline transaction.")
     status = run([DNF, "offline-upgrade", "status"], timeout=120)
     if status.returncode != 0:
-        return status.returncode, optional_repo_skipped
+        return status.returncode, optional_repo_skipped, None
+
+    from greyward_security_context import offline_integrity
+    try:
+        offline_integrity.prepare(operation_id)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+        emit("provider", provider="DNF5", state="DEGRADED",
+             reason="The stored update or a package signature could not be verified. No restart scheduled.")
+        return 1, optional_repo_skipped, None
 
     # The Update Center owns the visible restart action.  Ask DNF5 to create
     # /system-update now, while this one authenticated helper is still active,
     # but explicitly suppress its immediate reboot.  A later logind reboot can
     # then enter the prepared offline transaction without another password.
+    emit("phase", phase="PREPARING_RESTART", message="Scheduling the verified update for the next restart.")
     scheduled = run(
         [DNF, "offline", "reboot", "--assumeyes"],
         timeout=120,
         extra_env={"DNF_SYSTEM_UPGRADE_NO_REBOOT": "1"},
     )
-    if scheduled.returncode != 0 or not offline_restart_is_scheduled():
-        return scheduled.returncode or 1, optional_repo_skipped
-    return 0, optional_repo_skipped
+    marker = offline_restart_is_scheduled(operation_id) if scheduled.returncode == 0 else None
+    if not marker:
+        return scheduled.returncode or 1, optional_repo_skipped, None
+    return 0, optional_repo_skipped, marker
+
+
+def yield_packagekit():
+    """Called under PREPARATION_LOCK, paired with the packagekit.service condition.
+
+    An idle PackageKit daemon may invalidate DNF's offline symlink on cache
+    refresh. Ask it to exit voluntarily. Never stop a running transaction.
+    """
+    if not Path("/usr/lib/systemd/system/packagekit.service").is_file():
+        return
+    guard = "/usr/lib/systemd/system/packagekit.service.d/60-greyward-offline.conf"
+    def status():
+        data = subprocess.check_output(
+            ["/usr/bin/systemctl", "show", "packagekit.service",
+             "-p", "ActiveState", "-p", "NeedDaemonReload", "-p", "DropInPaths", "-p", "LoadState"],
+            text=True, timeout=5, env=env)
+        unit = dict(line.split("=", 1) for line in data.splitlines() if "=" in line)
+        if unit.get("LoadState") == "masked" and unit.get("ActiveState") == "inactive":
+            return "inactive"
+        if (unit.get("NeedDaemonReload") != "no"
+                or guard not in unit.get("DropInPaths", "").split()):
+            raise RuntimeError("The offline update guard is not loaded. Refresh system units before retrying.")
+        return unit.get("ActiveState")
+
+    state = status()
+    if state in ("inactive", "failed"):
+        return
+    if state == "active":
+        command = ["/usr/bin/busctl", "--auto-start=no", "--timeout=4s", "call",
+                   "org.freedesktop.PackageKit", "/org/freedesktop/PackageKit",
+                   "org.freedesktop.PackageKit"]
+        reply = subprocess.run([*command, "GetTransactionList"], capture_output=True, text=True,
+                               timeout=5, env=env)
+        if reply.returncode == 0 and reply.stdout.split() == ["ao", "0"]:
+            subprocess.run([*command, "SuggestDaemonQuit"], capture_output=True, timeout=5, env=env)
+    for _ in range(20):
+        if status() in ("inactive", "failed"):
+            return
+        time.sleep(0.25)
+    raise RuntimeError("PackageKit is busy. Finish the other software operation and try the update again.")
 
 
 def apply(args):
@@ -150,32 +238,55 @@ def apply(args):
     recovery_point = None
     optional_repo_skipped = False
     restart_marker = None
+    issue = None
     if args.system:
-        if SYSTEM_UPDATE_LINK.exists() or SYSTEM_UPDATE_LINK.is_symlink():
+        if update_claimed():
             raise RuntimeError("An offline update is already scheduled. Restart or cancel it first.")
+        issue = repository_problem()
+    if args.system and not issue and driver_packages:
+        # The session chooses from its snapshot. The root service independently
+        # confirms the same packages still match unbound hardware after refresh.
+        from greyward_security_context.update_center import essential_driver_package_names
+        if not set(driver_packages).issubset(essential_driver_package_names()):
+            issue = "Hardware or driver availability changed. Check for updates again."
+    if issue:
+        results.append({"provider": "DNF5", "state": "DEGRADED", "reason": issue})
+        emit("provider", **results[-1])
+    elif args.system:
         emit("phase", phase="CHECKPOINTING", message="Creating a local recovery point before the system update.")
         recovery_point = load_recovery_create()("pre-update", args.operation_id)
         if not recovery_point.get("id") or recovery_point.get("status") != "valid":
             raise RuntimeError("The recovery helper did not create a valid safety point.")
         emit("recovery", recovery_point={"id": recovery_point["id"], "status": recovery_point["status"]})
-        emit("phase", phase="PREPARING_RESTART", message="Downloading and preparing the system update for the next restart.")
-        returncode, optional_repo_skipped = prepare_dnf(driver_packages, args.operation_id)
+        emit("phase", phase="DOWNLOADING", message="Downloading system packages. No restart has been scheduled yet.")
+        # Do not replace another updater's claim while creating the checkpoint.
+        if update_claimed():
+            raise RuntimeError("An offline update was scheduled while preparing the recovery point.")
+        returncode, optional_repo_skipped, restart_marker = prepare_dnf(driver_packages, args.operation_id)
         if returncode != 0:
-            emit("provider", provider="DNF5", state="DEGRADED", reason="DNF5 could not prepare the offline update.")
-            return returncode
-        from greyward_security_context.update_center import offline_marker_identity
-        restart_marker = offline_marker_identity(SYSTEM_UPDATE_LINK, OFFLINE_DIR)
-        if restart_marker is None:
-            emit("provider", provider="DNF5", state="DEGRADED", reason="The prepared offline restart marker is unavailable.")
-            return 1
-        results.append({"provider": "DNF5", "state": "SUCCESS", "reason": "The native offline system update is prepared."})
-        emit("provider", **results[-1])
+            results.append({"provider": "DNF5", "state": "DEGRADED",
+                            "reason": "DNF5 could not prepare the offline update."})
+            emit("provider", **results[-1])
+            if update_claimed():
+                return returncode
+            restart_marker = None
+        else:
+            from greyward_security_context.update_center import offline_marker_identity
+            if not restart_marker or restart_marker != offline_marker_identity(SYSTEM_UPDATE_LINK, OFFLINE_DIR):
+                emit("provider", provider="DNF5", state="DEGRADED", reason="The prepared offline restart marker is unavailable.")
+                return 1
+            results.append({"provider": "DNF5", "state": "SUCCESS", "reason": "The native offline system update is prepared."})
+            emit("provider", **results[-1], restart_marker=restart_marker)
 
     if args.system_flatpak:
         emit("phase", phase="UPDATING_APPLICATIONS", message="Updating system applications through Flatpak.")
-        result = run([FLATPAK, "update", "--system", "--noninteractive"], timeout=PROVIDER_TIMEOUT)
-        state = "SUCCESS" if result.returncode == 0 else "DEGRADED"
-        reason = "System applications were updated through Flatpak." if result.returncode == 0 else "System Flatpak reported a failure."
+        try:
+            result = run([FLATPAK, "update", "--system", "--noninteractive"], timeout=PROVIDER_TIMEOUT)
+            state = "SUCCESS" if result.returncode == 0 else "DEGRADED"
+            reason = "System applications were updated through Flatpak." if result.returncode == 0 else "System Flatpak reported a failure."
+        except (OSError, subprocess.SubprocessError, UnicodeError):
+            state = "DEGRADED"
+            reason = "System Flatpak could not finish. Check application updates again."
         results.append({"provider": "Flatpak (system)", "state": state, "reason": reason})
         emit("provider", **results[-1])
 
@@ -226,7 +337,7 @@ def privileged_worker(args):
             except BlockingIOError as error:
                 raise RuntimeError("Another privileged update is in progress.") from error
             if args.command == "firmware":
-                if SYSTEM_UPDATE_LINK.exists() or SYSTEM_UPDATE_LINK.is_symlink():
+                if update_claimed():
                     raise RuntimeError("Restart to finish the prepared system update first.")
                 sys.path.insert(0, "/usr/lib/greyward-security-context")
                 from greyward_security_context.firmware_update import install
@@ -235,6 +346,8 @@ def privileged_worker(args):
                 emit("provider", **result)
                 emit("complete", provider_results=[result])
                 return 0
+            if args.system and not update_claimed():
+                yield_packagekit()
             return apply(args)
     command = [args.command, "--operation-id", args.operation_id]
     if args.command == "apply":
@@ -285,11 +398,20 @@ def main(argv=None, *, from_socket=False):
         if len(payload) > 16384 or not payload.endswith(b'\n'):
             raise ValueError("Invalid update request size")
         request = json.loads(payload)
-        if (not isinstance(request, list) or not request or request[0] not in ('apply', 'check', 'firmware')
+        if (not isinstance(request, list) or not request or request[0] not in ('apply', 'check', 'firmware', 'recovery')
                 or len(request) > 72 or any(not isinstance(v, str) or len(v) > 240 for v in request)
                 or '--worker' in request):
             raise ValueError("Invalid update worker request")
-        status = main([*request, '--worker'], from_socket=True)
+        if request[0] == 'recovery':
+            # Reuse the root-only, single-request channel after Polkit. Validate
+            # again here and retain the recovery manager's own snapshot lock.
+            sys.path.insert(0, "/usr/lib/greyward-security-context")
+            from greyward_security_context.recovery import desktop_request, command_line
+            if not desktop_request(request[1:]):
+                raise RuntimeError("Invalid recovery request")
+            status = command_line(request[1:])
+        else:
+            status = main([*request, '--worker'], from_socket=True)
         emit('worker_exit', status=status)
         return status
     parser = argparse.ArgumentParser(description="GREYWARD fixed native-provider update transaction")
@@ -312,7 +434,7 @@ def main(argv=None, *, from_socket=False):
     try:
         return privileged_worker(args)
     except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as error:
-        print(str(error), file=sys.stderr)
+        print("Update failed: " + " ".join(str(error).splitlines())[:1000], file=sys.stderr)
         return 1
 
 

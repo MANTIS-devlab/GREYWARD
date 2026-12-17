@@ -233,7 +233,7 @@ impl DevelopmentWorkflow {
             "grants": grants,
             "capabilities": {
                 "isolation": crate::isolated_launch::available(&self.binding, actor),
-                "policy_changes": !self.binding.isolation_only && self.actor_check(actor).is_ok()
+                "policy_changes": self.binding.supports_policy_expansion() && self.actor_check(actor).is_ok()
             }
         }))
         .map_err(|_| WorkflowError::Unavailable)
@@ -308,6 +308,9 @@ impl DevelopmentWorkflow {
         label: String,
         revision: u64,
     ) -> Result<WorkflowPreview, WorkflowError> {
+        if !self.binding.supports_policy_expansion() {
+            return Err(WorkflowError::Unavailable);
+        }
         self.actor_check(actor)?;
         self.expire();
         let lease = self.lease(revision)?;
@@ -380,6 +383,9 @@ impl DevelopmentWorkflow {
         resources: Vec<SecurityReference>,
         revision: u64,
     ) -> Result<WorkflowPreview, WorkflowError> {
+        if !self.binding.supports_policy_expansion() {
+            return Err(WorkflowError::Unavailable);
+        }
         self.actor_check(actor)?;
         self.expire();
         let lease = self.lease(revision)?;
@@ -533,6 +539,11 @@ impl DevelopmentWorkflow {
             .pending
             .remove(operation)
             .ok_or(WorkflowError::Unavailable)?;
+        if !matches!(pending.change, Change::Revocation { .. })
+            && !self.binding.supports_policy_expansion()
+        {
+            return Err(WorkflowError::Unavailable);
+        }
         let revision = self.store.desired_policy()?.revision;
         if let Some(generation) = &pending.generation {
             self.table()?.begin(

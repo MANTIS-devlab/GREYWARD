@@ -43,8 +43,7 @@ class UsbGuardSessionActionTests(unittest.TestCase):
         result = request_trust('a' * 32, 'once', adapter)
 
         self.assertEqual(result, {'ok': True, 'state': 'COMPLETE', 'detail': 'Allowed until disconnected.'})
-        adapter.allow_once.assert_called_once_with('7')
-        adapter.always_allow.assert_not_called()
+        adapter.approve.assert_called_once_with('a' * 32, '7', False)
 
     def test_always_requires_stable_identity_and_confirms_persistent_rule(self):
         adapter = Mock()
@@ -54,8 +53,7 @@ class UsbGuardSessionActionTests(unittest.TestCase):
 
         self.assertTrue(result['ok'])
         self.assertEqual(result['state'], 'COMPLETE')
-        adapter.always_allow.assert_called_once_with('7')
-        adapter.allow_once.assert_not_called()
+        adapter.approve.assert_called_once_with('a' * 32, '7', True)
 
     def test_always_refuses_unstable_identity_before_mutation(self):
         adapter = Mock()
@@ -65,7 +63,7 @@ class UsbGuardSessionActionTests(unittest.TestCase):
 
         self.assertFalse(result['ok'])
         self.assertEqual(result['state'], 'REFUSED')
-        adapter.always_allow.assert_not_called()
+        adapter.approve.assert_not_called()
 
     def test_invalid_or_stale_requests_do_not_change_usbguard_policy(self):
         adapter = Mock()
@@ -73,7 +71,7 @@ class UsbGuardSessionActionTests(unittest.TestCase):
         self.assertEqual(request_trust('a' * 32, 'shell', adapter)['state'], 'INVALID')
         adapter.list_devices.return_value = []
         self.assertEqual(request_trust('a' * 32, 'once', adapter)['state'], 'REMOVED')
-        adapter.allow_once.assert_not_called()
+        adapter.approve.assert_not_called()
 
     def test_controller_and_changed_device_are_not_approved(self):
         adapter = Mock()
@@ -82,7 +80,7 @@ class UsbGuardSessionActionTests(unittest.TestCase):
         adapter.list_devices.side_effect = [[self.device()], [self.device(state='ALLOW', authorized=True,
                                                                            identity_metadata={'stable_id': 'changed'})]]
         self.assertEqual(request_trust('a' * 32, 'once', adapter)['state'], 'REMOVED')
-        adapter.allow_once.assert_called_once_with('7')
+        adapter.approve.assert_called_once_with('a' * 32, '7', False)
 
     def test_live_usbguard_host_and_external_hub_rules_are_distinguished(self):
         host = parse_rule('allow id 1d6b:0002 serial "0000:05:00.3" name "xHCI Host Controller" '

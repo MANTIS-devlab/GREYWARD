@@ -150,6 +150,15 @@ ShellRoot {
 }
 '''
 
+def install_plugins(tree):
+    session = ROOT / 'environment/session'
+    plugins = tree / 'PLUGINS/GreywardCandidate'
+    shutil.copytree(session / 'dms-2.0-plugins', plugins)
+    if os.environ.get('GREYWARD_DMS_FEDORA') == '45':
+        shutil.copytree(session / 'dms-fedora45-plugins', plugins, dirs_exist_ok=True)
+    return plugins
+
+
 @unittest.skipUnless(os.name == 'posix' and os.environ.get('GREYWARD_DMS20_SHELL'), 'explicit Linux DMS 2.0 candidate')
 class Dms20Plugins(unittest.TestCase):
     def test_card_colors_require_fresh_scoped_evidence_and_fit_compact_sizes(self):
@@ -160,6 +169,7 @@ import qs.DCommon.Common as DC
 import "PLUGINS/GreywardCandidate/greywardSecure" as Security
 ShellRoot {
  id: root
+ readonly property bool checkOverlay: @@CHECK_OVERLAY@@
  property int phase: 0
  property var healthy: ({posture:"PROTECTED",severity:"INFO",label:"Protected",reason:"Synthetic protection is operating.",details:[{label:"Firewall",value:"Secure"},{label:"Network protection",value:"Healthy"},{label:"Secure DNS",value:"Encrypted"},{label:"Device protection",value:"Secure"}],activity:[],notification_items:[]})
  Component.onCompleted: { DC.Style.theme=Theme; DC.Style.settings=SettingsData; DC.I18n.backend=I18n; }
@@ -179,6 +189,7 @@ ShellRoot {
    client.presentation=Object.assign({},root.healthy,{severity:"CRITICAL",notification_items:[{route:"devices",severity:"CRITICAL"}]});
   } else if (phase===2) {
    if (protection.stateTone!=="critical" || network.stateTone!=="positive") { Qt.exit(32); return; }
+   if (checkOverlay && protection.value==="Protected") { Qt.exit(38); return; }
    client.presentation=Object.assign({},root.healthy,{details:[{label:"Firewall",value:"Secure"},{label:"Network protection",value:"Operating"},{label:"Secure DNS",value:"Vpnowned"}],notification_items:[{route:"network",severity:"INFO",detail:"Synthetic VPN information"}]});
   } else if (phase===3) {
    if (network.stateTone!=="positive" || network.value!=="Protection active" || network.detail!=="VPN active" || network.rows[2].label!=="VPN") { Qt.exit(37); return; }
@@ -203,10 +214,11 @@ ShellRoot {
  Timer { interval:6000; running:true; onTriggered:Qt.exit(2) }
 }
 '''
+        harness = harness.replace('@@CHECK_OVERLAY@@', json.dumps(os.environ.get('GREYWARD_DMS_FEDORA') == '45'))
         with tempfile.TemporaryDirectory(prefix='gw-status-cards-') as temporary:
             tree = Path(temporary) / 'shell'
             shutil.copytree(os.environ['GREYWARD_DMS20_SHELL'], tree)
-            shutil.copytree(ROOT / 'environment/session/dms-2.0-plugins', tree / 'PLUGINS/GreywardCandidate')
+            install_plugins(tree)
             result = focus.AuthenticationInputFocus.run_shell(self, tree, harness)
             self.assertEqual(result.returncode, 0, result.stdout)
             self.assertIn('STATUS_COLORS_FRESHNESS_RELAYOUT_PASSED', result.stdout)
@@ -216,7 +228,7 @@ ShellRoot {
         with tempfile.TemporaryDirectory(prefix='gw-plugin-source-') as temporary:
             tree = Path(temporary) / 'shell'
             shutil.copytree(os.environ['GREYWARD_DMS20_SHELL'], tree)
-            shutil.copytree(ROOT / 'environment/session/dms-2.0-plugins', tree / 'PLUGINS/GreywardCandidate')
+            install_plugins(tree)
             result = focus.AuthenticationInputFocus.run_shell(self, tree, HARNESS)
             self.assertEqual(result.returncode, 0, result.stdout)
             self.assertIn('SHARED_SECURITY_CLIENT_PASSED', result.stdout)
@@ -273,7 +285,7 @@ ShellRoot {
         with tempfile.TemporaryDirectory(prefix='gw-fallback-') as temporary:
             tree = Path(temporary) / 'shell'
             shutil.copytree(os.environ['GREYWARD_DMS20_SHELL'], tree)
-            shutil.copytree(ROOT / 'environment/session/dms-2.0-plugins', tree / 'PLUGINS/GreywardCandidate')
+            install_plugins(tree)
             result = focus.AuthenticationInputFocus.run_shell(self, tree, harness)
             self.assertEqual(result.returncode, 0, result.stdout)
             self.assertIn('BOUNDED_AGGREGATE_FALLBACK_PASSED', result.stdout)
@@ -313,14 +325,13 @@ ShellRoot {
             self.assertNotRegex(result.stdout, r'ReferenceError|TypeError|Cannot assign|Binding loop|Cannot override')
 
     def test_actual_loader_resolves_preset_cards_tab_launcher_and_single_daemon_after_reload(self):
-        plugins = ROOT / 'environment/session/dms-2.0-plugins'
-        manifests = [json.loads(p.read_text(encoding='utf-8')) for p in sorted(plugins.glob('*/plugin.json'))]
-        preset = json.loads((ROOT / 'environment/session/dms-2.0-defaults/experience.json').read_text(encoding='utf-8'))
-        harness = REGISTERED_HARNESS.replace('@@MANIFESTS@@', json.dumps(manifests)).replace('@@PRESET@@', json.dumps(preset))
         with tempfile.TemporaryDirectory(prefix='gw-native-plugins-') as temporary:
             tree = Path(temporary) / 'shell'
             shutil.copytree(os.environ['GREYWARD_DMS20_SHELL'], tree)
-            shutil.copytree(plugins, tree / 'PLUGINS/GreywardCandidate')
+            plugins = install_plugins(tree)
+            manifests = [json.loads(p.read_text(encoding='utf-8')) for p in sorted(plugins.glob('*/plugin.json'))]
+            preset = json.loads((ROOT / 'environment/session/dms-2.0-defaults/experience.json').read_text(encoding='utf-8'))
+            harness = REGISTERED_HARNESS.replace('@@MANIFESTS@@', json.dumps(manifests)).replace('@@PRESET@@', json.dumps(preset))
             result = focus.AuthenticationInputFocus.run_shell(self, tree, harness)
             self.assertEqual(result.returncode, 0, result.stdout)
             self.assertIn('NATIVE_PLUGIN_REGISTRATION_PRESET_RELOAD_PASSED', result.stdout)

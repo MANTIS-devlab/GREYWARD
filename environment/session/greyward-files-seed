@@ -50,6 +50,51 @@ def seed_managed(destination, content, previous=None, backup_suffix=".pre-dms20"
         Path(temporary).unlink(missing_ok=True)
 
 
+def strata_defaults(template):
+    """Fit the initial global view to the smallest enabled logical screen."""
+    if not os.environ.get('WAYLAND_DISPLAY'):
+        return template
+    import json
+    import math
+    import re
+    import subprocess
+    try:
+        # Never pass the application's preconnected Wayland socket to a probe.
+        env = os.environ.copy()
+        env.pop('WAYLAND_SOCKET', None)
+        raw = subprocess.run(['/usr/bin/wlr-randr', '--json'], env=env, check=True,
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             timeout=0.6).stdout
+        if len(raw) > 256 * 1024:
+            return template
+        edges = []
+        for output in json.loads(raw):
+            if output.get('enabled') is not True:
+                continue
+            scale = output['scale']
+            if type(scale) not in (int, float) or not math.isfinite(scale) or scale <= 0:
+                continue
+            for mode in output['modes']:
+                if mode.get('current') is not True:
+                    continue
+                width, height = mode['width'], mode['height']
+                if type(width) is int and type(height) is int and min(width, height) > 0:
+                    edges.append(round(min(width, height) / scale))
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError,
+            AttributeError, OverflowError, RecursionError):
+        return template
+    edge = min(edges, default=1080)
+    if edge >= 1080:
+        return template
+    icons, text = (56, 14) if edge >= 900 else (48, 13)
+    for key, limit in ((b'icons_thumbnail_size', icons), (b'text_size', text)):
+        # Cap only these two values. Keep smaller future defaults and all
+        # other template bytes (including comments and ordering) intact.
+        template = re.sub(rb'(?m)^(' + key + rb'\s*=\s*)(\d+)\b',
+                          lambda m: m[1] + b'%d' % min(limit, int(m[2])), template)
+    return template
+
+
 def main():
     import pwd
     if os.getuid() == 0 or sys.argv[1:] not in (['strata'], ['desktop']):
@@ -64,8 +109,9 @@ def main():
         seed_managed(config / 'strata/themes/greyward-obsidian.toml',
                    (ASSETS / 'obsidian.toml').read_bytes(), PREVIOUS_OBSIDIAN)
         seed_managed(config / 'strata/themes/greyward-silver.toml', (ASSETS / 'silver.toml').read_bytes())
-        seed(config / 'strata/settings.toml',
-             b'mode = "theme"\ntheme = "greyward-obsidian"\nelement_glow = false\n')
+        settings = config / 'strata/settings.toml'
+        if not settings.exists():
+            seed(settings, strata_defaults((ASSETS / 'strata-settings.toml').read_bytes()))
         # Native literal-argv actions need no Rust fork or polling provider.
         # Existing user edits/disabled choices remain authoritative.
         for identifier in ('greyward-safe-open', 'greyward-scan', 'greyward-security-context'):

@@ -22,6 +22,7 @@ greyward-security-context|/usr/libexec/greyward-clamav-scan
 greyward-security-context|/usr/lib/greyward-security-context/greyward_security_context/arrival_scanner.py
 greyward-security-context|/usr/lib/greyward-security-context/greyward_security_context/scan_cache.py
 greyward-security-context|/usr/lib/systemd/system/clamav-freshclam.service.d/10-greyward-freshclam-recovery.conf
+greyward-security-context|/usr/lib/systemd/system/clamav-freshclam.service.d/15-greyward-freshclam-dns.conf
 greyward-security-context|/usr/libexec/greyward-update-center
 greyward-security-context|/usr/libexec/greyward-update-action
 greyward-security-context|/usr/libexec/greyward-auto-update

@@ -18,21 +18,42 @@
       const observed = Date.parse(envelope.observed_at), expires = Date.parse(envelope.fresh_until);
       const current = now();
       return Number.isFinite(observed) && Number.isFinite(expires) && observed <= current + 1000
-        && expires >= current && expires - observed <= 5000 ? envelope.projection : null;
+        && expires > current && expires > observed && expires - observed <= 5000 ? envelope.projection : null;
     }
     async function read(command, args) {
       try { return await request(command, args, 8000); }
       catch (_) { return unavailable(); }
     }
-    async function load(kind) {
+    // Share the existing visible-route renewal. Never poll a background page
+    // or feed the overview names, identifiers or directory contents.
+    let cached, epoch = 0;
+    function invalidateFolders() { cached = undefined; epoch++; }
+    async function folders(full, renew) {
+      if (renew && cached?.full === full && cached.at <= now() && now() - cached.at < 12000) return cached.value;
+      const current = ++epoch, at = now();
+      const inventory = await request("list_locked_folders", undefined, 10000).catch(() => null);
+      const rows = inventory?.rows;
+      if (current !== epoch || !Array.isArray(rows) || rows.length > 32 ||
+          rows.some(row => !["LOCKED", "REVIEW"].includes(row?.state))) return null;
+      const value = {count:rows.length, attention:rows.some(row => row.state !== "LOCKED"),
+        ...(full ? {rows, privateFolder:inventory.private_folder || null} : {}), checked:at};
+      cached = {at, value, full};
+      return value;
+    }
+    async function overview(renew = false) {
+      const [locks, coverage] = await Promise.all([folders(false, renew), read("get_application_security_coverage")]);
+      return {locks, coverage};
+    }
+    async function load(kind, renew = false) {
       const provider = kinds[kind];
       if (!provider) throw new RangeError("Unknown Application Security route");
-      const [coverage, envelope, grants] = await Promise.all([
+      const [coverage, envelope, grants, locks] = await Promise.all([
         read("get_application_security_coverage"),
         read(provider.command, {query: {limit: 100, revision: null, after: null}}),
         request("list_application_security_grants", undefined, 8000).catch(() => null),
+        kind === "resources" ? folders(true, renew) : undefined,
       ]);
-      return {coverage, envelope, grants};
+      return {coverage, envelope, grants, ...(kind === "resources" ? {locks} : {})};
     }
     async function more(kind, current) {
       const provider = kinds[kind], previous = live(current?.envelope);
@@ -133,21 +154,42 @@
       catch (_) { return null; }
     }
     const coverage = () => read("get_application_security_coverage");
+    function locksCurrent(locks) {
+      const age = now() - locks?.checked;
+      return Number.isFinite(locks?.checked) && age >= 0 && age < 20000;
+    }
     function presentationKey(value) {
       // Evidence age changes on every read. Its validity still matters, but
       // the exact millisecond count is not displayed and must not replace DOM.
-      const projection = envelope => {
-        const data = live(envelope);
-        return data && JSON.parse(JSON.stringify(data, (key, item) => key === "evidence_age_ms"
-          ? Number.isFinite(item) && item >= 0 && item <= 30000 : item));
-      };
-      return JSON.stringify([value?.coverage?.source_state, projection(value?.coverage),
-        value?.envelope?.source_state, projection(value?.envelope), value?.grants]);
+      const locks = value?.locks;
+      return JSON.stringify([value?.coverage?.source_state, live(value?.coverage),
+        value?.envelope?.source_state, live(value?.envelope), value?.grants,
+        locks ? {...locks, checked:locksCurrent(locks)} : locks, Object.hasOwn(value || {}, "locks")],
+      (key, item) => key === "evidence_age_ms"
+        ? Number.isFinite(item) && item >= 0 && item <= 30000 : item);
+    }
+    // Only re-read pages the user opened, from the new revision. Never
+    // splice old rows into a new lease or loop on a malformed cursor.
+    async function renew(kind, visibleRows, active) {
+      if (kind === "coverage") return overview(true);
+      let value = await load(kind, true);
+      const wanted = visibleRows();
+      const seen = new Set();
+      while (active()) {
+        const page = live(value.envelope);
+        if (!page?.next_cursor || !(page[kind]?.length < wanted) || seen.has(page.next_cursor)) break;
+        seen.add(page.next_cursor);
+        let next;
+        try { next = await more(kind, value); } catch { break; }
+        if (!(live(next.envelope)?.[kind]?.length > page[kind].length)) break;
+        value = next;
+      }
+      return value;
     }
     // Renew visible views from the real provider, never by extending a cached
     // evidence lease. Only one read runs at a time; leaving/hiding the route
     // stops renewal and ignores a late response. No mutation is retried here.
-    function watch(kind, changed, visible = () => true) {
+    function watch(kind, changed, visible = () => true, visibleRows = () => 0) {
       if (kind !== "coverage" && !kinds[kind]) throw new RangeError("Unknown Application Security route");
       let stopped = false, timer;
       const refresh = async () => {
@@ -160,8 +202,8 @@
           // operation is active; the operation endpoint remains independently
           // readable. Cached evidence still expires at its original deadline.
           if (visible() && !mutation && reviews.size === 0) {
-            const value = kind === "coverage" ? {coverage: await coverage()} : await load(kind);
-            if (!stopped && visible()) changed(value);
+            const value = await renew(kind, visibleRows, () => !stopped && visible() && !mutation && reviews.size === 0);
+            if (!stopped && visible() && !mutation && reviews.size === 0) changed(value);
             const deadlines = [value.coverage, value.envelope].filter(item => live(item))
               .map(item => Date.parse(item.fresh_until));
             if (deadlines.length) {
@@ -176,7 +218,7 @@
       timer = schedule(refresh, 1000);
       return () => { stopped = true; unschedule(timer); };
     }
-    return Object.freeze({load, more, detail, cancelDetail, live, coverage, presentationKey, watch, review, cancel, apply, prepareLaunch, startLaunch, discardLaunch, events});
+    return Object.freeze({load, more, detail, cancelDetail, live, coverage, overview, invalidateFolders, locksCurrent, presentationKey, watch, review, cancel, apply, prepareLaunch, startLaunch, discardLaunch, events});
   }
   window.GREYWARD_APPLICATION_SECURITY = Object.freeze({create});
 })();

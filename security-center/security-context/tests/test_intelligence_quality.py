@@ -9,6 +9,30 @@ from greyward_security_context.intelligence import Intelligence, expected_fuse_h
 from greyward_security_context.process_identity import instance_key, event_time
 
 class IntelligenceQuality(TestCase):
+ def test_observer_status_failures_and_journal_rotation(self):
+  try:
+   from greyward_security_context import intelligence_service as observer
+   from systemd import journal
+  except ImportError:
+   self.skipTest("Requires Fedora journal and D-Bus bindings")
+  with mock.patch.object(observer.dbus,'SystemBus',side_effect=observer.dbus.DBusException('offline')):
+   self.assertEqual(observer.sensor_unit(), (False,0))
+  with tempfile.TemporaryDirectory() as tmp, mock.patch.object(journal,'Reader') as reader:
+   engine=Intelligence(Path(tmp)/'events.db')
+   self.addCleanup(engine.db.close)
+   engine.metadata('loss_cursor',{'boot':engine.boot,'entry':'old'})
+   poll=reader.return_value.__enter__.return_value.get_previous
+   poll.side_effect=[{}, {}, {'__CURSOR':'one','MESSAGE':'ready'}, {}, {'__CURSOR':'one'},
+                     {'__CURSOR':'two','MESSAGE':'dropped events'}, {'__CURSOR':'one'}]
+   self.assertFalse(observer.check_losses(engine))
+   self.assertFalse(observer.check_losses(engine))
+   self.assertEqual(engine.health['dropped'],1)
+   self.assertTrue(observer.check_losses(engine))
+   self.assertTrue(observer.check_losses(engine))
+   self.assertTrue(observer.check_losses(engine))
+   self.assertEqual(engine.health['dropped'],2)
+   self.assertEqual(engine.health['state'],'DEGRADED')
+
  def test_network_six_level_priority_has_real_evidence_and_preserves_decisions(self):
   from greyward_security_context.intelligence import network_risk_priority
   for score,expected in ((0,1),(1,2),(19,2),(20,3),(49,3),(50,4),(69,4),(70,5),(89,5),(90,6),(100,6)):
@@ -63,6 +87,9 @@ class IntelligenceQuality(TestCase):
   with mock.patch('pathlib.Path.resolve',lambda p,**kw:p),mock.patch('pathlib.Path.stat',return_value=info):
    self.assertTrue(expected_fuse_helper('/usr/bin/fusermount3','/usr/libexec/xdg-document-portal',None,False))
    self.assertTrue(expected_fuse_helper('/bin/mount','/usr/bin/fusermount3',{'expected_fuse':True},False))
+   self.assertTrue(expected_fuse_helper('/bin/umount','/usr/bin/fusermount3',{'expected_fuse':True},False))
+   self.assertFalse(expected_fuse_helper('/bin/umount','/usr/bin/fusermount3',{},False))
+   self.assertFalse(expected_fuse_helper('/bin/umount','/usr/bin/fusermount3',{'expected_fuse':True},True))
    self.assertFalse(expected_fuse_helper('/usr/bin/bash','/usr/bin/fusermount3',{'expected_fuse':True},False))
    self.assertFalse(expected_fuse_helper('/usr/bin/fusermount3','/tmp/xdg-document-portal',None,False))
    self.assertFalse(expected_fuse_helper('/usr/bin/fusermount3','/usr/libexec/xdg-document-portal',None,True))
@@ -95,7 +122,7 @@ class IntelligenceQuality(TestCase):
   n._cache.clear()
   event={'event_id':'one','source':'opensnitch-statistics','occurred_at':'2026-10-29T12:00:00Z','decision':'ALLOWED','protocol':'tcp','destination':{'ip':'1.1.1.1','port':443},'process_key':'a'*40}
   feed={'state':'READY','last_successful_update':dt.datetime.now(dt.timezone.utc).isoformat(),'indicators':[{'ip':'2.2.2.2','port':443}]}
-  with mock.patch.object(n.feodo,'load_snapshot',return_value=feed),mock.patch.object(n.intelligence_client,'snapshot',return_value={'sensor':{'state':'ACTIVE'},'process_assessments':{'a'*40:[{'score':None,'classification':'UNKNOWN'},{'score':10,'classification':'NORMAL','factors':[{'code':'CONTEXT','points':10,'domain':'context'}]}]}}) as query:
+  with mock.patch.object(n.feodo,'load_snapshot',return_value=feed),mock.patch.object(n.intelligence_client,'snapshot',return_value={'sensor':{'state':'ACTIVE'},'process_assessments':{'a'*40:[{'score':None,'classification':'UNKNOWN'},{'process_key':'a'*40,'source':'TETRAGON_KERNEL','attribution':'EXACT_EXEC_ID','occurred_at':event['occurred_at'],'score':10,'classification':'NORMAL','factors':[{'code':'CONTEXT','points':10,'domain':'context'}]}]}}) as query:
    value=n.decorate([event])[0]
    self.assertEqual(value['decision'],'ALLOWED');self.assertEqual(value['behavioral']['score'],10)
    self.assertEqual(value['behavioral']['scope'],'PROCESS_INSTANCE')

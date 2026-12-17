@@ -64,6 +64,8 @@ class ProtectedLockOutputFocusTests(unittest.TestCase):
             fixed = run(os.environ['GREYWARD_LOCK_FOCUS_LABWC'])
             self.assertEqual(fixed.returncode, 0, fixed.stdout)
             self.assertRegex(fixed.stdout, r'after mode=0 focus=HEADLESS-\d')
+            self.assertIn('all off; locked without focus', fixed.stdout)
+            self.assertIn('restored both; lock focus=HEADLESS-', fixed.stdout)
 
 
 if __name__ == '__main__':

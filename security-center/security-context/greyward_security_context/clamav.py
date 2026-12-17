@@ -118,26 +118,45 @@ def _database_files():
         except FileNotFoundError: pass
     return files
 
-def _freshclam_service_state():
-    """Return the packaged updater lifecycle state without starting it."""
+def _service_state(bus, dbus):
+    name = 'org.freedesktop.systemd1'
+    manager = dbus.Interface(bus.get_object(name, '/org/freedesktop/systemd1', introspect=False), name+'.Manager')
     for service in FRESHCLAM_SERVICES:
         try:
-            result=subprocess.run(['systemctl','is-active','--quiet',service],capture_output=True,text=True,timeout=2,check=False)
-        except (OSError,subprocess.SubprocessError):
-            continue
-        if result.returncode == 0:
-            return 'ACTIVE'
-    return 'INACTIVE'
+            path = manager.GetUnit(service, timeout=1)
+        except dbus.DBusException as error:
+            if error.get_dbus_name() == name+'.NoSuchUnit':
+                continue
+            raise
+        properties = dbus.Interface(bus.get_object(name, path, introspect=False), 'org.freedesktop.DBus.Properties')
+        state = str(properties.Get(name+'.Unit', 'ActiveState', timeout=1))
+        return state.upper() if state in {'active', 'inactive', 'activating', 'deactivating', 'failed', 'reloading'} else 'UNKNOWN'
+    return 'UNKNOWN'
 
 
-def _update_failure(lines):
-    """Only report failures since the last successful freshclam run."""
-    latest_success=-1
-    for index,line in enumerate(lines):
-        if re.search(r'\b(updated|database updated|up.to.date)\b',line,re.I):
-            latest_success=index
-    recent=lines[latest_success+1:]
-    return next((line.strip()[-240:] for line in reversed(recent) if re.search(r'\b(ERROR|WARNING|FAILED)\b',line,re.I)),None)
+def with_update_health(status):
+    """Join independent observations at the desktop, outside the scanner."""
+    value = dict(status, update_service_state='UNKNOWN', update_failure_state=None, update_result='UNKNOWN')
+    try:
+        import dbus
+        from .history_evidence import BUS, OBJECT
+        bus = dbus.SystemBus()
+    except Exception:
+        return value
+    try:
+        value['update_service_state'] = _service_state(bus, dbus)
+    except Exception:
+        pass  # An unreadable service is not an inactive updater.
+    try:
+        evidence = dbus.Interface(bus.get_object(BUS, OBJECT, introspect=False), BUS)
+        result = str(evidence.GetDefinitionUpdateResult(timeout=2))
+        if result in {'FAILED', 'DAILY_CURRENT'}:
+            value['update_result'] = result
+        if result == 'FAILED':
+            value['update_failure_state'] = 'FreshClam reported an update failure.'
+    except Exception:
+        pass  # A missed journal observation cannot invalidate a file scan.
+    return value
 
 
 def unavailable_status(detail="The system scanner status could not be verified."):
@@ -181,17 +200,6 @@ def database_metadata():
     return entries['daily'][1], 'daily-' + str(entries['daily'][0]) + '-' + generation[:24]
 
 
-def _updater_failure():
-    try:
-        result = subprocess.run(['journalctl', '-u', 'clamav-freshclam.service',
-            '-n', '64', '--no-pager', '-o', 'cat'], capture_output=True, text=True, timeout=2, check=False)
-        if result.returncode == 0:
-            return _update_failure(result.stdout.splitlines())
-    except (OSError, subprocess.SubprocessError):
-        pass
-    return None
-
-
 def status():
     """Verified metadata, separate from updater health and scan coverage."""
     now = dt.datetime.now(dt.timezone.utc)
@@ -201,21 +209,17 @@ def status():
         return unavailable_status("ClamAV definition metadata could not be verified.")
     age = max(0, int(now.timestamp() - published)) if published else None
     engine = _version('clamscan')
-    updater = _freshclam_service_state()
-    failure = _updater_failure()
     state, definitions = 'CURRENT', 'CURRENT'
     detail = 'Definitions are current. Selected and arriving files can be scanned; this is not real-time access blocking.'
     if published is None:
         state, definitions = 'UNAVAILABLE', 'MISSING'
-        detail = 'Definitions are missing. Automatic updating will retry; no completed scan is implied.'
+        detail = 'Definitions are missing. Check the definition updater before scanning.'
     elif published > now.timestamp() + 300:
         state, definitions = 'ERROR', 'UNKNOWN'
         detail = 'Definition publication time conflicts with the system clock.'
     elif age > MAX_DATABASE_AGE:
         state, definitions = 'OUTDATED', 'OUTDATED'
         detail = 'Definitions are outdated. Earlier scan results require a fresh scan after updating.'
-    elif failure or updater != 'ACTIVE':
-        detail = 'Installed definitions remain current; automatic updating needs attention and will retry.'
     if not engine:
         state = 'UNAVAILABLE'
         detail = 'The ClamAV scanner engine could not be verified.'
@@ -223,9 +227,9 @@ def status():
     return {'observed_at': now.isoformat(), 'engine_version': engine,
             'engine_state': 'AVAILABLE' if engine else 'UNKNOWN',
             'database_timestamp': timestamp, 'database_age_seconds': age,
-            'last_successful_update': None, 'update_failure_state': failure,
+            'last_successful_update': None, 'update_failure_state': None,
             'database_version': generation, 'definitions_state': definitions,
-            'update_service_state': updater, 'status': state, 'detail': detail,
+            'update_service_state': 'UNKNOWN', 'status': state, 'detail': detail,
             'scanner_state': 'AVAILABLE' if state == 'CURRENT' else 'UNAVAILABLE',
             'scan_activity': 'UNKNOWN', 'realtime_protection': 'NOT_PROVIDED'}
 
@@ -288,6 +292,6 @@ def system_status():
         age = (dt.datetime.now(dt.timezone.utc) - observed).total_seconds()
         if not 0 <= age <= 30:
             return unavailable_status()
-        return value
+        return with_update_health(value)
     except Exception:
         return unavailable_status()

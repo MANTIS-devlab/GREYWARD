@@ -6,14 +6,15 @@ Does not start a daemon, open a display, or interact with password input.
 import argparse
 import ctypes
 import hashlib
+import struct
+import zlib
 from pathlib import Path
 import subprocess
 import sys
 
 
 THEME = Path('/usr/share/plymouth/themes/greyward')
-SIGNAL = 'greyward-signal.png'
-SIGNAL_HEADER = b'\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00\x12\x00\x00\x00\x12'
+SPRITES = {'greyward-dot.png': (8, 8), 'greyward-entry.png': (352, 54)}
 
 
 def validate_script(path):
@@ -36,11 +37,29 @@ def validate_script(path):
     return plugin
 
 
-def validate_signal(directory):
-    signal = directory / SIGNAL
-    with signal.open('rb') as image:
-        if image.read(len(SIGNAL_HEADER)) != SIGNAL_HEADER:
-            raise ValueError(f'{signal}: missing or invalid Plymouth signal sprite')
+def validate_sprites(directory):
+    # dracut may otherwise package a perfectly valid script with missing
+    # or truncated images. Check the complete PNG before switching boots.
+    for name, dimensions in SPRITES.items():
+        path = directory / name
+        data = path.read_bytes()
+        if (not data.startswith(b'\x89PNG\r\n\x1a\n\0\0\0\rIHDR')
+                or len(data) < 45 or struct.unpack_from('>II', data, 16) != dimensions):
+            raise ValueError(f'{path}: wrong Plymouth sprite format or size')
+        offset = 8
+        pixels = False
+        while offset + 12 <= len(data):
+            size, kind = struct.unpack_from('>I4s', data, offset)
+            end = offset + 8 + size
+            if (end + 4 > len(data) or zlib.crc32(data[offset+4:end])
+                    != struct.unpack_from('>I', data, end)[0]):
+                raise ValueError(f'{path}: damaged PNG chunk')
+            pixels |= kind == b'IDAT' and size > 0
+            offset = end + 4
+            if kind == b'IEND' and size == 0 and pixels and offset == len(data):
+                break
+        else:
+            raise ValueError(f'{path}: incomplete Plymouth sprite')
 
 
 def read_image(image, name):
@@ -59,7 +78,7 @@ def validate_image(image, plugin):
         if not any(line.endswith(' ' + required) or (' ' + required + ' -> ') in line
                    for line in listing.splitlines()):
             raise ValueError(f'{image.name}: missing Plymouth dependency {required}')
-    for name in ('greyward.script', 'greyward.plymouth', 'greyward-symbol-256.png', SIGNAL):
+    for name in ('greyward.script', 'greyward.plymouth', 'greyward-symbol-256.png', *SPRITES):
         source = THEME / name
         if read_image(image, str(source)) != source.read_bytes():
             raise ValueError(f'{image.name}: stale or invalid {name}; rebuild this initramfs')
@@ -79,7 +98,7 @@ def main():
     args = parser.parse_args()
     try:
         plugin = validate_script(args.script)
-        validate_signal(args.script.parent)
+        validate_sprites(args.script.parent)
         print(f'OK Plymouth parser: {hashlib.sha256(args.script.read_bytes()).hexdigest()}')
         for image in args.initramfs:
             validate_image(image, plugin)

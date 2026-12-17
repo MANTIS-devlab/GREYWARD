@@ -15,6 +15,9 @@ Release 4 gives each action a dedicated glyph: a dash, square, overlapping
 squares for restore, and a cross. Strata's toolbar icon catalog can still
 be changed separately.
 Release 5 matches the GREYWARD Labwc theme's three-pixel gap between window buttons.
+Release 13 keeps the window controls at 22 logical pixels with 16-pixel glyphs
+across Strata text sizes, including the chooser close button. Toolbar actions
+still follow Strata's scaling settings. Output scaling applies to both groups.
 
 Revision 24 prevents icon-only startup/hotplug from mounting volumes and trapping
 the desktop behind a hidden libfm modal error. `pcmanfm-no-automount.patch` is
@@ -115,6 +118,26 @@ PDF rendering uses the linked Poppler library, not `poppler-utils`; optional
 RAW identification tools and `ffmpegthumbnailer` are not required because the
 pinned helpers have supported fallbacks. Codec availability remains Fedora's.
 
+Files 1.3.1-12 ships the reviewed preferences in
+`environment/session/desktop/strata-settings.toml`. New profiles start in
+compact icon view with Obsidian and thumbnails off. On first launch the
+helper reads the current Wayland modes with `wlr-randr --json`. Strata stores
+one global preference, so the smallest active screen sets the maximum size.
+Rotation has no effect. All sizes below are logical pixels after scaling.
+
+| Shorter screen edge | Icon size | Text size |
+| --- | ---: | ---: |
+| 1080 or more | 64 | 15 |
+| 900 to 1079 | 56 | 14 |
+| Below 900 | 48 | 13 |
+
+An unavailable display or a probe timeout keeps the template unchanged.
+Subsequent launches skip the probe. Moving windows, switching a KVM or
+connecting another display never rewrites saved preferences.
+Tab restoration and remembered views start with each user's own session.
+The package includes no saved tabs, folder history or personal paths.
+Image staging compares the template and launcher helper with their sources.
+
 Defaults are seeded only when missing. User MIME choices, Strata settings and
 PCManFM layout/preferences are preserved. Only this desktop process selects the
 Qt style; all other Qt/GTK applications retain their current theme. The user unit
@@ -163,8 +186,9 @@ ODT content thumbnails remain unsupported; do not disable desktop thumbnails
 to manufacture identical rendering. Installed GUI acceptance is separate from
 source compilation; see the owning record for the current development state.
 
-`branding/source/greyward-files.svg` is the canonical Obsidian/Platinum folder
-icon, packaged with the GREYWARD branding notice. Its launcher uses the root-owned SVG directly, avoiding stale
+`branding/source/greyward-files.svg` supplies the Files launcher, both Strata aliases
+and unmarked folder icons for the desktop and Rune. The generator adds the
+category glyph over that same 24-unit silhouette for Home and other special folders. Its launcher uses the root-owned SVG directly, avoiding stale
 negative theme-icon cache entries in an already-running desktop.
 
 Revision 7 also builds the pinned PCManFM-Qt 2.4.1 source archive recorded in

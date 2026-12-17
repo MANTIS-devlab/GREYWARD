@@ -1,0 +1,189 @@
+policy_module(greyward_network, 1.0.0)
+
+gen_require(`
+    attribute greyward_as_ordinary;
+    type unconfined_service_t, init_t, greyward_intelligence_t, NetworkManager_t, policykit_t;
+    type systemd_logind_t, systemd_resolved_t, firewalld_t, systemd_unit_file_t;
+    type systemd_conf_t, cert_t, passwd_file_t;
+    class dbus { send_msg acquire_svc };
+    class system status;
+    class service { status stop };
+')
+
+attribute greyward_net_daemon;
+
+type greyward_policy_t, greyward_net_daemon;
+type greyward_policy_exec_t;
+init_daemon_domain(greyward_policy_t, greyward_policy_exec_t)
+init_nnp_daemon_domain(greyward_policy_t)
+type greyward_policy_bus_t;
+allow greyward_policy_t greyward_policy_bus_t:dbus acquire_svc;
+allow { greyward_as_ordinary unconfined_service_t } greyward_policy_t:dbus send_msg;
+allow greyward_policy_t { greyward_as_ordinary unconfined_service_t }:dbus send_msg;
+
+type greyward_plane_t, greyward_net_daemon;
+type greyward_plane_exec_t;
+init_daemon_domain(greyward_plane_t, greyward_plane_exec_t)
+init_nnp_daemon_domain(greyward_plane_t)
+
+
+type greyward_dns_t, greyward_net_daemon;
+type greyward_dns_exec_t;
+init_daemon_domain(greyward_dns_t, greyward_dns_exec_t)
+init_nnp_daemon_domain(greyward_dns_t)
+type greyward_dns_bus_t;
+allow greyward_dns_t greyward_dns_bus_t:dbus acquire_svc;
+allow { greyward_as_ordinary unconfined_service_t } greyward_dns_t:dbus send_msg;
+allow greyward_dns_t { greyward_as_ordinary unconfined_service_t }:dbus send_msg;
+
+allow greyward_net_daemon self:unix_stream_socket create_stream_socket_perms;
+allow greyward_net_daemon self:unix_dgram_socket create_socket_perms;
+allow greyward_net_daemon self:process { fork sigchld getattr getcap getsched };
+allow greyward_net_daemon self:fifo_file rw_fifo_file_perms;
+allow greyward_net_daemon self:lnk_file { getattr read };
+allow greyward_net_daemon init_t:system status;
+allow greyward_net_daemon systemd_unit_file_t:service status;
+allow greyward_net_daemon passwd_file_t:file read_file_perms;
+allow greyward_net_daemon cert_t:dir search;
+libs_use_ld_so(greyward_net_daemon)
+libs_use_shared_libs(greyward_net_daemon)
+corecmd_exec_bin(greyward_net_daemon)
+corecmd_exec_shell(greyward_net_daemon)
+files_read_usr_files(greyward_net_daemon)
+files_read_etc_files(greyward_net_daemon)
+files_search_var_lib(greyward_net_daemon)
+files_search_pids(greyward_net_daemon)
+kernel_read_system_state(greyward_net_daemon)
+kernel_read_kernel_sysctls(greyward_net_daemon)
+fs_getattr_tmpfs(greyward_net_daemon)
+fs_getattr_xattr_fs(greyward_net_daemon)
+dev_rw_null(greyward_net_daemon)
+dev_read_urand(greyward_net_daemon)
+dbus_system_bus_client(greyward_net_daemon)
+init_use_fds(greyward_net_daemon)
+init_dbus_chat(greyward_net_daemon)
+allow greyward_dns_t { systemd_logind_t policykit_t }:dbus send_msg;
+allow { systemd_logind_t policykit_t } greyward_dns_t:dbus send_msg;
+allow greyward_policy_t { systemd_logind_t policykit_t firewalld_t }:dbus send_msg;
+allow { systemd_logind_t policykit_t firewalld_t } greyward_policy_t:dbus send_msg;
+allow { greyward_dns_t greyward_plane_t } NetworkManager_t:dbus send_msg;
+allow NetworkManager_t { greyward_dns_t greyward_plane_t }:dbus send_msg;
+allow greyward_dns_t systemd_resolved_t:dbus send_msg;
+allow systemd_resolved_t greyward_dns_t:dbus send_msg;
+
+# Writable policy records and read-only decision consumers.
+type greyward_policy_state_t;
+files_type(greyward_policy_state_t)
+type greyward_plane_run_t;
+files_pid_file(greyward_plane_run_t)
+type greyward_dns_state_t;
+files_type(greyward_dns_state_t)
+type greyward_dns_run_t;
+files_pid_file(greyward_dns_run_t)
+type greyward_resolver_dropin_t;
+files_pid_file(greyward_resolver_dropin_t)
+
+gen_require(`
+    type etc_t, systemd_resolved_unit_file_t;
+')
+# The unit further limits writable etc_t paths to /etc/greyward.
+allow greyward_policy_t etc_t:dir { add_name remove_name write };
+type_transition greyward_policy_t etc_t:file greyward_policy_state_t;
+allow greyward_policy_t greyward_policy_state_t:dir rw_dir_perms;
+allow greyward_policy_t greyward_policy_state_t:file manage_file_perms;
+allow greyward_plane_t greyward_policy_state_t:dir search_dir_perms;
+allow greyward_plane_t greyward_policy_state_t:file read_file_perms;
+allow greyward_plane_t self:capability chown;
+allow greyward_plane_t greyward_plane_run_t:dir { rw_dir_perms setattr };
+allow greyward_plane_t greyward_plane_run_t:file manage_file_perms;
+allow greyward_plane_t greyward_plane_run_t:sock_file manage_sock_file_perms;
+# The decision service can read published feeds without general /var/lib
+# read access. Its unit also makes the feed directory read-only.
+type greyward_feed_t;
+files_type(greyward_feed_t)
+allow greyward_plane_t greyward_feed_t:dir search_dir_perms;
+allow greyward_plane_t greyward_feed_t:file { read_file_perms map };
+allow greyward_policy_t greyward_intelligence_t:dbus send_msg;
+allow greyward_intelligence_t greyward_policy_t:dbus send_msg;
+domain_read_all_domains_state(greyward_plane_t)
+allow { greyward_policy_t greyward_as_ordinary unconfined_service_t } greyward_plane_run_t:dir search_dir_perms;
+allow { greyward_policy_t greyward_as_ordinary unconfined_service_t } greyward_plane_run_t:file read_file_perms;
+allow unconfined_service_t greyward_plane_t:unix_stream_socket connectto;
+allow unconfined_service_t greyward_plane_run_t:sock_file write;
+allow greyward_dns_t { greyward_dns_state_t greyward_dns_run_t }:dir rw_dir_perms;
+allow greyward_dns_t { greyward_dns_state_t greyward_dns_run_t }:file manage_file_perms;
+allow greyward_dns_t systemd_resolved_unit_file_t:service { status stop };
+allow greyward_dns_t systemd_conf_t:dir { rw_dir_perms };
+type_transition greyward_dns_t systemd_conf_t:file greyward_resolver_dropin_t;
+allow greyward_dns_t greyward_resolver_dropin_t:file manage_file_perms;
+allow systemd_resolved_t greyward_resolver_dropin_t:file read_file_perms;
+gen_require(`
+    type kernel_t;
+')
+# systemd passes its own or a kernel-created notify socket.
+init_dgram_send(greyward_plane_t)
+allow greyward_plane_t kernel_t:unix_dgram_socket sendto;
+kernel_read_net_sysctls(greyward_plane_t)
+logging_send_syslog_msg(greyward_plane_t)
+miscfiles_read_generic_certs(greyward_net_daemon)
+
+# Observers share read-only runtime support, never the decision daemon's
+# D-Bus, policy, journal or networking privileges.
+attribute greyward_observer;
+gen_require(`
+    type var_log_t, syslogd_var_run_t, iptables_exec_t, ifconfig_exec_t;
+')
+libs_use_ld_so(greyward_observer)
+libs_use_shared_libs(greyward_observer)
+corecmd_exec_bin(greyward_observer)
+files_read_usr_files(greyward_observer)
+files_read_etc_files(greyward_observer)
+files_search_pids(greyward_observer)
+kernel_read_system_state(greyward_observer)
+kernel_read_kernel_sysctls(greyward_observer)
+fs_getattr_tmpfs(greyward_observer)
+fs_getattr_xattr_fs(greyward_observer)
+dev_rw_null(greyward_observer)
+dev_read_urand(greyward_observer)
+init_use_fds(greyward_observer)
+auth_read_passwd(greyward_observer)
+allow greyward_observer self:capability chown;
+allow greyward_observer self:process { getattr getcap getsched };
+allow greyward_observer self:lnk_file read_lnk_file_perms;
+allow greyward_observer self:unix_stream_socket create_stream_socket_perms;
+allow greyward_observer self:unix_dgram_socket create_socket_perms;
+
+type greyward_flows_t, greyward_observer;
+type greyward_flows_exec_t;
+init_daemon_domain(greyward_flows_t, greyward_flows_exec_t)
+init_nnp_daemon_domain(greyward_flows_t)
+type greyward_flows_run_t;
+files_pid_file(greyward_flows_run_t)
+allow greyward_flows_t greyward_flows_run_t:dir { rw_dir_perms setattr };
+allow greyward_flows_t greyward_flows_run_t:file manage_file_perms;
+allow { greyward_as_ordinary unconfined_service_t } greyward_flows_run_t:dir search_dir_perms;
+allow { greyward_as_ordinary unconfined_service_t } greyward_flows_run_t:file read_file_perms;
+
+type greyward_inbound_t, greyward_observer;
+type greyward_inbound_exec_t;
+init_daemon_domain(greyward_inbound_t, greyward_inbound_exec_t)
+init_nnp_daemon_domain(greyward_inbound_t)
+type greyward_inbound_run_t;
+files_pid_file(greyward_inbound_run_t)
+allow greyward_inbound_t greyward_inbound_run_t:dir { rw_dir_perms setattr };
+allow greyward_inbound_t greyward_inbound_run_t:file manage_file_perms;
+allow { greyward_as_ordinary unconfined_service_t } greyward_inbound_run_t:dir search_dir_perms;
+allow { greyward_as_ordinary unconfined_service_t } greyward_inbound_run_t:file read_file_perms;
+
+logging_search_logs(greyward_inbound_t)
+allow greyward_inbound_t { var_log_t syslogd_var_run_t }:dir list_dir_perms;
+allow greyward_inbound_t { var_log_t syslogd_var_run_t }:file { read open map getattr };
+
+allow greyward_flows_t self:capability net_admin;
+allow greyward_flows_t self:process { fork sigchld };
+allow greyward_flows_t self:fifo_file rw_fifo_file_perms;
+allow greyward_flows_t self:netlink_netfilter_socket create_socket_perms;
+allow greyward_flows_t self:netlink_route_socket { create_socket_perms nlmsg_read };
+can_exec(greyward_flows_t, { iptables_exec_t ifconfig_exec_t })
+allow greyward_flows_t greyward_plane_run_t:dir search_dir_perms;
+allow greyward_flows_t greyward_plane_run_t:file read_file_perms;

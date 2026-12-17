@@ -156,7 +156,7 @@ class OfficeInputTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'icon does not match'):
             self.verify()
 
-    def test_document_artwork_is_distinct_and_retains_accepted_revision_five_bytes(self):
+    def test_document_artwork_is_distinct_and_matches_generation_one(self):
         accepted = {
             'writer': 'f9dbbb6d310485b72213b69c0411d0de5857e9c2132c432444e95d0515a1ad9d',
             'sheets': '1cadb11395d3461f855180e7004cb58a896e384ceb26413b2fac54af48d52794',

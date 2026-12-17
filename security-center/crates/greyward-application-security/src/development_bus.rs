@@ -19,6 +19,12 @@ use std::time::{Duration, Instant};
 
 pub const DEVELOPMENT_BROKER_BUS: &str = "systems.mantis.greyward.ApplicationSecurityDevelopment1";
 const WAIT: Duration = Duration::from_secs(6);
+// A desktop request can queue for WAIT, then resolve its caller for WAIT.
+// Include timeout's kill grace and reply dispatch. Never replay admission.
+pub(crate) fn desktop_reply_budget() -> Duration {
+    WAIT * 2 + Duration::from_secs(crate::desktop::START_SECONDS + 4)
+}
+
 const QUEUE: usize = 8;
 const SYSTEM_POSTURE_FRESHNESS: Duration = Duration::from_secs(20);
 const SYSTEM_POSTURE_DISPLAY_GRACE: Duration = Duration::from_secs(15);

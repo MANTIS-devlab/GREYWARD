@@ -33,8 +33,7 @@ fn detail(record: RegistryEntry, evidence: &EnforcementEvidence) -> ApplicationD
         | greyward_security_domain::ApplicationProvider::Manual => ProtectionProfile::Isolated,
         _ => ProtectionProfile::Protected,
     };
-    // No live enforcement provider is installed in this foundation. Preserve
-    // uncertainty instead of deriving protection from a signed package/record.
+    // The inventory selects a profile. Only independent evidence can establish it.
     let protection = ProtectionSnapshot::from_evidence(requested, evidence);
     ApplicationDetails { record, protection }
 }
@@ -46,7 +45,7 @@ impl<'a> ApplicationReads<'a> {
 
     /// # Errors
     /// Exited/foreign peers, stale pages and invalid queries refuse. A journal
-    /// never supplies coverage; without retained live proof metadata stays UNKNOWN.
+    /// never supplies coverage. Recheck the live labels on each assessment.
     pub fn resources(
         &self,
         actor: &ExecutionHandle,
@@ -63,7 +62,7 @@ impl<'a> ApplicationReads<'a> {
             return Err(ReadError::RevisionChanged);
         }
         let owner = actor.identity().owner_uid;
-        let protection = self.store.protection_prerequisites(actor)?;
+        let protection = self.store.protection_for_policy(actor, &state)?;
         let mut scoped_resources: Vec<_> = state
             .resources
             .into_iter()
@@ -89,9 +88,7 @@ impl<'a> ApplicationReads<'a> {
             .take(limit)
             .collect();
         actor.revalidate()?;
-        if self.store.desired_policy()?.revision != state.revision {
-            return Err(ReadError::RevisionChanged);
-        }
+        self.store.require_policy_revision(state.revision)?;
         let next_cursor = if resources.len() == limit {
             resources.last().map(|r| r.resource_ref.clone())
         } else {
@@ -119,7 +116,7 @@ impl<'a> ApplicationReads<'a> {
             return Err(ReadError::InvalidQuery);
         }
         let state = self.store.desired_policy()?;
-        let protection = self.store.protection_prerequisites(actor)?;
+        let protection = self.store.protection_for_policy(actor, &state)?;
         let resource = state
             .resources
             .iter()
@@ -135,9 +132,7 @@ impl<'a> ApplicationReads<'a> {
                 resource
             });
         actor.revalidate()?;
-        if self.store.desired_policy()?.revision != state.revision {
-            return Err(ReadError::RevisionChanged);
-        }
+        self.store.require_policy_revision(state.revision)?;
         Ok(greyward_security_domain::ProtectedResourceLookup {
             schema: APPLICATION_SECURITY_SCHEMA.into(),
             policy_revision: state.revision,
@@ -186,6 +181,10 @@ impl<'a> ApplicationReads<'a> {
         if self.store.inventory_revision()? != before {
             return Err(ReadError::RevisionChanged);
         }
+        if self.store.production {
+            self.store
+                .require_policy_revision(evidence.policy_revision)?;
+        }
         // A full page may require one final empty read. This never silently drops
         // records after the first page or guesses that collection is complete.
         let next_cursor = if applications.len() == limit {
@@ -229,6 +228,10 @@ impl<'a> ApplicationReads<'a> {
         } else {
             EnforcementEvidence::default()
         };
+        actor.revalidate()?;
+        if self.store.inventory_revision()? != before {
+            return Err(ReadError::RevisionChanged);
+        }
         Ok(record.map(|record| detail(record, &evidence)))
     }
 }

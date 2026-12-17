@@ -8,6 +8,8 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
+import tempfile
 import time
 
 REPO = Path(__file__).resolve().parents[2]
@@ -20,7 +22,7 @@ def digest(path):
 
 def fingerprint(paths, toolchain):
     files = sorted({p for root in paths for p in ([root] if root.is_file() else root.rglob('*'))
-                    if p.is_file() and not any(part in {'target', 'node_modules', '.git', '__pycache__'} for part in p.parts)
+                    if p.is_file() and not any(part in {'target', 'node_modules', '.git', '__pycache__'} for part in p.relative_to(REPO).parts)
                     and p.suffix != '.pyc'})
     items = [(p.relative_to(REPO).as_posix(), digest(p)) for p in files]
     return hashlib.sha256(json.dumps([items, toolchain], separators=(',', ':')).encode()).hexdigest()
@@ -82,6 +84,43 @@ def chown_build_tree(path, account, root):
         os.chown(item, account.pw_uid, account.pw_gid)
 
 
+def publish(path, text):
+    # The component lock serializes writers. Readers must see complete files
+    # even if a build host loses power during publication.
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            stream.write(text.encode())
+            stream.flush()
+            os.fsync(stream.fileno())
+            stream.close()
+            os.replace(temporary, path)
+            descriptor = os.open(path.parent, os.O_DIRECTORY)
+            try:
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def artifacts(entry):
+    return {p.relative_to(entry).as_posix(): p for p in entry.rglob('*.rpm')
+            if 'SRPMS' not in p.relative_to(entry).parts and '-debug' not in p.name}
+
+
+def measure(entry, name, key):
+    rpms = artifacts(entry)
+    files = {**rpms, **{p.relative_to(entry).as_posix(): p
+                       for p in entry.rglob('security-center-build-manifest.tsv')}}
+    if not rpms or any(p.is_symlink() or not p.is_file() or not p.resolve().is_relative_to(entry)
+                       for p in files.values()):
+        raise SystemExit('Corrupt cached component: ' + name)
+    return {'component': name, 'input_sha256': key,
+            'files': {k: digest(v) for k, v in files.items()},
+            'packages': {k: nevra(v) for k, v in rpms.items()}}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
@@ -92,31 +131,34 @@ def main():
     output = args.output.resolve(); output.mkdir(parents=True, exist_ok=True)
     import fcntl
     lock = (output / '.lock').open('a'); fcntl.flock(lock, fcntl.LOCK_EX)
-    toolchain = run('rpm', '-q', '--qf', '%{NEVRA}\n', 'rust', 'cargo', 'golang', 'python3', 'rpm-build',
-                    'webkit2gtk4.1-devel', capture_output=True, text=True).stdout
     inputs = {'dms': ['packaging/greyward-dms', 'environment/production/dms-release.json',
                        'environment/patches/dms', 'environment/session/greyward-dms',
                        'environment/session/dankmaterialshell/plugins'],
               'security': ['security-center', 'environment/development/build-security-center.sh'],
               'session': ['packaging/greyward-session', 'environment/session',
+                          'environment/production/greyward-start-dms-greeter',
+                          'environment/flatpak/labwc-portals.conf',
+                          'environment/flatpak/greyward-portal-backends.conf',
                           'environment/production/greyward-start-labwc',
                           'environment/production/labwc-autostart', 'environment/production/labwc-environment'],
               'branding': ['packaging/greyward-branding', 'branding',
                            'environment/production/desktop-entry-overrides/org.gnome.Loupe.desktop',
                            'environment/flatpak/software-runtime.desktop']}
-    results = json.loads((output/'selected-components.json').read_text()) if (output/'selected-components.json').exists() else {}
+    # Never carry forward components that --only did not verify in this run.
+    results = {}
     for name in args.only.split(','):
         if name not in inputs: parser.error('Unknown component: ' + name)
+        # Session is independently packaged. Its build host may lack the UI
+        # and Go SDKs, and upgrading them does not change the session RPM.
+        tools = (('python3', 'rpm-build', 'selinux-policy-devel') if name == 'session' else
+                 ('rust', 'cargo', 'golang', 'python3', 'rpm-build', 'webkit2gtk4.1-devel'))
+        toolchain = run('rpm', '-q', '--qf', '%{NEVRA}\n', *tools,
+                        capture_output=True, text=True).stdout
         key = fingerprint([REPO / p for p in inputs[name]], toolchain)
         entry = output / name / key; receipt_path = entry / 'receipt.json'
         started = time.monotonic()
-        if receipt_path.is_file():
-            receipt = json.loads(receipt_path.read_text())
-            for relative, sha in receipt['files'].items():
-                if digest(entry / relative) != sha: raise SystemExit('Corrupt cached component: ' + name)
-            results[name] = dict(receipt, reused=True)
-            continue
-        if entry.exists(): raise SystemExit('Incomplete build retained: ' + str(entry))
+        if entry.is_symlink() or entry.parent.is_symlink() or receipt_path.is_symlink():
+            raise SystemExit('Unsafe component cache: ' + name)
         # Refuse known identity reuse before compiling. A changed downstream
         # input/toolchain needs a new package revision, even in development.
         specs = [REPO / 'security-center/packaging/greyward-security-center.spec', REPO / 'security-center/packaging/greyward-security-context.spec'] if name == 'security' else [REPO / {'dms':'packaging/greyward-dms/greyward-dms.spec', 'session':'packaging/greyward-session/greyward-session.spec', 'branding':'packaging/greyward-branding/SPECS/greyward-branding.spec'}[name]]
@@ -132,6 +174,26 @@ def main():
             if claim.exists() and claim.read_text().strip() != key:
                 raise SystemExit('Increment package revision; changed input reuses ' + identity)
             identities.append(claim)
+        if receipt_path.is_file():
+            try:
+                receipt = json.loads(receipt_path.read_text())
+            except (ValueError, RecursionError):
+                raise SystemExit('Corrupt cached component: ' + name)
+            expected = measure(entry, name, key)
+            if not isinstance(receipt, dict) or any(receipt.get(k) != v for k, v in expected.items()):
+                raise SystemExit('Corrupt cached component: ' + name)
+            for claim in identities:
+                if not claim.exists():
+                    claim.parent.mkdir(exist_ok=True)
+                    publish(claim, key+'\n')
+            results[name] = dict(receipt, reused=True)
+            continue
+        if entry.exists():
+            # A build interrupted before its receipt is never an input. Keep
+            # the evidence outside the next build rather than merging trees.
+            retained = Path(tempfile.mkdtemp(prefix='.incomplete-', dir=entry.parent))
+            entry.rename(retained/'build')
+            print('Retained incomplete build at', retained, file=sys.stderr)
         entry.mkdir(parents=True)
         if name == 'dms':
             import pwd
@@ -188,23 +250,27 @@ def main():
             for source in ('branding/generated/boot/greyward-symbol-256.png','branding/source/greyward-symbol.svg',
                            'branding/source/greyward-software.svg', 'branding/source/greyward-image-viewer.svg',
                            'branding/source/greyward-settings.svg', 'branding/source/greyward-screenshot.svg',
+                           'branding/source/greyward-terminal.svg',
+                           'branding/source/greyward-mailcraft.svg',
+                           'branding/source/greyward-sheets.svg',
+                           'branding/source/greyward-writer.svg',
+                           'branding/source/greyward-slides.svg',
+                           'branding/source/greyward-pdf.svg',
                            'environment/production/desktop-entry-overrides/org.gnome.Loupe.desktop',
                            'environment/flatpak/software-runtime.desktop'):
                 shutil.copyfile(REPO/source, build/'SOURCES'/Path(source).name)
             spec=REPO/'packaging/greyward-branding/SPECS/greyward-branding.spec'
             run('rpmbuild','--define','_topdir '+str(build),'-bb',spec)
-        rpms = list(entry.rglob('*.rpm'))
-        rpms = [p for p in rpms if '/SRPMS/' not in p.as_posix() and '-debug' not in p.name]
-        if not rpms: raise SystemExit('No built RPMs: ' + name)
-        receipt = {'component':name, 'input_sha256':key, 'build_seconds':time.monotonic()-started,
-                   'packages':{p.relative_to(entry).as_posix():nevra(p) for p in rpms},
-                   'files':{p.relative_to(entry).as_posix():digest(p) for p in rpms}}
-        for p in entry.rglob('security-center-build-manifest.tsv'): receipt['files'][p.relative_to(entry).as_posix()]=digest(p)
-        receipt_path.write_text(json.dumps(receipt,indent=2)+'\n')
+        if fingerprint([REPO / p for p in inputs[name]], toolchain) != key:
+            raise SystemExit('Component inputs changed during build: ' + name)
+        receipt = measure(entry, name, key)
+        receipt['build_seconds'] = time.monotonic() - started
         for claim in identities:
-            claim.parent.mkdir(exist_ok=True); claim.write_text(key+'\n')
+            claim.parent.mkdir(exist_ok=True)
+            publish(claim, key+'\n')
+        publish(receipt_path, json.dumps(receipt, indent=2)+'\n')
         results[name]=dict(receipt,reused=False)
-    (output/'selected-components.json').write_text(json.dumps(results,indent=2)+'\n')
+    publish(output/'selected-components.json', json.dumps(results, indent=2)+'\n')
     print(json.dumps(results,indent=2))
 
 

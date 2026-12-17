@@ -50,7 +50,7 @@
         "crates/ui-egui/src/updates_ui.rs": "0854f115deccfadc6cd5cd3553c9b150608d4162b25a2bf468e21f3b145c1332",
         "apps/wordcraft/src/default_apps.rs": "7760337052ed1d300bf138f0af6d3a6716b951def087e5d65d999d4a7e51937c"
       },
-      "iconSha256": "a9fd4a79f5a3dd2209cf143eeb63d6af050b0c053525cb966179a893ee777903",
+      "iconSha256": "bf9314400f16a17e4a8a364fa470908f0a1a2f5f6f49febe796cfa21c8bfce20",
       "noticeSha256": "8ff59a56c883fd708ed041c7a0ce4e16bb040e03027d94677d324ce711ebba2d",
       "documentIconSha256": "f9dbbb6d310485b72213b69c0411d0de5857e9c2132c432444e95d0515a1ad9d",
       "fontsWorkflowSource": {
@@ -122,8 +122,8 @@
         "crates/ui-egui/src/updates_ui.rs": "6440e6e08ceaabc5fabb97dca6106fc4351a38326959f56e481c3f857bec1500",
         "apps/gridcraft/src/main.rs": "6891d84fb5e28935f7d0abbb2847db8e239b42bb817c9feb042ab6f2df490af6"
       },
-      "iconSha256": "38d024ddacea88f9b4a095a5516f3365a4844652829e08c43c49d1563970f053",
-      "noticeSha256": "c23f6974c1a3da29fff3af7ae6658849f9432624286f8462d02e9fff98755d54",
+      "iconSha256": "a6a60b707927568cb14da93c89447a339f6459b7e726ade27996651dbea7658e",
+      "noticeSha256": "5cf0a6672ca59846acdb610aca5ee0797c6eeffe3979cfa95eebc9860856c486",
       "mimeSource": "packaging/linux/ai.storyteller.gridcraft.mime.xml",
       "mimeSha256": "c500f4dedcfb73215b4700ea3aa196def83d40dae1b97cb6185a697e7c273420",
       "documentIconSha256": "1cadb11395d3461f855180e7004cb58a896e384ceb26413b2fac54af48d52794",
@@ -173,8 +173,8 @@
         "apps/pdfcraft/src/main.rs": "2e8dc243e62129c737ae4d7c19afee732f6f4bdfde5c68be3da77d545e915fb6",
         "crates/ui-egui/src/platform/updates.rs": "de5a12b05549f7be6ec634cab8a39c61df049f4fbde1f10c66f6076101e020f9"
       },
-      "iconSha256": "b563f79413565aacb182e444db31532b687547bc7d310ea27c3b2ba9e2669b19",
-      "resourceManifestSha256": "362ebafdce960acf5ba820e4a0e2dd2389b6b8e8126965b30cdac3b4ec463b30",
+      "iconSha256": "495d340551d438aa7b4b269c90c42c52b7bc67e787af441ac66009a918014ffa",
+      "resourceManifestSha256": "62acbfa9ee8eb1efc5c78b1d6f634f7a60b5deec0eec8f4bcc74434e0f84330e",
       "runtimeResources": [
         {
           "file": "text-detection.onnx",
@@ -254,8 +254,8 @@
         "crates/ui-egui/src/os_window.rs": "8d4e63ad19a7f8b7c8858ebfd4d4f64c7119c3094be3d703a4c1b61e49e49109",
         "crates/ui-egui/src/dialogs/updates_ui.rs": "93c6b030ff3ceeae97297580255ebff5e7fed4bd4111866671f6d87a654e334c"
       },
-      "iconSha256": "3a065e665ec0fc53e97dd5beef4e059537d90532716353df162352e2ed9ef801",
-      "noticeSha256": "ffb327238bcbc6fe66f77d55bbdcadeb29ccc7319e9aa96b067e735dccb750eb",
+      "iconSha256": "fa0abe9c6fa9681560b17f66579cc6a6aad2af03a2a8196ceec50d9d74a8620d",
+      "noticeSha256": "2ce764ed5d83f2453a7dba485092c0c41b465fe795b31c2c59bc5279332bc4f3",
       "mimeSource": "packaging/linux/ai.storyteller.deckcraft.mime.xml",
       "mimeSha256": "704230ac37a987da7676aa05a95128f3b59eeb455e44cdb665e6ff43b4ea26ef",
       "documentIconSha256": "1d224eaf5e43524967d364701b3dcd348e9342cc1a85afed679af20a5745b33c",

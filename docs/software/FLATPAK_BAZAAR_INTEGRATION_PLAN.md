@@ -5,6 +5,36 @@ composition; fresh-image installation acceptance remains open. Published RC3
 predates these repairs. [Sophon evidence](../patch-notes/0.5.1-sophon.md) owns the
 current image tuple and verification.
 
+## Desktop launch and outage checks
+
+The DMS unit blocks its own plain HTTP geolocation with a closed loopback
+proxy. Scope launches can inherit the same environment. Bazaar 0.10.1 selected
+that proxy once for its HTTPS catalogue requests. AppStream downloads and
+search still worked while Explore stayed empty. The sandbox startup helper
+drops the two HTTP variables only on an exact match of the DMS four-variable
+signature. It leaves DMS, explicit HTTPS and SOCKS proxies, VPN routes and DNS
+policy alone. A daemon started before the fix needs one full Quit and relaunch.
+
+Release checks must exercise the installed desktop entry and the current
+Flatpak build after each change to Bazaar, DMS or the runtime.
+
+1. Record the deployed app and runtime commits. Start Software from the
+   desktop, check populated Explore categories and open a detail page.
+   Run `python3 tests/fixtures/bazaar-explore-native.py --check-desktop`
+   on the host as that user. It decodes both caches and counts exact matches
+   with named local application groups. Investigate partial coverage.
+   Repeat with a warm cache and after changing VPN state. Record any profile
+   that could not be exercised separately. A forced sync or an allowed socket
+   cannot qualify the desktop.
+2. Run the native fixture below in a disposable sandbox. Its desktop case
+   starts an interactive primary with DMS proxy settings and missing Explore
+   data. Keep the rendered curated file beside the helper when qualifying
+   installed artwork. Inspect the decoded catalogue, including application
+   counts. Check the forwarded and delayed cases separately.
+3. Exercise the outage fixture with its real local proxy. Confirm initial
+   failure, recovery with the same daemon and no transport-policy changes.
+   Never clear the user's cache as an acceptance step.
+
 ## AMD Flatpak startup correction — 24 October 2026
 
 On the physical reference, Bazaar 0.9.7 failed before its own startup:
@@ -477,3 +507,40 @@ real recovery weaknesses, not a captured diagnosis of this original failure.
 Do not describe the cache as a packet filter, a generic restart as a proven fix,
 or the alternate desktop entry as the confirmed cause. No launcher, network,
 policy or installed application was changed during this follow-up investigation.
+
+## Explore recovery with an existing daemon — 7 November 2026
+
+On the 0.5.5 test installation, Explore failed with Bazaar 0.9.7 and no VPN.
+The same Flathub repository summary that stopped mid-transfer on the physical
+reference arrived complete on the VM, and Flatpak listed Flathub updates.
+Explore still had no catalogue. A launcher invocation forwarded to the existing
+Bazaar daemon. Quitting the daemon and launching normally with diagnostic logs
+produced a valid catalogue of 20 categories. The original Explore API error
+was not captured.
+
+An interactive launch with no Explore catalogue asks the running Bazaar
+instance to sync its remotes. The 0.10.1 failure case can also leave a
+nonempty GVariant with category headings and no applications. The launcher
+recognizes that layout by its field names, without deleting or rewriting
+Bazaar data. Unknown formats and populated catalogues keep the native refresh
+policy. Background launches never start the recovery loop.
+
+One lock per unique D-Bus owner limits retries. The first cold retry is
+after 15 seconds. Subsequent waits double up to five minutes. Requests target
+that owner only and stop on exit, owner change or usable data. No changes
+to Flatpak permissions, provider keys, remote URLs, TLS or host DNS.
+Run `tests/fixtures/bazaar-explore-native.py --helper PATH` and
+`tests/fixtures/bazaar-explore-outage.py PATH` inside the test Flatpak.
+The second fixture delays Flathub access through a loopback proxy for 85 seconds.
+Count application entries, since an empty catalogue can still contain 19 headings.
+
+Validation used Bazaar 0.9.7 inside its real Flatpak on TEST-ISO. A plain
+reopen left a deliberately empty Explore catalogue empty. The new launcher
+recovered 20 categories in the same running instance. A separate case
+suppressed the initial refresh and verified that the delayed retry recovered
+20 categories without a second launch. The installed helper was deployed on
+TEST-ISO and its normal warm launch retained the existing catalogue.
+
+The physical reference's interrupted package and summary transfers are a
+separate transport failure, reproduced with curl outside Bazaar. Explore
+recovery does not substitute for an intact Flatpak package transfer.

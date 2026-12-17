@@ -1,0 +1,39 @@
+[Unit]
+Description=GREYWARD protected document folders
+After=dbus.service
+
+[Service]
+Type=dbus
+BusName=systems.mantis.greyward.Folders1
+ExecStart=/usr/libexec/greyward-folders
+User=root
+UMask=0077
+StateDirectory=greyward-locked-folders
+StateDirectoryMode=0700
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_FOWNER
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/home /sys/fs/selinux/access
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+PrivateDevices=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+# RestrictSUIDSGID blocks openat2 even for O_PATH. Only the private
+# non-executable ledger is writable under the folder domain.
+NoExecPaths=/var/lib/greyward-locked-folders
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=~@reboot @swap @raw-io @obsolete @mount ptrace process_vm_readv process_vm_writev pidfd_getfd
+TasksMax=8
+MemoryMax=128M
+LimitNOFILE=640
+TimeoutStartSec=10
+TimeoutStopSec=5
+RuntimeMaxSec=5min

@@ -3,7 +3,7 @@ polkit.addRule(function (action, subject) {
     // caller eligibility and exact reviewed transaction. Its user-service
     // caller may lack a logind session; still require a fresh own-password
     // challenge here, never wheel-only authorization or a retained ticket.
-    if (action.id === "org.greyward.NetworkRules1.manage") {
+    if (action.id === "org.greyward.NetworkRules1.manage" || action.id === "org.greyward.NetworkRules1.dns") {
         return subject.isInGroup("wheel") ? polkit.Result.AUTH_SELF : polkit.Result.NO;
     }
     var program = action.lookup("program");

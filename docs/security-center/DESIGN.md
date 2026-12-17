@@ -234,6 +234,38 @@ the general page-cache TTL has not elapsed. Evidence renewal preserves unchanged
 content and focus; actual expiry still withdraws protection. Unavailable device
 history explains missing observations rather than claiming no unknown devices.
 
+## Security Center interaction contract
+
+The native title bar, page heading and sidebar brand move the window.
+Keep controls independent and limit text selection to fields and copyable
+evidence. Test both a missed drag on a label and a drag across diagnostics.
+
+On navigation, show the selected destination immediately. Keep its title and
+sibling tabs available during a slow read or error. Delay the small progress
+cue by 160 ms and suppress its movement for reduced motion. A view can settle
+before that cue appears. Live Activity gets its initial snapshot from the
+route and only reads immediately again when the provider reports a backlog.
+
+On a provider refresh, preserve focus, filters and expanded package groups.
+Populate closed pages of long inventories on demand. A progress tick may
+update counters in place. Changes to the operation, permissions, policy or
+freshness require a new assessment. Never extend a lease to avoid a repaint.
+
+The overview pairs the GREYWARD mark with one arc per reported area, in
+the same order as the labelled rows. The rows remain the keyboard targets.
+Show one next action for a finding, or one link to the system checks when
+settled. Reserve amber for findings and keep routine actions silver.
+
+Keep scan actions with definition status. Keep available packages ahead of
+compatibility holds and firmware review separate. A missing notification
+preference must be distinguishable from a confirmed off setting.
+
+A manual refresh retains the current view, open groups and keyboard focus.
+Only a returned view can acknowledge a refresh. This confirms a read, never
+a security verdict. Busy controls retain their original availability and
+restore their labels after completion. Test rapid repeats, error and retry
+in English and French at desktop and laptop sizes.
+
 ## Visual quality gate
 
 Native WebKit receives the desktop's preferred languages before frontend

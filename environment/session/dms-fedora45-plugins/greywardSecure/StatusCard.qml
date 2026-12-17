@@ -25,7 +25,7 @@ DashCardComponent {
         warning: "warning",
         critical: "error",
         busy: "hourglass_top",
-        unknown: "help_outline"
+        unknown: root.section === "updates" && root.fresh && !root.presentation.loading ? "sync" : "help_outline"
     })[signalState]
     readonly property string value: assessment.value
     readonly property string detail: assessment.detail
@@ -35,7 +35,7 @@ DashCardComponent {
     readonly property string emblem: section === "protection" ? "shield_lock" : section === "network" ? "hub" : "system_update"
     readonly property string destinationLabel: section === "updates" ? qsTr("Open Update Center") : section === "network" ? qsTr("Network details") : qsTr("Protection details")
     readonly property int rowHeight: Math.ceil(dataFont.height)
-    readonly property int medallionSize: width >= 230 && height >= 180 ? 53 : height >= 140 ? 42 : 32
+    readonly property int medallionSize: width >= 230 && height >= 180 ? 42 : height >= 140 ? 36 : 28
     readonly property int visibleRowCount: section === "updates" ? 0 : Math.max(0, Math.min(rows.length, height >= 225 ? 3 : 2, Math.floor(
         (height - 2 * pad - hero.implicitHeight - (supportingText.visible ? supportingText.implicitHeight : 0)
         - footer.implicitHeight - divider.implicitHeight - content.spacing * 5 + metadata.spacing)
@@ -52,7 +52,7 @@ DashCardComponent {
     Accessible.name: heading + ": " + value
     Accessible.description: detail + ". " + rows.map(row => row.label + ": " + row.value).join(". ")
 
-    HoverHandler { id: hover }
+    HoverHandler { id: hover; cursorShape: Qt.PointingHandCursor }
     FontMetrics { id: dataFont; font: supportingText.font }
 
     // The light is strongest in the status area and falls into the evidence area.
@@ -64,11 +64,11 @@ DashCardComponent {
             GradientStop {
                 position: 0
                 color: Qt.tint(root.color, Qt.alpha(root.stateColor, root.confirmedSignal
-                    ? (Theme.isLightMode ? 0.13 : 0.24) : (Theme.isLightMode ? 0.045 : 0.065)))
+                    ? (Theme.isLightMode ? 0.10 : 0.15) : (Theme.isLightMode ? 0.045 : 0.065)))
             }
             GradientStop {
                 position: 0.55
-                color: Qt.tint(root.color, Qt.alpha(root.stateColor, root.confirmedSignal ? 0.05 : 0.012))
+                color: Qt.tint(root.color, Qt.alpha(root.stateColor, root.confirmedSignal ? 0.026 : 0.012))
             }
             GradientStop { position: 1; color: root.color }
         }
@@ -109,7 +109,7 @@ DashCardComponent {
                 StyledText {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
-                    text: root.value
+                    textFormat: Text.PlainText; text: root.value
                     color: root.confirmedSignal ? root.stateColor : Theme.surfaceText
                     font.pixelSize: Theme.fontSizeXLarge + (root.width >= 244 ? 2 : 0)
                     font.weight: Font.DemiBold
@@ -119,28 +119,12 @@ DashCardComponent {
                 }
             }
 
-            Rectangle {
+            SecuritySeal {
                 Layout.preferredWidth: root.medallionSize
                 Layout.preferredHeight: root.medallionSize
                 Layout.alignment: Qt.AlignVCenter
-                radius: width / 2
-                color: Qt.alpha(root.stateColor, root.confirmedSignal ? (Theme.isLightMode ? 0.13 : 0.19) : 0.08)
-                border.width: 1
-                border.color: Qt.alpha(root.stateColor, root.confirmedSignal ? 0.68 : 0.30)
-
-                Rectangle {
-                    anchors.fill: parent
-                    anchors.margins: 4
-                    radius: width / 2
-                    color: Qt.tint(root.color, Qt.alpha(root.stateColor, root.confirmedSignal ? 0.12 : 0.035))
-
-                    DIcon {
-                        anchors.centerIn: parent
-                        name: root.signalIcon
-                        size: Math.round(root.medallionSize * 0.56)
-                        color: root.stateColor
-                    }
-                }
+                glyph: root.signalIcon
+                accent: root.stateColor
             }
         }
 
@@ -149,7 +133,10 @@ DashCardComponent {
             Layout.fillWidth: true
             Layout.minimumWidth: 0
             visible: root.height >= 146 && text.length > 0
-            text: root.detail
+            textFormat: Text.PlainText
+            text: root.section === "network" && root.signalState === "positive" && root.height >= 225
+                ? qsTr("Secure DNS: %1").arg(Status.detail(root.presentation, "Secure DNS")?.value || qsTr("Unavailable"))
+                : root.detail
             color: Theme.surfaceVariantText
             font.pixelSize: Theme.fontSizeSmall
             maximumLineCount: root.section === "updates" && root.height >= 185 ? 3 : root.height >= 198 ? 2 : 1
@@ -161,7 +148,7 @@ DashCardComponent {
             id: metadata
             Layout.fillWidth: true
             visible: root.visibleRowCount > 0
-            spacing: 3
+            spacing: 5
             Repeater {
                 model: root.rows.slice(0, root.visibleRowCount)
                 RowLayout {
@@ -182,7 +169,7 @@ DashCardComponent {
                     StyledText {
                         Layout.maximumWidth: (root.width - 2 * root.pad) * 0.53
                         Layout.minimumWidth: 0
-                        text: modelData.value
+                        textFormat: Text.PlainText; text: modelData.value
                         font.pixelSize: supportingText.font.pixelSize
                         font.weight: Font.Medium
                         color: modelData.tone === "info" ? Theme.surfaceText : Palette.color(modelData.tone, Theme.isLightMode)

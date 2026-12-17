@@ -208,6 +208,28 @@ def running_opensnitch_activity():
         return []
 
 
+class _Coverage:
+    """A subscriber restart cannot recover short-lived flows from a table dump."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._losses = 0
+        self._until = 0
+        if FLOW_STATUS_PATH.exists():
+            self.lost()
+
+    def lost(self):
+        with self._lock:
+            self._losses += 1
+            self._until = time.monotonic() + 30 * 60  # Network Activity lookback
+
+    def recent(self):
+        with self._lock:
+            if time.monotonic() >= self._until:
+                self._losses = 0
+            return self._losses
+
+
 def _status(state, gaps):
     value = {"state": state, "missed": gaps, "at": stamp()}
     temp = FLOW_STATUS_PATH.with_suffix(".tmp")
@@ -219,26 +241,24 @@ def _status(state, gaps):
 
 
 def main():
-    _status("STARTING", 0)
+    coverage = _Coverage()
+    _status("STARTING", coverage.recent())
     pending = queue.Queue(MAX_PENDING)
-    overflow = 0
     process = subprocess.Popen([CONNTRACK, "-E", "-e", "NEW,UPDATES,DESTROY", "-o", "timestamp,extended,id,userspace",
                                 "-b", "1048576"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
     def read():
-        nonlocal overflow
         for line in process.stdout:
             try:
                 pending.put_nowait((line.decode("ascii", "replace"), False))
             except queue.Full:
-                overflow += 1
+                coverage.lost()
 
     def diagnostics():
-        nonlocal overflow
         for line in process.stderr:
             text = line.decode("utf-8", "replace").strip()
             if "enobufs" in text.lower() or "no buffer space" in text.lower():
-                overflow += 1
+                coverage.lost()
             if text:
                 print(text[:512], flush=True)
 
@@ -254,11 +274,12 @@ def main():
                 # Reserve queue capacity for live entries arriving during startup.
                 for line in dump.stdout:
                     if len(initial) >= 512:
-                        overflow += 1
+                        coverage.lost()
                         dump.terminate()
                         break
                     initial.append((line.decode("ascii", "replace"), True))
-                dump.wait(timeout=4)
+                if dump.wait(timeout=4):
+                    coverage.lost()
         boot = boot_id()
         addresses = _read_addresses()
         refreshed = time.monotonic()
@@ -269,14 +290,19 @@ def main():
             if not thread.is_alive() and pending.empty():
                 raise RuntimeError("The kernel connection event subscription ended")
             now = time.monotonic()
-            if now - refreshed >= 15:
-                addresses = _read_addresses()
-                refreshed = now
+            # Sleep to the next real deadline. Queue arrivals wake us immediately.
+            delay = min(status_at + 5, published + 2) if batch else status_at + 5
             try:
-                batch.append(pending.get(timeout=0.5))
+                batch.append(pending.get(timeout=max(0, delay - now)))
             except queue.Empty:
                 pass
+            now = time.monotonic()
             if batch and (now - published >= 2 or len(batch) >= 256):
+                if now - refreshed >= 15:
+                    addresses = _read_addresses()
+                    refreshed = now
+                if not addresses:
+                    coverage.lost()
                 candidates = running_opensnitch_activity()
                 for line, snapshot in batch:
                     flow = read_flow(line, dt.datetime.now(dt.timezone.utc))
@@ -309,16 +335,20 @@ def main():
                         if len(active) > MAX_ACTIVE_IDS:
                             active.popitem(last=False)
                     else:
-                        overflow += 1
+                        coverage.lost()
                 batch = []
                 published = now
             if now - status_at >= 5:
-                _status("DEGRADED" if overflow else "OPERATING", overflow)
+                if not addresses and now - refreshed >= 15:
+                    addresses = _read_addresses()
+                    refreshed = now
+                missed = coverage.recent()
+                _status("DEGRADED" if missed or not addresses else "OPERATING", missed)
                 status_at = now
     finally:
         if process.poll() is None:
             process.terminate()
-        _status("DEGRADED", overflow + 1)
+        _status("DEGRADED", coverage.recent() + 1)
 
 
 if __name__ == "__main__":

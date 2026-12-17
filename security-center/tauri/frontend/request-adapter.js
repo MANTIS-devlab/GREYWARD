@@ -2,6 +2,7 @@
 (() => {
   // Native operation deadlines include the fixed chooser and helper budgets.
   const recoveryDeadlines = new Map([
+    ["review_recovery_point", 920000],
     ["create_recovery_point", 920000], ["cleanup_recovery_points", 920000],
     ["configure_backup", 1820000], ["backup_now", 7540000], ["verify_backup", 14760000],
     ["list_backup_files", 460000], ["restore_backup_files", 7540000],

@@ -87,3 +87,16 @@ test("identity references remain in evidence disclosure rather than primary hist
   assert.doesNotMatch(html, new RegExp(`<p>[^<]*${reference}`));
   assert.match(html, new RegExp(`<dd>${reference}</dd>`));
 });
+
+test("history keeps independently verified outcomes when the local timeline fails", () => {
+  const api = history();
+  const data = {source_state:{state:"UNAVAILABLE"}, journal_state:"AVAILABLE", events:[
+    {category:"FILE_SECURITY", event_id:"proof", provenance:{state:"JOURNAL_BACKED"}},
+    {category:"FILE_SECURITY", event_id:"local", provenance:{state:"LOCAL_ACTIVITY"}}
+  ]};
+  const html = api.markup(data);
+  assert.match(html, /history.sourceGap/);
+  assert.match(html, /data-history-event="proof"/);
+  assert.doesNotMatch(html, /data-history-event="local"/);
+  assert.match(api.markup({...data,source_state:{state:"AVAILABLE"},journal_state:"UNAVAILABLE"}), /history.journalGap/);
+});

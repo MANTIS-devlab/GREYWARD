@@ -4,6 +4,30 @@ GREYWARD expects hardware-specific failures. This file is the public matrix for
 reproducible physical-system evidence; architecture or VM results do not replace
 it.
 
+## Missing graphics device at login
+
+A software renderer still needs a DRM card. If the screen stops after disk unlock, try a previously working kernel. For a one-boot diagnostic on a machine with a firmware framebuffer, add `nomodeset` to the kernel command line in the boot menu if editing is available. This may limit acceleration and external displays. Prefer a supported display adapter in virtual machines. Check the kernel journal for probe failures, inspect `/dev/dri/card*` and verify the actual protected desktop and GRUB success flag. A running greetd process alone does not establish that the screen works.
+
+The [guest exercise](docs/security-center/PROTECTION_VALIDATION.md#update-and-hardware-rehearsal) covered a missing card and delayed attachment. Physical GPU, dock, suspend and external display checks still require the matrix below.
+
+## Closed-lid KVM qualification
+
+Pending on hardware for Session 55 and protected DMS 12. The
+[isolated tests](docs/security-center/PROTECTION_VALIDATION.md#closed-lid-desktop-qualification)
+exercise software delivery. Repeat with the actual USB and display switch.
+
+1. With lid-closed desktop operation configured, record driver, connectors,
+   native resolutions, scale, rotation, application placement and hub trust.
+2. Switch away with both screens and the keyboard and mouse disconnected.
+   Check a rapid round trip, 30 seconds away, and an absence past idle lock.
+   No substitute display, session restart or wake loop should be necessary.
+3. Switch back. Record USB admission, each DRM event, first usable input and
+   final layout. Verify the panel stays off, both bars and the original windows
+   return, and locked input reaches only the unlock surface. Check mouse clicks
+   on each display. Unknown USB devices still require their normal decision.
+4. Repeat after a kernel and compositor update, with a delayed second monitor
+   and with just one connected. Check non-Nouveau hotplug separately.
+
 ## Evidence status
 
 The user confirms that the feature workflows described in the post-0.3.8

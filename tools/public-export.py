@@ -51,7 +51,7 @@ def sanitized_text(text, relative, excluded_files):
         text = text.replace('GREYWARD ALPHA GEN2', '<development VM>')
         text = text.replace('antoi', '<local-user>')
         text = text.replace('stendev', 'example-user')
-        text = text.replace('cicada', 'example-user')
+        text = re.sub(r'(?<!0\.6\.0-)\bcicada\b', 'example-user', text)
     if relative.endswith(('.md', '.json')):
         text = text.replace('/home/stendev', '/home/example-user')
     return text

@@ -6,3 +6,6 @@
 /var/lib/greyward/(telemetry|quarantine|file-security)(/.*)? gen_context(system_u:object_r:greyward_scan_state_t,s0)
 /run/greyward-file-security(/.*)? gen_context(system_u:object_r:greyward_scan_run_t,s0)
 /run/greyward-file-security/parser(/.*)? gen_context(system_u:object_r:greyward_scan_parser_tmp_t,s0)
+/usr/libexec/greyward-history-evidence -- gen_context(system_u:object_r:greyward_history_exec_t,s0)
+/usr/libexec/greyward-folders -- gen_context(system_u:object_r:greyward_folders_exec_t,s0)
+/var/lib/greyward-locked-folders(/.*)? gen_context(system_u:object_r:greyward_folders_state_t,s0)

@@ -54,6 +54,25 @@ class SplitDnsTests(unittest.TestCase):
         return split.reconcile(bus, {'ifindex': 2, 'interface': 'eth0'}, props, base,
                                {'provider_order': list(dns.PROVIDERS)})
 
+    def test_verified_fallback_does_not_reload_global_scope_on_each_tick(self):
+        order = list(dns.PROVIDERS)
+        policy = {"provider": order[0], "provider_order": order}
+        device = {"ifindex": 2, "interface": "eth0"}
+        base = dict(link="eth0", configured_provider=order[0], provider_order=order)
+        with self.fixture() as (bus, props, _, manager, public):
+            dns._probe.side_effect = [(False, False, "failed"), (True, True, None),
+                                      (True, True, None), (True, True, None)]
+            old = split.reconcile(bus, device, props, base.copy(), policy)
+            self.assertEqual(old["provider"], order[1])
+            split._reload.reset_mock()
+            result = split.reconcile(bus, device, props, base.copy(), policy, old)
+            self.assertEqual(result["provider"], order[1])
+            split._reload.assert_not_called()
+            self.assertEqual(dns._probe.call_count, 3)
+            # New policy generation starts without a previous observation.
+            self.assertEqual(split.reconcile(bus, device, props, base.copy(), policy)["provider"], order[0])
+            split._reload.assert_called_once()
+
     def test_public_scope_preserves_search_and_private_dns_for_any_network(self):
         for domains in ([('mshome.net', False)], [('home.arpa', False)], [('corp.example', True)]):
             with self.fixture(domains) as (bus, props, original, manager, public):

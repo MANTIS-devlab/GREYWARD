@@ -1,5 +1,23 @@
 # Security Center performance evidence
 
+## Menu navigation
+
+Use [the read-only driver](../../tools/greyward-dev/security-center-benchmark.py)
+with an existing local WebKit automation session, a visible foreground window
+and the usual user providers. Run with `--session ID --output REPORT`.
+The driver covers eleven main destinations and three secondary tabs. It
+does not click controls that change policy.
+
+The `webview-frames-v1` report measures dispatch, the first animation frame
+after dispatch, primary content, and the frame with the full route available
+(including the separate Applications inventory). The longest frame interval
+and number of frames without a title help identify stalls and loading flashes.
+Frames are opportunities to paint. They exclude input queueing, final display
+presentation and any later background monitoring. Report errors and degraded
+providers separately. A rendered unavailable panel counts as a settled view.
+Earlier driver timings include polling and protocol overhead. Compare builds
+using the same driver, session conditions and provider workload.
+
 The late-evening 30 October follow-up (private development evidence)
 adds a 45-second ordinary-process window and an independent 30-second cgroup/GPU
 window. Ordinary Context and children consume 19.01% of one core; most of its

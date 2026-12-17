@@ -1,4 +1,4 @@
-policy_module(greyward_application_services, 1.0.0)
+policy_module(greyward_application_services, 1.1.1)
 
 type greyward_workflows_t;
 type greyward_workflows_exec_t;
@@ -56,6 +56,14 @@ optional_policy(`
     ')
     allow greyward_workflows_t pidfs_t:filesystem getattr;
 ')
+# The USB client crosses the broker directory to reach its separately
+# labelled readiness file and IPC socket. No listing or workflow data access.
+optional_policy(`
+    gen_require(`
+        type greyward_usbguard_approval_t;
+    ')
+    allow greyward_usbguard_approval_t greyward_workflows_run_t:dir search;
+')
 allow greyward_scan_t self:capability dac_read_search;
 # The installed bus-name labels restrict acquisition to these exact names;
 # D-Bus XML, live peer checks and Polkit retain their existing method rules.
@@ -85,6 +93,12 @@ dev_read_urand(greyward_workflows_t)
 logging_send_syslog_msg(greyward_workflows_t)
 logging_read_audit_log(greyward_workflows_t)
 dbus_system_bus_client(greyward_workflows_t)
+# The broker invokes the fixed device projection with no input. D-Bus
+# mediates peers here, not methods. Keep all authorization and mutation
+# in USBGuard and the separately confined protected approval process.
+gen_require(` type usbguard_t; ')
+allow greyward_workflows_t usbguard_t:dbus send_msg;
+allow usbguard_t greyward_workflows_t:dbus send_msg;
 init_dbus_chat(greyward_workflows_t)
 init_start_transient_unit(greyward_workflows_t)
 init_stop_transient_unit(greyward_workflows_t)
@@ -179,3 +193,98 @@ fs_read_removable_files(greyward_scan_parser_t)
 fs_read_dos_files(greyward_scan_parser_t)
 fs_read_fusefs_files(greyward_scan_parser_t)
 files_read_mnt_files(greyward_scan_parser_t)
+
+# The history reader only projects owner-scoped facts from local journals.
+# No policy writes, user-home search, application state or network access.
+type greyward_history_t;
+type greyward_history_exec_t;
+type greyward_history_bus_t;
+init_daemon_domain(greyward_history_t, greyward_history_exec_t)
+init_nnp_daemon_domain(greyward_history_t)
+gen_require(`
+    type var_log_t;
+    type syslogd_var_run_t;
+')
+allow greyward_history_t greyward_history_bus_t:dbus acquire_svc;
+allow greyward_as_ordinary greyward_history_t:dbus send_msg;
+allow greyward_history_t greyward_as_ordinary:dbus send_msg;
+allow greyward_history_t self:unix_stream_socket create_stream_socket_perms;
+allow greyward_history_t self:unix_dgram_socket create_socket_perms;
+allow greyward_history_t self:process { getattr getcap getsched };
+allow greyward_history_t self:dir { getattr search open read };
+allow greyward_history_t self:lnk_file { getattr read };
+libs_use_ld_so(greyward_history_t)
+libs_use_shared_libs(greyward_history_t)
+corecmd_exec_bin(greyward_history_t)
+files_read_usr_files(greyward_history_t)
+files_read_etc_files(greyward_history_t)
+files_search_pids(greyward_history_t)
+fs_getattr_tmpfs(greyward_history_t)
+fs_getattr_xattr_fs(greyward_history_t)
+dev_rw_null(greyward_history_t)
+dev_read_urand(greyward_history_t)
+dbus_system_bus_client(greyward_history_t)
+init_use_fds(greyward_history_t)
+logging_search_logs(greyward_history_t)
+allow greyward_history_t { var_log_t syslogd_var_run_t }:dir { read search open getattr };
+allow greyward_history_t { var_log_t syslogd_var_run_t }:file { read open map getattr };
+
+# Fixed document-folder publisher. Only relabel ordinary documents and our
+# own sealed objects. No file content read, policy loading or generic execution.
+type greyward_folders_t;
+type greyward_folders_exec_t;
+type greyward_folders_state_t;
+type greyward_folders_bus_t;
+type greyward_sealed_folder_t;
+init_daemon_domain(greyward_folders_t, greyward_folders_exec_t)
+init_nnp_daemon_domain(greyward_folders_t)
+files_type(greyward_folders_state_t)
+files_auth_file(greyward_sealed_folder_t)
+gen_require(`
+    type user_home_t;
+    type greyward_guard_t;
+')
+allow greyward_folders_t self:capability { dac_read_search fowner };
+allow greyward_folders_t self:process { getcap getsched };
+allow greyward_folders_t self:unix_stream_socket create_stream_socket_perms;
+allow greyward_folders_t self:dir { search open getattr read };
+allow greyward_folders_t self:lnk_file { read getattr };
+allow greyward_folders_t security_t:file { getattr open read write };
+allow greyward_folders_t security_t:security compute_av;
+allow greyward_folders_t greyward_folders_bus_t:dbus acquire_svc;
+allow greyward_guard_t greyward_folders_t:dbus send_msg;
+allow greyward_folders_t greyward_guard_t:dbus send_msg;
+allow greyward_folders_t greyward_guard_t:fd use;
+allow greyward_folders_t { user_home_t greyward_sealed_folder_t }:dir { open read search getattr relabelfrom relabelto };
+allow greyward_folders_t { user_home_t greyward_sealed_folder_t }:file { getattr relabelfrom relabelto };
+allow greyward_guard_t greyward_sealed_folder_t:dir getattr;
+allow greyward_folders_t greyward_folders_state_t:file map;
+manage_dirs_pattern(greyward_folders_t,greyward_folders_state_t,greyward_folders_state_t)
+manage_files_pattern(greyward_folders_t,greyward_folders_state_t,greyward_folders_state_t)
+files_search_var_lib(greyward_folders_t)
+filetrans_pattern(init_t, var_lib_t, greyward_folders_state_t, dir, "greyward-locked-folders")
+libs_use_ld_so(greyward_folders_t)
+libs_use_shared_libs(greyward_folders_t)
+files_read_usr_files(greyward_folders_t)
+files_read_etc_files(greyward_folders_t)
+userdom_search_user_home_dirs(greyward_folders_t)
+fs_getattr_xattr_fs(greyward_folders_t)
+selinux_get_enforce_mode(greyward_folders_t)
+init_use_fds(greyward_folders_t)
+dev_rw_null(greyward_folders_t)
+dev_read_urand(greyward_folders_t)
+dbus_system_bus_client(greyward_folders_t)
+policykit_dbus_chat(greyward_folders_t)
+auth_read_passwd(greyward_folders_t)
+userdom_getattr_user_home_dirs(greyward_folders_t)
+gen_require(`
+    type home_root_t;
+')
+allow greyward_folders_t home_root_t:dir getattr;
+# Receiving an O_PATH directory via SCM_RIGHTS requires the dir ioctl
+# permission even without a read/write open. Restrict command numbers.
+allow greyward_folders_t user_home_t:dir ioctl;
+allowxperm greyward_folders_t user_home_t:dir ioctl { 0x6601 };
+# Fedora requires this for relabeling across SELinux user identities. The
+# type rules above limit both sides to home documents and the fixed seal.
+domain_obj_id_change_exemption(greyward_folders_t)

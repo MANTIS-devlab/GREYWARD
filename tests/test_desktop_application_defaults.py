@@ -111,7 +111,7 @@ class DesktopApplicationDefaults(unittest.TestCase):
             self.assertIn('greyward-' + name + '.svg', (ROOT / 'packaging/greyward-branding/SPECS/greyward-branding.spec').read_text())
         asset = ROOT / 'branding/source/greyward-settings.svg'
         self.assertEqual(asset.read_bytes(), (ROOT / 'environment/session/dms-2.0/assets/greyward-settings.svg').read_bytes())
-        pin = json.loads((ROOT / 'environment/production/dms-2.0-candidate.json').read_text())
+        pin = json.loads((ROOT / 'environment/production/dms-fedora45-release.json').read_text())
         self.assertEqual(hashlib.sha256(asset.read_bytes()).hexdigest(), pin['shellAdditions']['files']['assets/greyward-settings.svg'])
         # Current generations enforce this in the protected receipt migrator,
         # rather than the retired, per-artwork-update release annotation.

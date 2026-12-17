@@ -7,7 +7,7 @@ set -euo pipefail
 source_root="${GREYWARD_SECURITY_CENTER_SOURCE:-/tmp/greyward-security-center}"
 output_root="${GREYWARD_SECURITY_CENTER_OUTPUT:-/tmp/greyward-production/rpms}"
 test -d "$source_root"
-for command in cargo rpmbuild rpm desktop-file-validate pkg-config tar sha256sum find sort; do
+for command in cargo flock rpmbuild rpm desktop-file-validate pkg-config tar sha256sum find sort; do
   command -v "$command" >/dev/null
 done
 pkg-config --exists webkit2gtk-4.1
@@ -16,6 +16,11 @@ pkg-config --exists sqlite3
 build_parent="${GREYWARD_RPMBUILD_PARENT:-${HOME}/.cache/greyward-build}"
 cargo_target="${GREYWARD_CARGO_TARGET_DIR:-${HOME}/.cache/greyward/package-cargo-target}"
 install -d -m 0700 "$cargo_target"
+# Cargo unlocks the target before rpmbuild copies its binaries. Serialize
+# the whole clean/build/install sequence across jobs sharing this cache.
+# Lock the directory itself, so no stale lock file needs cleanup.
+exec 9<"$cargo_target"
+flock -x 9
 install -d -m 0700 "$build_parent"
 build_root=$(mktemp -d "$build_parent/rpmbuild.XXXXXX")
 trap 'rm -rf "$build_root"' EXIT

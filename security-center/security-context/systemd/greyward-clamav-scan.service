@@ -38,9 +38,10 @@ RestrictRealtime=yes
 RestrictSUIDSGID=yes
 SystemCallArchitectures=native
 ReadOnlyPaths=/home /media /run/media /mnt
-ReadWritePaths=/var/lib/greyward
+ReadWritePaths=/var/lib/greyward/telemetry /var/lib/greyward/quarantine
 RuntimeDirectory=greyward-file-security greyward-file-security/parser
 RuntimeDirectoryMode=0711
+RuntimeDirectoryPreserve=restart
 ReadWritePaths=/run/greyward-file-security
 UMask=0077
 

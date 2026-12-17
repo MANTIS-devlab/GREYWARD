@@ -1,0 +1,36 @@
+/* GREYWARD Black Box. Only tint the native titlebar glyphs and their discs. */
+#blackbox-main-window .custom-headerbar windowcontrols > button.minimize > image {
+  background-color: #4784b8e6;
+  color: #f4fbff;
+}
+#blackbox-main-window .custom-headerbar windowcontrols > button.minimize:hover > image {
+  background-color: #5b9bd5f2;
+  color: #ffffff;
+}
+#blackbox-main-window .custom-headerbar windowcontrols > button.minimize:active > image {
+  background-color: #386a93;
+}
+
+#blackbox-main-window .custom-headerbar windowcontrols > button.maximize > image {
+  background-color: #3e9b84e6;
+  color: #f2fffb;
+}
+#blackbox-main-window .custom-headerbar windowcontrols > button.maximize:hover > image {
+  background-color: #58b99ff2;
+  color: #ffffff;
+}
+#blackbox-main-window .custom-headerbar windowcontrols > button.maximize:active > image {
+  background-color: #327b6a;
+}
+
+#blackbox-main-window .custom-headerbar windowcontrols > button.close > image {
+  background-color: #b85d68e6;
+  color: #fff5f6;
+}
+#blackbox-main-window .custom-headerbar windowcontrols > button.close:hover > image {
+  background-color: #d86d79f2;
+  color: #ffffff;
+}
+#blackbox-main-window .custom-headerbar windowcontrols > button.close:active > image {
+  background-color: #914a56;
+}

@@ -41,6 +41,9 @@
          auxiliary dialogs under the compositor's normal decoration policy. -->
     <windowRule identifier="greyward-security-center" title="GREYWARD Security Center" serverDecoration="no" />
     <windowRule identifier="systems.mantis.greyward.securitycenter" title="GREYWARD Security Center" serverDecoration="no" />
+    <!-- The protected launcher can report /proc/self/exe as app_id "exe".
+         Match only the main title. Window rules never establish trust. -->
+    <windowRule identifier="exe" title="GREYWARD Security Center" serverDecoration="no" />
   </windowRules>
   <!-- GREYWARD-OWNED: brave-decorations:end -->
 
@@ -92,7 +95,7 @@
   <keyboard>
     <default />
     <keybind key="W-Return">
-      <action name="Execute" command="uwsm app -- /usr/bin/env GREYWARD_TERMINAL_BRIEF=1 SHELL=/usr/bin/zsh blackbox-terminal" />
+      <action name="Execute" command="uwsm app -- /usr/bin/env -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_CACHE_HOME -u XDG_DATA_DIRS GREYWARD_TERMINAL_BRIEF=1 SHELL=/usr/bin/zsh blackbox-terminal" />
     </keybind>
     <keybind key="W-q">
       <action name="Close" />

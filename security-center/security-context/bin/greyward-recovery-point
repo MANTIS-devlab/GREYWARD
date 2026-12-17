@@ -1,5 +1,16 @@
-#!/usr/bin/python3
+#!/usr/bin/python3 -IB
+"""Keep reads local. The desktop never needs direct access to snapshot state."""
+import os
+import runpy
 import sys
+
 sys.path.insert(0, "/usr/lib/greyward-security-context")
-from greyward_security_context.recovery import command_line
-raise SystemExit(command_line())
+from greyward_security_context.recovery import command_line, desktop_request
+
+args = sys.argv[1:]
+if args != ["list"] and "PKEXEC_UID" in os.environ:
+    if os.geteuid() != 0 or not desktop_request(args):
+        sys.exit(1)
+    worker = runpy.run_path("/usr/libexec/greyward-update-action")
+    sys.exit(worker["send_worker"](["recovery", *args]))
+raise SystemExit(command_line(args))

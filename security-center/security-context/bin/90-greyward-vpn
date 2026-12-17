@@ -1,0 +1,5 @@
+#!/usr/bin/sh
+# Never block NetworkManager dispatch or pass profile data into a shell.
+case "$1:$2" in
+    proton0:up|proton0:reapply) exec /usr/bin/systemctl --no-block start greyward-vpn-recovery.service ;;
+esac

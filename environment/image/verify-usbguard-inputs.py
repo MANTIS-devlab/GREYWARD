@@ -9,6 +9,32 @@ import subprocess
 
 
 SOURCES = {
+    'connectivity': {
+        **{'security-center/security-context/bin/' + name: '/usr/libexec/' + name
+           for name in ('greyward-vpn-recovery', 'greyward-update-action', 'greyward-auto-update')},
+        'security-center/security-context/bin/90-greyward-vpn':
+            '/usr/lib/NetworkManager/dispatcher.d/90-greyward-vpn',
+        **{'security-center/security-context/systemd/' + name: '/usr/lib/systemd/system/' + name
+           for name in ('greyward-auto-update.service', 'greyward-vpn-recovery.service')},
+        'security-center/security-context/systemd/10-greyward-control-plane.conf':
+            '/usr/lib/systemd/system/opensnitch.service.d/10-greyward-control-plane.conf',
+        **{'security-center/security-context/greyward_security_context/' + name:
+           '/usr/lib/greyward-security-context/greyward_security_context/' + name
+           for name in ('update_center_bus.py', 'update_center.py', 'offline_integrity.py',
+                        'shell_summary.py', 'shell_experience.py', 'privacy_capsule.py', 'user_bus.py')},
+        'security-center/security-context/systemd/10-greyward-offline-integrity.conf':
+            '/usr/lib/systemd/system/dnf5-offline-transaction.service.d/10-greyward-offline-integrity.conf',
+    },
+    'startup-f45': {
+        'packaging/greyward-enrollment/20-greyward-protected-login.conf':
+            '/usr/lib/systemd/system/greetd.service.d/20-greyward-protected-login.conf',
+        **{'packaging/greyward-enrollment/' + name: '/usr/lib/systemd/system/' + name
+           for name in ('greyward-seat-upgrade.service', 'greyward-sync-auth-dbus.service',
+                        'greyward-login-recovery.service')},
+        'packaging/greyward-enrollment/enroll.py': '/usr/libexec/greyward-enrollment',
+        'packaging/greyward-enrollment/sync-auth-dbus.py': '/usr/libexec/greyward-sync-auth-dbus',
+        'packaging/greyward-enrollment/migrate-dms-shell.py': '/usr/libexec/greyward-migrate-protected-dms-shell',
+    },
     'desktop-session': {
         'environment/session/greyward_oauth_callback.cil': '/usr/share/selinux/packages/greyward_oauth_callback.cil',
         'environment/session/greyward-desktop-defaults': '/usr/local/libexec/greyward-desktop-defaults',
@@ -58,6 +84,12 @@ SOURCES = {
            for name in ('network_location.py', 'geoip_update.py', 'user_bus.py', 'intelligence.py',
                         'network_patterns.py', 'network_intelligence.py', 'sensor_health.py',
                         'intelligence_service.py', 'process_identity.py')},
+        'security-center/security-context/systemd/greyward-history-evidence.service':
+            '/usr/lib/systemd/system/greyward-history-evidence.service',
+        **{'security-center/security-context/greyward_security_context/' + name:
+           '/usr/lib/greyward-security-context/greyward_security_context/' + name
+           for name in ('history_evidence.py', 'control_plane.py', 'network_merge.py',
+                        'recovery.py', 'file_security.py')},
         'security-center/security-context/bin/greyward-geoip-update': '/usr/libexec/greyward-geoip-update',
         **{'security-center/security-context/systemd/greyward-geoip-update.' + suffix:
            '/usr/lib/systemd/system/greyward-geoip-update.' + suffix for suffix in ('service', 'timer')},
@@ -84,6 +116,11 @@ SOURCES = {
             '/usr/share/greyward-application-security/enrollment/policy/greyward_application_services.te',
         'packaging/greyward-enrollment/runtime-boundary.cil':
             '/usr/share/greyward-application-security/enrollment/policy/runtime-boundary.cil',
+        'environment/production/selinux/greyward-application-services.fc':
+            '/usr/share/greyward-application-security/enrollment/policy/greyward_application_services.fc',
+        'packaging/greyward-enrollment/dbus-service-contexts.conf':
+            '/usr/share/greyward-application-security/enrollment/policy/dbus-service-contexts.conf',
+        'packaging/greyward-enrollment/enroll.py': '/usr/libexec/greyward-enrollment',
         'packaging/greyward-enrollment/migrate-dms-shell.py': '/usr/libexec/greyward-migrate-protected-dms-shell',
         **{'environment/production/selinux/' + name: '/usr/share/greyward-application-security/enrollment/policy/' + name.replace('-', '_')
            for name in ('greyward-application-usbguard-approval.te', 'greyward-application-usbguard-approval.fc',
@@ -122,7 +159,7 @@ def verify(repo, package, kind, read=rpm_file, manifest=None):
             expected = normalized(expected).replace(b'#!/bin/sh\n', b'#!/usr/bin/sh\n', 1)
             actual = normalized(actual).replace(b'#!/bin/sh\n', b'#!/usr/bin/sh\n', 1)
         if not actual or normalized(actual) != normalized(expected):
-            raise ValueError('Stale or missing USB approval payload; rebuild ' + kind + ': ' + installed)
+            raise ValueError('Stale or missing security payload, rebuild ' + kind + ': ' + installed)
     if kind == 'screenshot-enrollment':
         receipt = json.loads(read(package, '/usr/share/greyward-application-security/enrollment/inputs.json'))
         prepare = runpy.run_path(str(repo / 'security-center/packaging/application-security/desktop/prepare.py'))
@@ -169,4 +206,4 @@ if __name__ == '__main__':
     parser.add_argument('--dms-manifest', type=Path)
     args = parser.parse_args()
     verify(args.repo, args.rpm, args.kind, manifest=args.dms_manifest)
-    print('USB approval packaged inputs match canonical source: ' + args.kind)
+    print('Verified packaged security inputs for ' + args.kind)

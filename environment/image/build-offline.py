@@ -106,8 +106,24 @@ def check_floors(inventory, baseline):
             raise ValueError("Repository package is older than .149: " + name)
 
 
+MEDIA_KEY = "greyward-rpmfusion-free.gpg"
+MEDIA_REPO = "greyward-codecs.repo"
+MEDIA_PACKAGES = {"libavcodec-freeworld", "vlc-plugins-freeworld", "vvenc-libs", "x264-libs", "x265-libs"}
+
+
+def prepare_media_repositories(media, configs, future, keys):
+    """Use the same narrow package selection at build time and after installation."""
+    key = keys / MEDIA_KEY
+    shutil.copyfile(media / MEDIA_KEY, key)
+    source = (media / MEDIA_REPO).read_text()
+    (future / MEDIA_REPO).write_text(source)
+    (configs / MEDIA_REPO).write_text(source.replace(
+        f"file:///etc/pki/rpm-gpg/{MEDIA_KEY}", key.resolve().as_uri()
+    ).replace("skip_if_unavailable=True", "skip_if_unavailable=False"))
+
+
 def prepare_repositories(stage, work, offline, release="44"):
-    """Only Fedora and the canonical COPRs; never copy the host's repo config."""
+    """Use only GREYWARD-selected sources, independent of host repositories."""
     configs = work / "repos"
     configs.mkdir()
     future = offline / "update-repos"
@@ -139,6 +155,8 @@ def prepare_repositories(stage, work, offline, release="44"):
         (configs / (name + ".repo")).write_text(
             f"[{name}]\nname={name}\n{source}\nenabled=1\ngpgcheck=1\n"
             f"gpgkey=file://{keys / key}\nskip_if_unavailable=False\n")
+    if release == "45" and "libavcodec-freeworld" in lines(stage / "packages.txt"):
+        prepare_media_repositories(stage / "media", configs, future, keys)
     # The signed Office feed is for later installed updates, never a substitute
     # for the four exact staged RPMs or part of online dependency resolution.
     office = stage / 'office-source'
@@ -306,6 +324,21 @@ def verify_installer_repository(repo, verify_root, selection=(), *, release="44"
 
 
 def verify_signatures(packages, staged, offline):
+    keys = offline / "keys"
+    local_names = {p.name for p in staged}
+    upstream = {p for p in packages.glob("*.rpm") if p.name not in local_names}
+    media_key = keys / MEDIA_KEY
+    if media_key.is_file():
+        # A codec signature must never satisfy the check for a base OS RPM.
+        media = {p for p in upstream if p.name.startswith(tuple(n + "-" for n in MEDIA_PACKAGES))}
+        if set(rpm_inventory(sorted(media))) != {n + ".x86_64" for n in MEDIA_PACKAGES}:
+            raise ValueError("Unexpected or incomplete media codec RPM set")
+        verify_signed_group(media, [media_key])
+        upstream -= media
+    verify_signed_group(upstream, [key for key in keys.glob("*.gpg") if key != media_key])
+
+
+def verify_signed_group(packages, keys):
     # Upstream signatures are checked in a separate trust database. Local
     # GREYWARD/OpenSnitch inputs have already passed build.sh's hash contract.
     # rpm transitions to a confined SELinux domain. Keep its small temporary
@@ -315,14 +348,12 @@ def verify_signatures(packages, staged, offline):
         if Path("/sys/fs/selinux/enforce").exists():
             run("chcon", "--reference=/usr/lib/sysimage/rpm", trust)
         run("rpm", f"--dbpath={trust}", "--initdb")
-        for key in (offline / "keys").glob("*.gpg"):
+        for key in keys:
             run("rpm", f"--dbpath={trust}", "--import", key)
-        local_names = {p.name for p in staged}
-        for package in packages.glob("*.rpm"):
-            if package.name not in local_names:
-                result = run("rpmkeys", f"--dbpath={trust}", "--checksig", package, capture=True)
-                if "signatures OK" not in result:
-                    raise ValueError("Unsigned upstream RPM: " + package.name)
+        for package in sorted(packages):
+            result = run("rpmkeys", f"--dbpath={trust}", "--checksig", package, capture=True)
+            if "signatures OK" not in result:
+                raise ValueError("Unsigned upstream RPM: " + package.name)
 
 
 def reject_excluded_packages(inventory):
@@ -351,7 +382,13 @@ def verify_rpms(stage, work, offline, baseline):
         raise ValueError("Anaconda requires the staged GREYWARD branding RPM in its package closure")
     # Branding is needed before first boot for the encrypted disk prompt. Use
     # Anaconda's offline package transaction, like the rest of the boot stack.
-    installer_selection = [n for n in selection if n == boot_theme or n not in local_inventory]
+    # A locally pinned compositor library belongs to the base transaction.
+    # It has no separate first-boot installer, unlike the desktop packages.
+    early = {boot_theme, "wlroots.x86_64"}
+    for name in early.intersection(local_inventory):
+        if inventory.get(name) != local_inventory[name]:
+            raise ValueError(f"Staged system RPM missing from installer closure: {name}")
+    installer_selection = [n for n in selection if n in early or n not in local_inventory]
     (offline / "installer-packages.ks").write_text(
         "%packages --exclude-weakdeps\n" + "\n".join(installer_selection)
         + "\n-openssh-server\n%end\n")

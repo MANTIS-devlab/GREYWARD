@@ -32,6 +32,35 @@ class WorkflowTests(unittest.TestCase):
         for invalid in [{'schema':'greyward.administration/v1','available':'true','active':False,'authentication_window_seconds':120}, {'available':True}]:
             self.transport.call.return_value=json.dumps(invalid)
             with self.assertRaises(ApplicationReadError): self.api.administration_state()
+    def test_disconnected_client_discards_leases_even_if_owner_still_exists(self):
+        from greyward_security_context.application_workflows import WorkflowTransport
+        self.review()
+        bus = Mock()
+        bus.call_blocking.side_effect = OSError("closed")
+        bus.get_is_connected.return_value = False
+        transport = WorkflowTransport()
+        transport.bus, transport.owner = bus, ":1.33"
+        self.api.transport = transport
+        with self.assertRaisesRegex(ApplicationReadError, "BROKER_CHANGED"):
+            self.api.grants()
+        self.assertIsNone(transport.bus)
+        self.assertIsNone(transport.owner)
+        self.assertFalse(self.api.owners)
+        bus.call_blocking.assert_called_once()
+        bus.close.assert_not_called()
+
+    def test_refused_or_stale_registration_never_transfers_descriptor(self):
+        for enabled, revision in ((False, 1), (True, 2)):
+            self.transport.call.reset_mock()
+            self.transport.call.return_value = json.dumps({
+                "schema": "greyward.application-security/v1", "policy_revision": revision,
+                "enforcement_health": "UNKNOWN", "grants": [],
+                "capabilities": {"isolation": True, "policy_changes": enabled}})
+            with self.assertRaisesRegex(ApplicationReadError, "POLICY_UNAVAILABLE"):
+                self.api.preview((1002,10,123), "PreviewResourceRegistration", "hsst",
+                                 (object(), "CUSTOM", "Example", 1))
+            self.transport.call.assert_called_once_with("ListAccessGrants", "", ())
+
     def test_broker_restart_discards_leases_without_replaying_mutations(self):
         self.review()
         self.api.launches['launch_'+'f'*64] = ((1002,10,123),90,False)
@@ -94,6 +123,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertNotIn('path', json.dumps(value))
             self.assertEqual(self.api.event_cursor, 1)
             self.assertEqual(self.api.recent_access_blocks()[0]['count'], 1)
+            self.assertEqual(self.api.recent_access_blocks()[0]['action'], "READ")
             record.reset_mock()
             reply['events'] = [dict(item, sequence=2, attribution='EXACT')]; reply['cursor'] = 2
             self.transport.call.return_value = json.dumps(reply)
@@ -117,6 +147,7 @@ class WorkflowTests(unittest.TestCase):
             value = record.call_args.args[0]
             self.assertIsNone(value['application'])
             self.assertEqual(value['quality']['attribution'], 'UNKNOWN')
+            self.assertEqual(self.api.recent_access_blocks(), [])
             self.assertEqual(value['details']['observed_process']['executable_name'], 'python3')
             self.assertEqual(value['occurred_at'], '1970-01-01T00:02:03Z')
             for change in [{'pid': True}, {'executable_name': '/private/key'}, {'source': 'USER_CLAIM'}]:

@@ -4,7 +4,7 @@ Only one non-VPN link with explicit, non-root domains is eligible. DHCP DNS
 and domains stay on that link. A reversible /run drop-in supplies the public
 root scope; persistent administrator configuration is never edited.
 """
-import os
+from greyward_security_context.durable import publish_text
 import time
 from pathlib import Path
 
@@ -61,12 +61,7 @@ def _reload(bus):
 
 
 def _write_configuration(text):
-    temporary = CONFIG_PATH.with_suffix('.tmp')
-    if temporary.is_symlink():
-        raise ValueError('Secure DNS temporary configuration is a symlink')
-    temporary.write_text(text, encoding='utf-8')
-    os.chmod(temporary, 0o644)
-    os.replace(temporary, CONFIG_PATH)
+    publish_text(CONFIG_PATH, text, 0o644)
 
 
 def _same_link(props, snapshot):
@@ -128,7 +123,7 @@ def active_private_addresses(bus):
     return {str(dns.ipaddress.ip_address(bytes(item[1]))) for item in snapshot["dns_ex"]}
 
 
-def reconcile(bus, device, props, base, policy):
+def reconcile(bus, device, props, base, policy, previous=None):
     if _owned_configuration() == 'reset':
         restore(bus)
         props = dns._link(bus, device['ifindex'])
@@ -157,7 +152,7 @@ def reconcile(bus, device, props, base, policy):
     if bool(props.get("DefaultRoute", True)):
         manager.SetLinkDefaultRoute(device["ifindex"], False, timeout=dns.DBUS_CALL_TIMEOUT)
     base.update(public_scope="system", private_resolvers=[str(dns.ipaddress.ip_address(bytes(item[1]))) for item in snapshot["dns_ex"]])
-    for key in policy["provider_order"]:
+    for key in dns._probe_order(policy, previous, device["interface"], _global(bus), "system"):
         provider = dns.PROVIDERS[key]
         if owner != key or not dns._managed(_global(bus), provider):
             _write_configuration(_configuration(provider))

@@ -22,7 +22,7 @@ The project brings security decisions into the places you already work. The file
 </p>
 
 <p align="center"><sub>Current prerelease · 0.5.8 Sophon · x86_64 offline installer</sub><br>
-  <sub>Coming next · <a href="#generation-2">Generation 2 (0.6.0-cicada)</a> · ISO not yet available</sub></p>
+  <sub>Generation 2 · <a href="docs/patch-notes/0.6.0-cicada.md">0.6.0 Cicada candidate</a> · Publication pending</sub></p>
 
 <p align="center">
   <a href="#try-it-in-a-vm">Try it in a VM</a> ·
@@ -62,7 +62,7 @@ Office is powered by [WordCraft](https://github.com/storytold/wordcraft), [GridC
 
 ## Generation 2
 
-**Generation 2 is in development for 0.6.0 Cicada.** Its ISO is not yet available. The current download installs [0.5.8 Sophon](docs/patch-notes/0.5.8-sophon.md).
+**[0.6.0 Cicada](docs/patch-notes/0.6.0-cicada.md)** is the first Generation 2 installer candidate. Publication is pending. The current download installs [0.5.8 Sophon](docs/patch-notes/0.5.8-sophon.md).
 
 Generation 2 connects the desktop’s security tools so they can share what they observe. The panel, terminal and Security Center draw on the same checks. When information is stale or a service stops reporting, the desktop shows where coverage is incomplete.
 

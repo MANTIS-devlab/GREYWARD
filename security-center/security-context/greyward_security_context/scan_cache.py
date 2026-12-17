@@ -52,10 +52,16 @@ def fingerprint(path: Path) -> str | None:
 
 
 def schema(connection):
+    # This dedicated connection only handles bounded receipt data. Building
+    # the index on an existing cache must not need a writable temp directory.
+    connection.execute('PRAGMA temp_store=MEMORY')
     connection.execute('''CREATE TABLE IF NOT EXISTS file_scan_receipts (
         owner_uid INTEGER NOT NULL, path TEXT NOT NULL, fingerprint TEXT,
         database_version TEXT, state TEXT NOT NULL, scanned_at TEXT NOT NULL,
         operation_id TEXT NOT NULL, PRIMARY KEY(owner_uid, path))''')
+    # Reverse index order also breaks timestamp ties by newest rowid first.
+    connection.execute('''CREATE INDEX IF NOT EXISTS file_scan_receipts_by_time
+        ON file_scan_receipts(scanned_at)''')
 
 
 def save(store, owner_uid, path, before, after, generation, state, operation_id, timestamp, *, reason=None):
@@ -75,7 +81,7 @@ def save(store, owner_uid, path, before, after, generation, state, operation_id,
             connection.execute('''INSERT OR REPLACE INTO file_scan_receipts VALUES(?,?,?,?,?,?,?)''',
                 (int(owner_uid), str(path), after, generation, stored_state, timestamp, operation_id))
             connection.execute('''DELETE FROM file_scan_receipts WHERE rowid IN
-                (SELECT rowid FROM file_scan_receipts ORDER BY scanned_at DESC LIMIT -1 OFFSET 8192)''')
+                (SELECT rowid FROM file_scan_receipts ORDER BY scanned_at DESC, rowid DESC LIMIT -1 OFFSET 8192)''')
     finally:
         connection.close()
 

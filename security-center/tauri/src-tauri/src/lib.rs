@@ -1,22 +1,22 @@
 use chrono::Utc;
+mod folders;
 mod window_chrome;
 use dbus::blocking::Connection;
 use greyward_security_backends::{
     ActivityCategory, ActivityItem, ActivitySeverity, ApplicationPageQuery, CoreCollection,
-    FlatpakAvailability, MAX_APPLICATION_READ_BYTES, ProtectedResourcePageQuery, TrustZone,
-    change_active_trust_zone, choose_overall_posture, clear_activity, collect_core_collection,
-    collect_core_snapshot, collect_flatpak_facts, collect_network_facts, collect_portal_facts,
-    collect_tpm_capability, collect_usb_facts, decode_application_coverage,
-    decode_application_detail, decode_application_page, decode_protected_resource_lookup,
-    decode_protected_resource_page, evidence_domain_key, evidence_domain_route,
-    evidence_presentation, external_service_manifest, load_activity,
-    load_opensnitch_context_summary, read_actual_state, record_activity, resolve_flatpak_access,
-    set_accepted_deviation, write_safe_export,
+    FlatpakAvailability, MAX_APPLICATION_READ_BYTES, ProtectedResourcePageQuery, TrustZone, assess,
+    change_active_trust_zone, clear_activity, collect_core_collection, collect_core_snapshot,
+    collect_flatpak_facts, collect_network_facts, collect_portal_facts, collect_tpm_capability,
+    collect_usb_facts, decode_application_coverage, decode_application_detail,
+    decode_application_page, decode_protected_resource_lookup, decode_protected_resource_page,
+    evidence_domain_key, evidence_domain_route, evidence_presentation, external_service_manifest,
+    load_activity, load_opensnitch_context_summary, read_actual_state, record_activity,
+    resolve_flatpak_access, set_accepted_deviation, write_safe_export,
 };
 use greyward_security_domain::{
     AccessGrant, ApplicationCoverage, ApplicationInventoryPage, ApplicationLookup,
     ApplicationReadEnvelope, ClamAvStatus, OperationResult, PostureState, ProtectedResourceLookup,
-    ProtectedResourcePage, Requiredness, SecurityReference, WorkflowPreview,
+    ProtectedResourcePage, SecurityReference, WorkflowPreview,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -88,6 +88,10 @@ fn core_collection_for_read() -> CoreCollection {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(cached) = guard.as_ref()
         && cached.collected_at.elapsed() < CORE_SNAPSHOT_CACHE_TTL
+        && Utc::now()
+            .signed_duration_since(cached.collection.snapshot.generated_at)
+            .to_std()
+            .is_ok_and(|age| age < CORE_SNAPSHOT_CACHE_TTL)
     {
         startup_trace("core_collection_cache_hit");
         return cached.collection.clone();
@@ -221,11 +225,9 @@ pub struct ApplicationTechnicalDetails {
     pub arch: Option<String>,
     pub branch: Option<String>,
     pub runtime: Option<String>,
-    pub manifest_permissions: Vec<String>,
     pub effective_permissions: Vec<String>,
     pub deployment_commit: Option<greyward_security_domain::ContentGeneration>,
     pub identity_state: String,
-    pub local_overrides: Vec<String>,
 }
 #[derive(Clone, Serialize)]
 pub struct DevicePayload {
@@ -313,49 +315,8 @@ pub struct ActionResult {
 fn get_overview() -> Result<OverviewPayload, String> {
     startup_trace("get_overview_start");
     let snapshot = core_collection_for_read().snapshot;
-    let protected = snapshot
-        .checks
-        .iter()
-        .filter(|check| matches!(check.state, PostureState::Secure | PostureState::Protected))
-        .count();
-    let review_needed = snapshot
-        .checks
-        .iter()
-        .filter(|check| {
-            check.reason_code != "accepted-deviation"
-                && matches!(
-                    check.state,
-                    PostureState::ReviewNeeded | PostureState::ActionRequired
-                )
-        })
-        .count();
-    let unavailable = snapshot
-        .checks
-        .iter()
-        .filter(|check| {
-            check.reason_code != "accepted-deviation"
-                && matches!(
-                    check.state,
-                    PostureState::Unavailable | PostureState::Unknown
-                )
-        })
-        .count();
-    let required_uncertain = snapshot.checks.iter().any(|check| {
-        check.reason_code != "accepted-deviation"
-            && check.requiredness == Requiredness::Required
-            && matches!(
-                check.state,
-                PostureState::Unknown | PostureState::Unavailable
-            )
-    });
-    let domain_states: Vec<PostureState> =
-        snapshot.domains.iter().map(|domain| domain.state).collect();
-    let (state, tone, message_key, care_key, copy_values) = choose_overall_posture(
-        &domain_states,
-        review_needed,
-        unavailable,
-        required_uncertain,
-    );
+    let assessment = assess(&snapshot);
+    let (state, tone, message_key, care_key, copy_values) = assessment.presentation();
     let mut pending: Vec<_> = snapshot
         .checks
         .iter()
@@ -463,9 +424,9 @@ fn get_overview() -> Result<OverviewPayload, String> {
         },
         priority_findings,
         metrics: MetricsSummary {
-            protected,
-            review_needed,
-            unavailable,
+            protected: assessment.protected,
+            review_needed: assessment.review_needed,
+            unavailable: assessment.unavailable,
         },
         domains,
         activity: Vec::new(),
@@ -534,6 +495,7 @@ fn get_network_protection() -> Result<Value, String> {
         "zone": zone,
         "interface": network.interface,
         "connection": network.active_connection,
+        "profile_uuid": network.profile_uuid,
         "detail": "firewalld owns system and inbound network protection; it is separate from application interception."
     });
     Ok(value)
@@ -619,18 +581,12 @@ fn get_secure_dns() -> Result<Value, String> {
     security_context_method("systems.mantis.greyward.SecurityContext1.GetSecureDnsState")
 }
 #[tauri::command]
-fn set_secure_dns_mode(mode: String) -> Result<Value, String> {
-    security_context_payload_method(
-        "systems.mantis.greyward.SecurityContext1.SetSecureDnsMode",
-        &mode,
-    )
+async fn set_secure_dns_mode(mode: String) -> Result<Value, String> {
+    network_rules_call("SetSecureDnsMode", Value::String(mode)).await
 }
 #[tauri::command]
-fn set_secure_dns_provider(provider: String) -> Result<Value, String> {
-    security_context_payload_method(
-        "systems.mantis.greyward.SecurityContext1.SetSecureDnsProvider",
-        &provider,
-    )
+async fn set_secure_dns_provider(provider: String) -> Result<Value, String> {
+    network_rules_call("SetSecureDnsProvider", Value::String(provider)).await
 }
 #[tauri::command]
 fn retry_secure_dns() -> Result<Value, String> {
@@ -680,7 +636,10 @@ async fn network_rules_call(member: &'static str, payload: Value) -> Result<Valu
             SECURITY_CONTEXT_OBJECT_PATH,
             std::time::Duration::from_secs(timeout),
         );
-        let request = if member == "NetworkRemoveRule" {
+        let request = if matches!(
+            member,
+            "NetworkRemoveRule" | "SetSecureDnsMode" | "SetSecureDnsProvider"
+        ) {
             serde_json::from_str::<String>(&encoded)
                 .map_err(|_| "Invalid rule identifier.".to_string())?
         } else {
@@ -715,34 +674,20 @@ async fn network_rules_apply(payload: Value) -> Result<Value, String> {
 async fn network_rules_cancel(payload: Value) -> Result<Value, String> {
     network_rules_call("NetworkRulesCancel", payload).await
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn set_network_trust_zone(
     app: tauri::AppHandle,
     interface: String,
+    profile_uuid: String,
+    expected_zone: String,
     target: String,
 ) -> Result<ActionResult, String> {
-    let current = collect_network_facts();
+    let expected = parse_zone(&expected_zone)?;
     let requested = parse_zone(&target)?;
-    let Some(active_interface) = current.interface.clone() else {
-        return Ok(ActionResult {
-            ok: false,
-            message: "No active connection is available for a safe zone change.".into(),
-            refreshed: Some(network_payload()),
-            profile: None,
-            path: None,
-        });
-    };
-    if active_interface != interface {
-        return Ok(ActionResult {
-            ok: false,
-            message: "The active interface changed; no change was applied.".into(),
-            refreshed: Some(network_payload()),
-            profile: None,
-            path: None,
-        });
+    if !matches!(requested, TrustZone::Public | TrustZone::Trusted) {
+        return Err("Unsupported target zone.".into());
     }
-    let result = change_active_trust_zone(&interface, current.trust_zone, requested);
-    let refreshed = network_payload();
+    let result = change_active_trust_zone(&interface, &profile_uuid, expected, requested);
     match result {
         Ok(zone) => {
             let _ = record_action(
@@ -753,7 +698,7 @@ fn set_network_trust_zone(
             Ok(ActionResult {
                 ok: true,
                 message: format!("Verified current zone: {zone:?}."),
-                refreshed: Some(refreshed),
+                refreshed: None,
                 profile: None,
                 path: None,
             })
@@ -761,7 +706,7 @@ fn set_network_trust_zone(
         Err(error) => Ok(ActionResult {
             ok: false,
             message: format!("Trust-zone change failed: {error}"),
-            refreshed: Some(refreshed),
+            refreshed: None,
             profile: None,
             path: None,
         }),
@@ -867,9 +812,6 @@ fn normalize_application_access(app: greyward_security_backends::FlatpakApp) -> 
             arch: app.arch,
             branch: app.branch,
             runtime: app.runtime,
-            // Historical wire key retained as a compatibility alias; the
-            // provider returns an effective context, not a raw manifest.
-            manifest_permissions: app.permissions.clone(),
             effective_permissions: app.permissions,
             deployment_commit: app.deployment_commit,
             identity_state: match app.identity_state {
@@ -880,7 +822,6 @@ fn normalize_application_access(app: greyward_security_backends::FlatpakApp) -> 
                 greyward_security_backends::FlatpakAvailability::Unknown => "UNKNOWN",
             }
             .to_owned(),
-            local_overrides: app.overrides,
         },
     }
 }
@@ -975,6 +916,27 @@ fn get_recovery() -> Result<Value, String> {
 }
 
 #[tauri::command(async)]
+fn review_recovery_point(point_id: String) -> Result<Value, String> {
+    if point_id.len() != 25
+        || !point_id
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() || matches!(b, b'T' | b'Z' | b'-'))
+    {
+        return Err("Invalid recovery point".into());
+    }
+    run_json_helper(
+        PathBuf::from("/usr/bin/pkexec"),
+        &[
+            recovery_helper_path().to_string_lossy().into_owned(),
+            "review-restore".into(),
+            point_id,
+        ],
+        None,
+        RECOVERY_HELPER_TIMEOUT_SECONDS,
+    )
+}
+
+#[tauri::command(async)]
 fn create_recovery_point() -> Result<Value, String> {
     let helper = recovery_helper_path();
     let args: Vec<String> = vec!["create".into(), "--reason".into(), "manual".into()];
@@ -1038,31 +1000,53 @@ fn interactive_output(command: &mut Command) -> Result<std::process::Output, Str
     }
 }
 
-fn pick_directory() -> Result<Option<String>, String> {
-    let mut command = Command::new("zenity");
-    command.args([
-        "--file-selection",
-        "--directory",
-        "--title=Choose a backup destination",
-    ]);
-    let output = interactive_output(&mut command)
-        .map_err(|error| format!("The native directory picker failed: {error}"))?;
-    if !output.status.success() {
-        return if output.status.code() == Some(1) && output.stderr.is_empty() {
-            Ok(None)
-        } else {
-            Err("The native directory picker is unavailable.".into())
-        };
+fn selection_path(bytes: Vec<u8>) -> Result<String, String> {
+    let mut path =
+        String::from_utf8(bytes).map_err(|_| "The file name is not valid UTF-8.".to_string())?;
+    // Zenity appends a newline. Whitespace before it belongs to the name.
+    // The path input in WebKit cannot represent embedded CR or LF.
+    if path.ends_with('\n') {
+        path.pop();
     }
-    let path = String::from_utf8(output.stdout)
-        .map_err(|_| "The directory picker returned an invalid path.".to_string())?
-        .trim()
-        .to_string();
-    Ok((!path.is_empty()).then_some(path))
+    if !path.starts_with('/') || path.len() > 4096 || path.chars().any(char::is_control) {
+        return Err("Choose a local path without control characters.".into());
+    }
+    Ok(path)
+}
+
+fn choose_path(directory: bool, english: &str, french: &str) -> Result<Option<String>, String> {
+    let language = webkit2gtk::glib::language_names();
+    let title = if language
+        .first()
+        .is_some_and(|s| s.split(['.', '@', '_', '-']).next() == Some("fr"))
+    {
+        french
+    } else {
+        english
+    };
+    let mut command = Command::new("/usr/bin/zenity");
+    command.args(["--file-selection", "--title", title]);
+    if directory {
+        command.arg("--directory");
+    }
+    let output = interactive_output(&mut command)?;
+    match output.status.code() {
+        Some(0) => selection_path(output.stdout).map(Some),
+        Some(1) if output.stderr.is_empty() => Ok(None),
+        _ => Err("The file chooser could not complete the selection.".into()),
+    }
+}
+
+fn pick_directory() -> Result<Option<String>, String> {
+    choose_path(
+        true,
+        "Choose a backup destination",
+        "Choisir la destination de la sauvegarde",
+    )
 }
 
 fn prompt_secret(title: &str) -> Result<Option<String>, String> {
-    let mut command = Command::new("zenity");
+    let mut command = Command::new("/usr/bin/zenity");
     command.args(["--password", &format!("--title={title}")]);
     let output = interactive_output(&mut command)
         .map_err(|error| format!("The native password prompt failed: {error}"))?;
@@ -1225,6 +1209,56 @@ fn get_recovery_workspace() -> Value {
     })
 }
 
+fn current_usb_review(data: &Value, reference: &str, permanent: bool) -> bool {
+    if reference.len() != 32
+        || !reference
+            .bytes()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+    {
+        return false;
+    }
+    let Some(rows) = data["live_devices"].as_array() else {
+        return false;
+    };
+    let mut matched = rows.iter().filter(|row| row["reference"] == reference);
+    matched
+        .next()
+        .is_some_and(|row| row["access"] == "BLOCKED" && (!permanent || row["can_persist"] == true))
+        && matched.next().is_none()
+}
+
+#[tauri::command(async)]
+fn review_usb_device(reference: String, permanent: bool) -> Result<String, String> {
+    static REVIEW: Mutex<()> = Mutex::new(());
+    let _guard = REVIEW
+        .try_lock()
+        .map_err(|_| "USB approval already in progress.".to_owned())?;
+    // The protected client performs its own authorization and live readback.
+    // The WebView supplies only an opaque attachment reference and duration.
+    let inventory =
+        security_context_method("systems.mantis.greyward.SecurityContext1.GetDeviceOverview")?;
+    if !current_usb_review(&inventory, &reference, permanent) {
+        return Ok("STALE".into());
+    }
+    let mut command = Command::new("/usr/libexec/greyward-usbguard-approval");
+    command
+        .arg(reference)
+        .arg(if permanent { "always" } else { "once" })
+        .stdin(Stdio::null());
+    let output = interactive_output(&mut command)?;
+    let result: Value = serde_json::from_slice(&output.stdout)
+        .map_err(|_| "Missing protected approval response.".to_owned())?;
+    let state = match result["state"].as_str() {
+        Some("COMPLETE") if output.status.success() && result["ok"] == true => "COMPLETE",
+        Some("CANCELLED") => "CANCELLED",
+        Some("DENIED" | "REFUSED") => "DENIED",
+        Some("REMOVED" | "STALE") => "STALE",
+        Some("UNAVAILABLE") => "UNAVAILABLE",
+        _ => "INDETERMINATE",
+    };
+    Ok(state.to_owned())
+}
+
 #[tauri::command(async)]
 fn get_devices() -> Result<DevicePayload, String> {
     let usb = collect_usb_facts();
@@ -1242,37 +1276,22 @@ fn get_devices() -> Result<DevicePayload, String> {
     )
     .unwrap_or_else(|_| json!({"summary":{"source_state":"UNAVAILABLE","connected_external":null,"new_unknown_count":null,"new_unknown":[]},"devices":[]}));
     Ok(DevicePayload {
-        usb: vec![
-            row(
-                "USBGUARD",
-                if usb_installed {
-                    "INSTALLED"
-                } else {
-                    "UNAVAILABLE"
-                },
-                &format!(
-                    "Installed capability: {} Â· Enforcement: {:?}",
-                    if usb_installed { "present" } else { "absent" },
-                    usb.policy
-                ),
-                if usb_enforcing {
-                    "protected"
-                } else if usb_installed {
-                    "review"
-                } else {
-                    "unavailable"
-                },
-            ),
-            row(
-                "CONNECTED DEVICES",
-                &usb.connected_devices.to_string(),
-                &format!(
-                    "Authorized: {} Â· Unknown: {}",
-                    usb.authorized_devices, usb.unknown_devices
-                ),
-                "unknown",
-            ),
-        ],
+        usb: vec![row(
+            "USBGUARD",
+            match (&usb.availability, &usb.policy) {
+                _ if usb_enforcing => "RUNNING",
+                (_, greyward_security_backends::UsbGuardPolicy::Stopped) => "STOPPED",
+                _ => "UNAVAILABLE",
+            },
+            "",
+            if usb_enforcing {
+                "protected"
+            } else if usb_installed {
+                "review"
+            } else {
+                "unavailable"
+            },
+        )],
         tpm: collect_tpm_capability(),
         tpm_guide_read: tpm_guide_read(),
         device_history,
@@ -1549,27 +1568,6 @@ fn application_review(payload: &str) -> Result<WorkflowPreview, String> {
     preview.validate().map_err(|error| error.to_string())?;
     Ok(preview)
 }
-fn application_picker(directory: bool) -> Result<Option<String>, String> {
-    let mut command = Command::new("zenity");
-    command.args([
-        "--file-selection",
-        "--title=Application Guard â€” choose a resource or installed tool",
-    ]);
-    if directory {
-        command.arg("--directory");
-    }
-    let output = interactive_output(&mut command)?;
-    if !output.status.success() {
-        return Ok(None);
-    }
-    let path =
-        String::from_utf8(output.stdout).map_err(|_| "The selection was invalid.".to_string())?;
-    let path = path.trim_end_matches(['\r', '\n']);
-    if path.is_empty() || path.len() > 4096 || !path.starts_with('/') || path.contains('\0') {
-        return Err("The selection was invalid.".into());
-    }
-    Ok(Some(path.to_owned()))
-}
 #[tauri::command(async)]
 fn pick_application_security_resource(
     revision: u64,
@@ -1592,7 +1590,12 @@ fn pick_application_security_resource(
     {
         return Err("Choose a bounded resource label and refresh policy first.".into());
     }
-    let Some(path) = application_picker(true)? else {
+    let Some(path) = choose_path(
+        true,
+        "Choose a folder to protect",
+        "Choisir un dossier à protéger",
+    )?
+    else {
         return Ok(None);
     };
     let directory = rustix::fs::open(
@@ -1628,7 +1631,12 @@ fn pick_application_security_grant(
     {
         return Err("Select registered resources and refresh policy first.".into());
     }
-    let Some(path) = application_picker(false)? else {
+    let Some(path) = choose_path(
+        false,
+        "Choose an installed application",
+        "Choisir une application installée",
+    )?
+    else {
         return Ok(None);
     };
     greyward_security_domain::InstalledExecutablePath::try_from(path.as_str())
@@ -1701,7 +1709,12 @@ struct ApplicationLaunchResult {
 }
 #[tauri::command(async)]
 fn pick_application_security_launch() -> Result<Option<ApplicationLaunchReview>, String> {
-    let Some(path) = application_picker(false)? else {
+    let Some(path) = choose_path(
+        false,
+        "Choose a file to run in isolation",
+        "Choisir un fichier à exécuter en isolation",
+    )?
+    else {
         return Ok(None);
     };
     let descriptor = rustix::fs::open(
@@ -1802,17 +1815,61 @@ fn update_center_dbus_call<A: dbus::arg::AppendAll>(
         .map_err(|_| "GREYWARD Update Center returned invalid JSON.".into())
 }
 
-fn navigation_request_path() -> std::path::PathBuf {
+fn session_directory() -> std::path::PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|value| !value.is_empty())
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("greyward-security-center-navigation")
+        .unwrap_or_else(|| format!("/run/user/{}", rustix::process::geteuid().as_raw()).into())
+}
+
+fn private_directory(path: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = path.symlink_metadata()?;
+    if !path.is_absolute()
+        || !meta.is_dir()
+        || meta.uid() != rustix::process::geteuid().as_raw()
+        || meta.mode() & 0o077 != 0
+    {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(())
+}
+
+fn navigation_request_path() -> std::path::PathBuf {
+    session_directory().join("greyward-security-center-navigation")
+}
+
+fn take_request(path: &std::path::Path) -> std::io::Result<String> {
+    use rustix::fs::{Mode, OFlags, open};
+    use std::io::Read;
+    // The timer and UI can race. Claim by rename so consuming this message
+    // never deletes the next request deposited by the launcher.
+    static TAKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = TAKING.lock().map_err(|_| std::io::ErrorKind::Other)?;
+    private_directory(path.parent().ok_or(std::io::ErrorKind::InvalidInput)?)?;
+    let claimed = path.with_extension("claimed");
+    std::fs::rename(path, &claimed)?;
+    let opened = open(
+        &claimed,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    );
+    std::fs::remove_file(claimed)?;
+    let file = std::fs::File::from(opened?);
+    if !file.metadata()?.is_file() {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    let mut value = String::new();
+    if file.take(257).read_to_string(&mut value)? > 256 {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    Ok(value)
 }
 
 #[tauri::command]
 fn consume_navigation_request(app: tauri::AppHandle) -> Result<Option<String>, String> {
     let path = navigation_request_path();
-    let raw = match std::fs::read_to_string(&path) {
+    let raw = match take_request(&path) {
         Ok(value) => value.trim().to_string(),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
@@ -1821,7 +1878,6 @@ fn consume_navigation_request(app: tauri::AppHandle) -> Result<Option<String>, S
             ));
         }
     };
-    let _ = std::fs::remove_file(path);
     let mut lines = raw.lines();
     let value = lines.next().unwrap_or("").trim().to_string();
     let event_id = lines.next().unwrap_or("").trim().to_string();
@@ -1962,6 +2018,18 @@ fn list_file_security_detections(state: Option<String>) -> Result<serde_json::Va
     )
 }
 #[tauri::command]
+fn review_file_security_detection(
+    detection_id: String,
+    digest: String,
+    decision: String,
+) -> Result<serde_json::Value, String> {
+    security_context_payload_method(
+        "systems.mantis.greyward.SecurityContext1.ReviewDetection",
+        &serde_json::json!({"detection_id": detection_id, "digest": digest, "decision": decision})
+            .to_string(),
+    )
+}
+#[tauri::command]
 fn quarantine_file_security_detection(detection_id: String) -> Result<serde_json::Value, String> {
     security_context_string_method(
         "systems.mantis.greyward.SecurityContext1.QuarantineDetection",
@@ -2000,45 +2068,36 @@ fn sanitize_copy(path: String) -> Result<serde_json::Value, String> {
         &path,
     )
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn safe_open(path: String) -> Result<serde_json::Value, String> {
     if path.len() > 4096 {
         return Err("Safe Open rejected an oversized path.".into());
     }
     security_context_string_method("systems.mantis.greyward.SecurityContext1.SafeOpen", &path)
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn pick_safe_open_file() -> Result<Option<String>, String> {
-    let mut command = std::process::Command::new("zenity");
-    command.args(["--file-selection", "--title=Choose a file for Safe Open"]);
-    let output = interactive_output(&mut command)
-        .map_err(|error| format!("The native file picker failed: {error}"))?;
-    if !output.status.success() {
-        return Ok(None);
-    }
-    let path = String::from_utf8(output.stdout)
-        .map_err(|_| "The native file picker returned an invalid path.".to_string())?
-        .trim()
-        .to_string();
-    Ok((!path.is_empty()).then_some(path))
+    choose_path(
+        false,
+        "Choose a file for Safe Open",
+        "Choisir un fichier à ouvrir en sécurité",
+    )
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn pick_file_security_source(directory: bool) -> Result<Option<String>, String> {
-    let mut command = std::process::Command::new("zenity");
-    command.args([
-        "--file-selection",
-        "--title=Choose a file or folder for scanning",
-    ]);
     if directory {
-        command.arg("--directory");
+        choose_path(
+            true,
+            "Choose a folder to scan",
+            "Choisir un dossier à analyser",
+        )
+    } else {
+        choose_path(
+            false,
+            "Choose a file to scan",
+            "Choisir un fichier à analyser",
+        )
     }
-    let output = interactive_output(&mut command)
-        .map_err(|error| format!("The native file picker failed: {error}"))?;
-    if !output.status.success() {
-        return Ok(None);
-    }
-    let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    Ok((!value.is_empty()).then_some(value))
 }
 #[tauri::command]
 fn open_software() -> Result<serde_json::Value, String> {
@@ -2117,7 +2176,9 @@ fn get_filesecurity() -> Result<serde_json::Value, String> {
                 })
             });
     Ok(serde_json::json!({
+        "administrator": file_security.get("administrator").and_then(Value::as_bool),
         "clamav": file_security.get("clamav").cloned().unwrap_or(serde_json::Value::Null),
+        "arrival_scanning": file_security.get("arrival_scanning").cloned().unwrap_or(Value::Null),
         "active_scan": file_security.get("active_scan").cloned().unwrap_or(serde_json::Value::Null),
         "latest_scan": file_security.get("latest_scan").cloned().unwrap_or(serde_json::Value::Null),
         "detections": file_security.get("detections").cloned().unwrap_or(Value::Null),
@@ -2493,57 +2554,50 @@ fn record_action(title: &str, detail: &str) -> Result<(), String> {
     })
     .map_err(|e| e.to_string())
 }
-struct InstanceLock {
-    path: std::path::PathBuf,
-}
-impl InstanceLock {
-    fn acquire() -> Option<Self> {
-        let dir = std::env::var_os("XDG_RUNTIME_DIR")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir);
-        let path = dir.join("greyward-security-center.lock");
-        for _ in 0..2 {
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-            {
-                Ok(file) => {
-                    use std::io::Write;
-                    let mut file = file;
-                    let _ = writeln!(file, "{}", std::process::id());
-                    return Some(Self { path });
-                }
-                Err(_) => {
-                    let stale = std::fs::read_to_string(&path)
-                        .ok()
-                        .and_then(|pid| pid.trim().parse::<u32>().ok())
-                        .map(|pid| {
-                            #[cfg(unix)]
-                            {
-                                !std::path::Path::new("/proc").join(pid.to_string()).exists()
-                            }
-                            #[cfg(not(unix))]
-                            {
-                                false
-                            }
-                        })
-                        .unwrap_or(false);
-                    if stale {
-                        let _ = std::fs::remove_file(&path);
-                    } else {
-                        return None;
-                    }
-                }
-            }
-        }
-        None
+// The kernel releases this descriptor on exit, including a crash. Never
+// unlink a held lock, which would let a concurrent opener lock a new inode.
+fn acquire_instance(dir: &std::path::Path) -> std::io::Result<Option<std::os::fd::OwnedFd>> {
+    use rustix::fs::{FlockOperation, Mode, OFlags, flock, open};
+    private_directory(dir)?;
+    let fd = open(
+        dir.join("greyward-security-center.flock"),
+        OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )?;
+    if !rustix::fs::FileType::from_raw_mode(rustix::fs::fstat(&fd)?.st_mode).is_file() {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    match flock(&fd, FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => Ok(Some(fd)),
+        Err(rustix::io::Errno::AGAIN) => Ok(None),
+        Err(error) => Err(error.into()),
     }
 }
-impl Drop for InstanceLock {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-    }
+
+#[test]
+fn session_lock_and_requests_recover_without_pid_or_shared_tmp() {
+    use std::os::unix::fs::{DirBuilderExt, symlink};
+    let dir = std::env::temp_dir().join(format!(
+        "gw-lock-{}-{}",
+        std::process::id(),
+        Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let old = dir.join("greyward-security-center.lock");
+    std::fs::write(&old, std::process::id().to_string()).unwrap();
+    let first = acquire_instance(&dir).unwrap().unwrap();
+    assert!(acquire_instance(&dir).unwrap().is_none());
+    drop(first);
+    assert!(acquire_instance(&dir).unwrap().is_some());
+    let path = dir.join("request");
+    symlink(&old, &path).unwrap();
+    assert!(take_request(&path).is_err());
+    std::fs::write(&path, [0; 257]).unwrap();
+    assert!(take_request(&path).is_err());
+    std::fs::write(&path, "history").unwrap();
+    assert_eq!(take_request(&path).unwrap(), "history");
+    assert!(take_request(&path).is_err());
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 pub fn run_cli_or_gui() {
@@ -2569,10 +2623,14 @@ pub fn run() {
     let _instance_lock = if std::env::var_os("GREYWARD_CONTEXT_FILE").is_some() {
         None
     } else {
-        let Some(lock) = InstanceLock::acquire() else {
-            return;
-        };
-        Some(lock)
+        match acquire_instance(&session_directory()) {
+            Ok(Some(lock)) => Some(lock),
+            Ok(None) => return,
+            Err(error) => {
+                eprintln!("Security Center cannot lock the session directory: {error}");
+                std::process::exit(1);
+            }
+        }
     };
     startup_trace("instance_lock_ready");
     startup_trace("tauri_builder_start");
@@ -2657,6 +2715,7 @@ pub fn run() {
             get_file_security_scan_status,
             cancel_file_security_scan,
             list_file_security_detections,
+            review_file_security_detection,
             quarantine_file_security_detection,
             restore_file_security_detection,
             delete_file_security_detection,
@@ -2699,6 +2758,9 @@ pub fn run() {
             list_application_security_resources,
             get_application_security_resource,
             list_application_security_grants,
+            folders::list_locked_folders,
+            folders::review_folder,
+            folders::finish_folder_review,
             pick_application_security_resource,
             pick_application_security_grant,
             pick_application_security_revocation,
@@ -2710,8 +2772,10 @@ pub fn run() {
             get_application_security_operation,
             cancel_application_security_operation,
             get_devices,
+            review_usb_device,
             get_recovery_workspace,
             get_recovery,
+            review_recovery_point,
             create_recovery_point,
             cleanup_recovery_points,
             get_backup,
@@ -2734,8 +2798,65 @@ pub fn run() {
 }
 
 #[cfg(test)]
+mod usb_tests {
+    use super::{current_usb_review, json};
+
+    #[test]
+    fn only_a_single_live_blocked_attachment_permits_review() {
+        let id = "a".repeat(32);
+        let mut row = json!({"access":"BLOCKED", "reference":id, "can_persist":false});
+        let view = |r: &serde_json::Value| json!({"live_devices":[r]});
+        assert!(current_usb_review(&view(&row), &id, false));
+        assert!(!current_usb_review(&view(&row), &id, true));
+        row["can_persist"] = json!(true);
+        assert!(current_usb_review(&view(&row), &id, true));
+        assert!(!current_usb_review(
+            &json!({"live_devices":[row,row]}),
+            &id,
+            false
+        ));
+        assert!(!current_usb_review(&json!({"devices":[row]}), &id, false));
+        assert!(!current_usb_review(&view(&row), &"b".repeat(32), false));
+        row["access"] = json!("CURRENT");
+        assert!(!current_usb_review(&view(&row), &id, false));
+    }
+}
+
+#[cfg(test)]
+mod chooser_tests {
+    use super::selection_path;
+
+    #[test]
+    fn path_keeps_the_exact_selected_name() {
+        for name in ["/tmp/paper  ", "/tmp/été", "/tmp/file\u{00a0}"] {
+            assert_eq!(
+                selection_path(format!("{name}\n").into_bytes()).unwrap(),
+                name
+            );
+            assert_eq!(selection_path(name.as_bytes().to_vec()).unwrap(), name);
+        }
+    }
+
+    #[test]
+    fn invalid_or_multiline_choices_never_become_another_path() {
+        for value in [
+            "",
+            "relative",
+            "/tmp/a\r\n",
+            "/tmp/a\n\n",
+            "/a\n/b\n",
+            "/a\0b",
+        ] {
+            assert!(selection_path(value.as_bytes().to_vec()).is_err());
+        }
+        assert!(selection_path(b"/bad\xff\n".to_vec()).is_err());
+        assert!(selection_path(format!("/{}", "x".repeat(4096)).into_bytes()).is_err());
+    }
+}
+
+#[cfg(test)]
 mod posture_tests {
-    use super::choose_overall_posture;
+    use greyward_security_backends::choose_overall_posture;
     use greyward_security_domain::PostureState;
 
     #[test]

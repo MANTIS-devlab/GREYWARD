@@ -1,9 +1,10 @@
 [Unit]
 Description=Check GREYWARD protected D-Bus after system updates
 ConditionPathExists=/etc/greyward-production-complete
-ConditionPathExists=/var/lib/greyward/application-security/installation/transaction.json
+ConditionPathExists=!/system-update
 After=local-fs.target systemd-logind.service
 Before=greetd.service
+OnFailure=greyward-login-recovery.service
 
 [Service]
 Type=oneshot

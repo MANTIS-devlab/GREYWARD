@@ -29,6 +29,7 @@ wireplumber
 wl-clipboard
 NetworkManager
 NetworkManager-wifi
+wireguard-tools
 NetworkManager-openvpn
 net-tools
 bluez

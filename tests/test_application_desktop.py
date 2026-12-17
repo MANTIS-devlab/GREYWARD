@@ -87,6 +87,16 @@ class DesktopLifetime(unittest.TestCase):
                 session.renderer_environment('display', dmi, drm, dri)['WLR_RENDERER'],
                 'pixman')
 
+    def test_non_utf8_firmware_identity_does_not_abort_sign_in(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'sys_vendor').write_bytes(b'OEM\xff')
+            (root / 'product_name').write_bytes(b'Virtual Machine\x80')
+            (root / 'renderD128').touch()
+            self.assertTrue(session.requires_software_renderer(root, root, root))
+            (root / 'product_name').write_bytes(b'Desktop\x80')
+            self.assertFalse(session.requires_software_renderer(root, root, root))
+
     def test_worker_sets_renderer_per_protected_scope(self):
         library = SimpleNamespace(setexeccon=lambda value: 0)
 

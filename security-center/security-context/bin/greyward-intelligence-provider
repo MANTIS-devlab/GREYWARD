@@ -1,0 +1,11 @@
+#!/usr/bin/python3 -I
+from sys import path
+
+with open("/proc/self/attr/current", encoding="ascii") as context:
+    if context.read().split(":")[2:3] != ["greyward_intelligence_t"]:
+        raise SystemExit("Intelligence requires its dedicated SELinux domain")
+
+path.insert(0, "/usr/lib/greyward-security-context")
+from greyward_security_context.intelligence_service import main
+
+main()

@@ -12,31 +12,38 @@ SYSFS = Path('/sys')
 EXTERNAL = re.compile(r'card[0-9]+-(?:DP|HDMI-A|DVI-D|DVI-I)-[0-9]+$')
 
 
-def connectors(sysfs=SYSFS):
-    root = sysfs.resolve()
-    result = []
+def nouveau_cards(root):
     for card in sorted((root / 'class/drm').glob('card[0-9]*')):
         if not re.fullmatch(r'card[0-9]+', card.name):
             continue
         try:
-            if (card / 'device/driver').resolve(strict=True).name != 'nouveau':
+            if ((card / 'device/driver').resolve(strict=True).name == 'nouveau'
+                    and (card / 'device/vendor').read_text().strip() == '0x10de'):
+                yield card
+        except (OSError, ValueError):
+            continue
+
+
+def connectors(sysfs=SYSFS):
+    root = sysfs.resolve()
+    result = []
+    for card in nouveau_cards(root):
+        for connector in sorted(card.parent.glob(card.name + '-*')):
+            if not EXTERNAL.fullmatch(connector.name):
                 continue
-            if (card / 'device/vendor').read_text().strip() != '0x10de':
-                continue
-            for connector in sorted(card.parent.glob(card.name + '-*')):
-                if not EXTERNAL.fullmatch(connector.name):
-                    continue
+            try:
                 status = (connector / 'status').resolve(strict=True)
                 if not status.is_relative_to(root) or status.parent.name != connector.name:
                     continue
                 info = status.stat()
-                if info.st_uid != 0 or info.st_mode & 0o022:
-                    continue
-                result.append(status)
-                if len(result) >= 32:
-                    return result
-        except (OSError, ValueError):
-            continue
+            except (OSError, ValueError):
+                # DRM can remove an MST port between enumeration and stat.
+                continue
+            if info.st_uid != 0 or info.st_mode & 0o022:
+                continue
+            result.append(status)
+            if len(result) >= 32:
+                return result
     return result
 
 
@@ -50,15 +57,16 @@ def detect(status):
 
 
 def recover(sysfs=SYSFS, pause=time.sleep, probe=detect):
-    targets = connectors(sysfs)
-    if not targets:
+    if not any(nouveau_cards(sysfs.resolve())):
         return 0
-    pause(1.0)  # Coalesce the USB2/USB3 hub pair and let KVM video routing settle.
+    # systemd coalesces the hub pair while this oneshot is running. Start
+    # waking a suspended GPU now. Keep two retries for slow video routing.
     count = 0
-    for delay in (0, 1.0, 2.0):
+    for delay in (0, 1.25, 2.75):
         if delay:
             pause(delay)
-        for status in targets:
+        # Revalidate ownership and account for hotplug on every pass.
+        for status in connectors(sysfs):
             try:
                 if probe(status):
                     count += 1

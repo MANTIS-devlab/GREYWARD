@@ -2,6 +2,8 @@
 use crate::{ExecutionHandle, PolicyStore, StoreError};
 use std::process::{Command, Stdio};
 
+pub(crate) const START_SECONDS: u64 = 20;
+
 pub(crate) fn verified(uid: u32) -> bool {
     verified_mode(uid, "verified")
 }
@@ -111,7 +113,7 @@ pub(crate) fn start(actor: &ExecutionHandle) -> Result<(), StoreError> {
         .env("PATH", "/usr/bin:/usr/sbin")
         .args([
             "--kill-after=1",
-            "20",
+            &START_SECONDS.to_string(),
             "/usr/bin/systemd-run",
             "--quiet",
             "--wait",

@@ -308,3 +308,16 @@ test("a different actor cannot reuse an export at the same policy revision", asy
   uid=1001;
   await assert.rejects(controller.exportDocument("application"));
 });
+
+test("incident review shows the exact account and executable and never auto-applies", async () => {
+  const calls = [];
+  const {controller} = fixture(async (command, args) => {
+    calls.push(command);
+    if(command === "network_rules_list") return page([]);
+    assert.equal(args.payload.commands[0].operation,"contain");
+    return {ok:true, transaction:"review",changes:[{operation:"create",rule:{...rule,lifetime:"15m"}}], warnings:[]};
+  });
+  await controller.reviewCommands([{operation:"contain",event_id:"behavior-"+"a".repeat(32)}]);
+  assert.match(controller.markup(), /<code>\/usr\/bin\/example · UID 1000<\/code>/);
+  assert.deepEqual(calls,["network_rules_list","network_rules_list","network_rules_preview"]);
+});

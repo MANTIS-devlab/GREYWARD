@@ -1,0 +1,117 @@
+#!/usr/bin/python3 -I
+"""Recover a silent Proton app WireGuard connection without dropping its routes."""
+import ipaddress
+import re
+import socket
+import subprocess
+import sys
+import time
+from typing import NamedTuple
+
+DEVICE = "proton0"
+# Proton client WireGuard UDP defaults. Never fall back to another protocol.
+PORTS = (51820, 443, 500, 4500, 88, 1224)
+
+
+class Link(NamedTuple):
+    index: int
+    profile: str
+    peer: str
+    address: str
+    port: int
+    handshake: int
+    received: int
+    sent: int
+
+
+def command(*args):
+    return subprocess.check_output(args, timeout=4, text=True).strip()
+
+
+def read_link():
+    index = socket.if_nametoindex(DEVICE)
+    profiles = command("/usr/bin/nmcli", "-g", "UUID,TYPE,DEVICE,FILENAME",
+                       "connection", "show", "--active").splitlines()
+    # Exclude persistent, imported, manually configured and other VPN profiles.
+    profiles = [p for p in profiles if re.fullmatch(
+        r"[0-9a-f-]{36}:wireguard:proton0:/run/NetworkManager/system-connections/"
+        r"ProtonVPN [^/]+\.nmconnection", p)]
+    if len(profiles) != 1:
+        return None
+
+    def field(name):
+        # Never request dump, private keys or profile secrets.
+        row, = command("/usr/bin/wg", "show", DEVICE, name).splitlines()
+        return row.split()
+
+    peer, endpoint = field("endpoints")
+    key, stamp = field("latest-handshakes")
+    other, received, sent = field("transfer")
+    host, _, port = endpoint.rpartition(":")
+    host = ipaddress.ip_address(host)
+    if (key != peer or other != peer or socket.if_nametoindex(DEVICE) != index
+            or host.version != 4 or not host.is_global or int(port) not in PORTS):
+        return None
+    return Link(index, profiles[0], peer, str(host), int(port),
+                int(stamp), int(received), int(sent))
+
+
+def silent(link):
+    return link is not None and not link.handshake and not link.received
+
+
+def still_owned(initial, expected):
+    live = read_link()
+    if (silent(live) and live[:4] == initial[:4] and live.port == expected
+            and live.sent >= initial.sent):
+        return live
+    return None
+
+
+def set_port(link, port):
+    command("/usr/bin/wg", "set", DEVICE, "peer", link.peer,
+            "endpoint", f"{link.address}:{port}")
+
+
+def recover():
+    first = read_link()
+    if not silent(first):
+        return
+    # Observe the kernel's own handshake retries. No probe, DNS or direct
+    # traffic. An idle interface is not evidence that the route is broken.
+    time.sleep(18)
+    live = still_owned(first, first.port)
+    if not live or live.sent - first.sent < 296:
+        return
+    original = first.port
+    current = original
+    try:
+        # Keep retries bounded. WireGuard retries the original key on the new
+        # port, authenticating the peer before any tunnel payload can pass.
+        for port in (p for p in (51820, 443, 500) if p != original):
+            if not still_owned(live, current):
+                return
+            set_port(live, port)
+            current = port
+            time.sleep(13)
+            sample = read_link()
+            if not sample or sample[:4] != first[:4] or sample.port != port:
+                return
+            if sample.handshake:
+                print(f"Authenticated Proton WireGuard on UDP {port}.")
+                return
+            if sample.received or sample.sent == live.sent:
+                return
+            live = sample
+    finally:
+        if current != original and still_owned(first, current):
+            set_port(first, original)
+            print("No confirmed handshake. Original UDP port restored. VPN routes retained.")
+
+
+if __name__ == "__main__":
+    try:
+        recover()
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f"VPN recovery stopped ({type(error).__name__}).", file=sys.stderr)
+        sys.exit(1)

@@ -9,6 +9,22 @@ from greyward_security_context.telemetry import TelemetryStore, event
 
 
 class NetworkFlowTests(unittest.TestCase):
+    def test_loss_survives_restart_and_expires_after_last_interruption(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(flows, "FLOW_STATUS_PATH", Path(folder) / "flow.json"), \
+                patch.object(flows.time, "monotonic", return_value=7) as clock:
+            self.assertEqual(flows._Coverage().recent(), 0)
+            flows.FLOW_STATUS_PATH.touch()
+            current = flows._Coverage()
+            self.assertEqual(current.recent(), 1)
+            clock.return_value += 1799
+            current.lost()
+            clock.return_value += 1799
+            self.assertEqual(current.recent(), 2)
+            clock.return_value += 1
+            self.assertEqual(current.recent(), 0)
+
     def setUp(self):
         self.time = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
         self.store_path = tempfile.TemporaryDirectory()

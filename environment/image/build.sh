@@ -8,7 +8,7 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: environment/image/build.sh [--output DIRECTORY] [--security-rpm FILE]... [--security-build-manifest FILE] [--security-source-root DIRECTORY] [--dms-rpm FILE] [--files-rpm FILE] [--swappy-rpm FILE] [--intelligence-rpm FILE] [--production-rpm FILE]... [--enrollment-rpm FILE]... --branding-rpm FILE [--baseline FILE] [--dms-candidate] [--require-complete]
+Usage: environment/image/build.sh [--output DIRECTORY] [--office-source-root VERIFIED-REPO] [--security-rpm FILE]... [--security-build-manifest FILE] [--security-source-root DIRECTORY] [--dms-rpm FILE] [--files-rpm FILE] [--swappy-rpm FILE] [--intelligence-rpm FILE] [--production-rpm FILE]... [--enrollment-rpm FILE]... --branding-rpm FILE [--baseline FILE] [--dms-candidate] [--require-complete]
 
 Without --security-rpm this prepares an incomplete development input set and
 marks the missing production RPMs in the manifest. A production image tool
@@ -32,6 +32,7 @@ security_rpms=()
 production_rpms=()
 enrollment_rpms=()
 office_rpms=()
+office_root="$repo_root"
 mailcraft_repo=''
 mailcraft_key_sha256=''
 branding_rpm=''
@@ -68,6 +69,7 @@ while (($#)); do
     --fedora-release)
       (($# >= 2)) && [[ "$2" =~ ^(44|45)$ ]] || { usage >&2; exit 2; }
       fedora_release=$2; shift 2 ;;
+    --office-source-root) (($# >= 2)) || exit 2; office_root=$(realpath -e "$2"); shift 2 ;;
     --office-rpm)
       (($# >= 2)) || exit 2
       office_rpms+=("$(realpath -e "$2")")
@@ -177,11 +179,11 @@ elif [[ -n "$mailcraft_key_sha256" ]] || { $require_complete && [[ "$fedora_rele
   exit 2
 fi
 
-python3 "$repo_root/packaging/greyward-office/verify-inputs.py" --repo "$repo_root" --sources-only
+python3 "$repo_root/packaging/greyward-office/verify-inputs.py" --repo "$office_root" --sources-only
 if $require_complete || ((${#office_rpms[@]})); then
   office_args=()
   for rpm in "${office_rpms[@]}"; do office_args+=(--rpm "$rpm"); done
-  python3 "$repo_root/packaging/greyward-office/verify-inputs.py" --repo "$repo_root" "${office_args[@]}"
+  python3 "$repo_root/packaging/greyward-office/verify-inputs.py" --repo "$office_root" "${office_args[@]}"
 fi
 
 if $require_complete && [[ -z "$intelligence_rpm" ]]; then
@@ -252,6 +254,7 @@ for required in \
   "$production/crypto-policy/GREYWARD.pmod" \
   "$production/desktop-entry-overrides/rygel-preferences.desktop" \
   "$production/desktop-entry-overrides/com.raggesilver.BlackBox.desktop" \
+  "$production/blackbox/gtk.css" \
   "$production/blackbox/schemes/greyward-obsidian.json" \
   "$production/blackbox/schemes/dark-pastel.json" \
   "$production/blackbox/schemes/paraiso-dark.json" \
@@ -301,6 +304,14 @@ done
 # greyward-session RPM silently restores the absolute Wayland socket path and
 # breaks DMS monitor configuration, even when the source unit is fixed.
 if [[ -n "$session_rpm" ]]; then
+  # BEGIN display launcher contract
+  for launcher in "$production/greyward-start-dms-greeter" "$session/greyward-display-reprobe"; do
+    if ! rpm2cpio "$session_rpm" | cpio -i --quiet --to-stdout "./usr/local/libexec/${launcher##*/}" | cmp -s - "$launcher"; then
+      echo "Rebuild greyward-session. Missing or stale display launcher ${launcher##*/}." >&2
+      exit 1
+    fi
+  done
+  # END display launcher contract
   session_unit_path='./usr/lib/systemd/user/greyward-dms.service'
   session_migration_path='./usr/local/libexec/greyward-dms-state-migrate'
   session_pin_migration_path='./usr/local/libexec/greyward-dms-session-migrate'
@@ -379,6 +390,8 @@ if [[ -n "$files_rpm" ]]; then
     exit 1
   fi
   for file_contract in \
+    './usr/local/libexec/greyward-files-seed|/usr/local/libexec/greyward-files-seed' \
+    './usr/share/greyward/files/strata-settings.toml|/usr/share/greyward/files/strata-settings.toml' \
     './usr/bin/strata|/usr/bin/strata' \
     './usr/share/greyward/files/source.json|/usr/share/greyward/files/source.json' \
     './usr/lib/systemd/user/greyward-desktop-icons.service|/usr/lib/systemd/user/greyward-desktop-icons.service' \
@@ -394,6 +407,8 @@ if [[ -n "$files_rpm" ]]; then
       /usr/lib/systemd/user/greyward-desktop-icons.service) source_file="$repo_root/environment/session/greyward-desktop-icons.service" ;;
       /usr/local/libexec/greyward-desktop-icons) source_file="$repo_root/environment/session/greyward-desktop-icons" ;;
       /usr/local/libexec/greyward-desktop-shortcut) source_file="$repo_root/environment/session/greyward-desktop-shortcut" ;;
+      /usr/local/libexec/greyward-files-seed) source_file="$repo_root/environment/session/greyward-files-seed" ;;
+      /usr/share/greyward/files/strata-settings.toml) source_file="$repo_root/environment/session/desktop/strata-settings.toml" ;;
       /usr/bin/strata) source_file="$repo_root/environment/session/desktop/strata-launcher" ;;
       /usr/share/greyward/files/source.json) source_file="$repo_root/packaging/greyward-files/source.json" ;;
     esac
@@ -472,6 +487,10 @@ if $require_complete; then
       appsec_rpm=$candidate
     fi
   done
+  if [[ "$fedora_release" == 45 ]]; then
+    # The login gate is required for installed exports and source builds alike.
+    python3 "$repo_root/environment/image/verify-usbguard-inputs.py" --repo "$repo_root" --kind startup-f45 --rpm "$enrollment_rpm"
+  fi
   if [[ -z "$enrollment_rpm" ]] || ! rpm_query -qp --requires "$enrollment_rpm" | grep -Fqx "$expected_dms_requirement"; then
     echo "The enrollment RPM must require the selected DMS runtime exactly ($expected_dms_requirement)." >&2
     exit 1
@@ -546,7 +565,11 @@ cp -a "$external_policy" "$output/external-rpms.txt"
 if [[ "$fedora_release" == 45 ]]; then
   sed -i '/^gvfs-archive[[:space:]]*$/d' "$output/packages.txt"
   # Fedora VLC 3 Qt needs an individual rootless display on the protected desktop.
-  printf '%s\n' vlc vlc-plugin-ffmpeg vlc-plugin-pulseaudio vlc-plugin-pipewire vlc-plugins-extra xwayland-satellite >> "$output/packages.txt"
+  printf '%s\n' vlc vlc-plugin-ffmpeg vlc-plugin-pulseaudio vlc-plugin-pipewire vlc-plugins-extra xwayland-satellite \
+    ffmpeg-free libavcodec-freeworld vlc-plugins-freeworld >> "$output/packages.txt"
+  install -d "$output/media"
+  install -m 0644 "$production/media/"{greyward-codecs.repo,greyward-rpmfusion-free.gpg} "$output/media/"
+  (cd "$output/media" && echo '10fc0a3e1a0307e8088357a31a9c5e4e3d9f9e0b01db2b03b5790d949a47f3b3  greyward-rpmfusion-free.gpg' | sha256sum -c -)
   install -m 0755 "$production/greyward-vlc" "$output/greyward-vlc"
 fi
 cp -a "$release_manifest" "$output/dms-release.json"
@@ -557,6 +580,7 @@ cp -a "$production/desktop-entry-overrides/rygel-preferences.desktop" \
 cp -a "$production/desktop-entry-overrides/com.raggesilver.BlackBox.desktop" \
   "$output/desktop-entry-overrides/"
 mkdir -p "$output/blackbox/schemes"
+cp "$production/blackbox/gtk.css" "$output/blackbox/"
 cp -a "$production/blackbox/schemes/"*.json "$output/blackbox/schemes/"
 mkdir -p "$output/zsh"
 cp -a "$production/zsh/sources.env" "$production/zsh/zshrc" "$production/zsh/p10k.zsh" \
@@ -626,15 +650,20 @@ if [[ -n "$mailcraft_rpm" ]]; then
 fi
 mkdir -p "$output/office-source/packaging/greyward-office" "$output/office-source/branding"
 # Copy declared source types only: no interpreter caches or builder artifacts.
-cp -a "$repo_root/packaging/greyward-office/"*.py \
-  "$repo_root/packaging/greyward-office/"*.json \
-  "$repo_root/packaging/greyward-office/"*.in \
-  "$repo_root/packaging/greyward-office/patches" \
-  "$repo_root/packaging/greyward-office/licenses" \
-  "$repo_root/packaging/greyward-office/keys" \
+cp -a "$office_root/packaging/greyward-office/"*.py \
+  "$office_root/packaging/greyward-office/"*.json \
+  "$office_root/packaging/greyward-office/"*.in \
+  "$office_root/packaging/greyward-office/patches" \
+  "$office_root/packaging/greyward-office/licenses" \
+  "$office_root/packaging/greyward-office/keys" \
   "$output/office-source/packaging/greyward-office/"
-cp -a "$branding/source" "$output/office-source/branding/"
-python3 - "$repo_root" "$output/office-source" <<'PY'
+cp -a "$office_root/branding/source" "$output/office-source/branding/"
+# The app receipt binds the release artwork. The OS owns future update trust,
+# including the compatible signed feed when moving to a newer Fedora base.
+channel="$repo_root/packaging/greyward-office"
+cp -a "$channel"/{stage-channel.py,channel.json,greyward-office.repo.in} "$output/office-source/packaging/greyward-office/"
+cp -a "$channel/keys/RPM-GPG-KEY-greyward-office.gpg" "$output/office-source/packaging/greyward-office/keys/"
+python3 - "$office_root" "$output/office-source" <<'PY'
 import json
 from pathlib import Path
 import shutil
@@ -720,6 +749,8 @@ PY
     fi
   done
   test -n "$usb_context_rpm" || { echo 'USB approval requires the Security Context RPM.' >&2; exit 1; }
+  # Installed-reference exports and clean builds must both carry recovery.
+  python3 "$repo_root/environment/image/verify-usbguard-inputs.py" --repo "$repo_root" --kind connectivity --rpm "$usb_context_rpm"
   # A migrated reference does not exercise first-install role assembly. Never
   # import its stale generator merely because its active seat verifies.
   python3 "$repo_root/environment/image/verify-usbguard-inputs.py" --repo "$repo_root" --kind ordinary-role --rpm "$appsec_rpm"
@@ -749,7 +780,17 @@ PY
         echo "The greyward-dms RPM contains a stale first-party plugin: $plugin_relative; rebuild it from this checkout before ISO staging." >&2
         exit 1
       fi
-    done < <(find "$plugin_source" -type f -print0 | LC_ALL=C sort -z)
+    done < <(
+      cd "$plugin_source"
+      {
+        find . -type f -printf '%P\0'
+        if [[ -n "$plugin_overrides" ]]; then
+          find "$plugin_overrides" -type f -printf '%P\0'
+        fi
+      } | LC_ALL=C sort -zu | while IFS= read -r -d '' relative; do
+        printf '%s/%s\0' "$plugin_source" "$relative"
+      done
+    )
     if ((plugin_count == 0)); then
       echo 'No current first-party DMS plugins were found for RPM verification.' >&2
       exit 1

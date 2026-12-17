@@ -1,5 +1,7 @@
 # GREYWARD visual asset provenance
 
+The desktop objects and Office documents are original GREYWARD vectors drawn directly in SVG. Scan and severity artwork uses separate project-authored geometry. The DMS settings asset mirrors the canonical source. The isolated desktop exercise resolves third-party application artwork through the installed theme. It does not redistribute those icons.
+
 The commits below record when assets entered this repository. A commit proves
 repository origin, not authorship or a complete chain of title.
 
@@ -54,6 +56,22 @@ Original GREYWARD photograph frame: `source/greyward-image-viewer.svg`, SHA-256
 
 Original GREYWARD machined gear: `source/greyward-settings.svg`, SHA-256
 `e88d8d47663ffd5ab5929aecc39f8d53fabec67aa416f89709afc19703af908b` (25 October 2026).
+
+## Office and Trash — 17 December 2026
+
+Branding 32 uses four original GREYWARD launcher vectors with layered sheets
+and the existing application colours. The application digests in
+`packaging/greyward-office/source.json` identify this set. Document artwork
+and its separate digests remain unchanged. Files 14 generates the two
+original Trash illustrations from the shared desktop palette. Both use
+native SVG paths and gradients without external assets.
+
+## Desktop and taskbar — 16 December 2026
+
+Files 10 uses the new blue-grey folder in `source/greyward-files.svg`
+(SHA-256 `5f5fa8bbdbc8862d6d4606716bd6a2db8f772357c598f074ced7fc9206d01bb3`).
+The four Office launchers and four document vectors match the original
+`7d27c0c` family listed below. The packaging locks cover both groups.
 
 ## Office application/document separation — 25 October 2026
 

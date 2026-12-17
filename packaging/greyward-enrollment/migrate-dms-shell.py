@@ -7,6 +7,7 @@ then updates the copied DMS executable, authentication shell, protected login
 inputs, seat verifier and dependent receipts as one rollback-capable operation.
 """
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -93,6 +94,24 @@ def update_desktop_manifest(manifest, release_id, binary_digest, shell_root,
     return updated
 
 
+def decoration_update(previous, factory):
+    """Only import reviewed factory window and terminal defaults.
+
+    Never refresh local key bindings or consume arbitrary new session commands
+    while migrating a trusted desktop. Both files are checked by trusted_file.
+    """
+    if digest(previous) not in {
+        '0dd475a12666f8ea256e3c701b315e9c7f45bd24578121e5f595e872d59c9fa7',
+        '215440ede93e6019d0fb1efc04fb5ad32d1f310a924c3641c7c7b4c3618a71b0',
+    }:
+        return None
+    candidate = factory.replace(b'\r\n', b'\n').replace(
+        b'/usr/local/bin/greyward-session-lock', b'/usr/bin/greyward-guard lock')
+    if digest(candidate) == '949994bbe98d07a4342ec93dec63fb778c71003924b13aadb694e86503d7916a':
+        return candidate
+    return None
+
+
 def update_admin_manifest(manifest, new_desktop):
     updated = json.loads(json.dumps(manifest))
     # The caller verifies the existing desktop file tree and Administration
@@ -151,6 +170,35 @@ def verify_admin_tree(manifest, root):
             raise RuntimeError('Invalid Administration tool receipt')
         if digest(trusted_file(name)) != expected:
             raise RuntimeError(f'Administration tool receipt mismatch: {name}')
+
+
+ADMIN_SOURCES = {
+    'terminal': Path('/usr/libexec/greyward-admin-terminal'),
+    'worker.py': Path('/usr/share/greyward-application-security/administration/worker.py'),
+    'fonts.conf': Path('/usr/share/greyward-application-security/administration/fonts.conf'),
+}
+
+
+def admin_inputs(manifest):
+    """Refresh packaged Administration files only. Tool approvals never roll forward."""
+    files, tools = manifest['files'], manifest['tools']
+    if (manifest.get('schema') != 'greyward.administration/v1'
+            or set(files) != set(ADMIN_SOURCES) | {'unix_chkpwd'}
+            or set(tools) != {'/usr/bin/sudo', '/usr/bin/bash', '/usr/bin/unix_chkpwd'}
+            or files['unix_chkpwd'] != tools['/usr/bin/unix_chkpwd']):
+        raise RuntimeError('Incomplete Administration generation')
+    inventory = subprocess.check_output(
+        ['/usr/bin/rpm', '-q', '--qf', '[%{FILENAMES}\\t%{FILEDIGESTS}\\n]',
+         'greyward-application-security-experimental'], text=True, timeout=15)
+    payload = {}
+    for name, path in ADMIN_SOURCES.items():
+        data = trusted_file(path, 8 * 1024 * 1024)
+        matches = [line.partition('\t')[2] for line in inventory.splitlines()
+                   if line.partition('\t')[0] == str(path)]
+        if matches != [digest(data)]:
+            raise RuntimeError(f'Administration package mismatch: {name}')
+        payload[name] = data
+    return payload
 
 
 def selected_dms():
@@ -268,20 +316,30 @@ def ended_session_locator(values, sid):
 
 
 def ensure_quiescent(accounts):
-    sessions = subprocess.run(['/usr/bin/loginctl', 'list-sessions', '--no-legend', '--no-pager'],
+    # One logind snapshot. A short-lived remote command can disappear
+    # between list and show, and has no bearing on the protected seat.
+    sessions = subprocess.run(['/usr/bin/loginctl', 'list-sessions', '--json=short', '--no-pager'],
                               check=True, capture_output=True, text=True, timeout=5)
-    for line in sessions.stdout.splitlines():
-        fields = line.split()
-        if not fields:
+    rows = json.loads(sessions.stdout)
+    if not isinstance(rows, list):
+        raise RuntimeError('Invalid logind session snapshot')
+    for row in rows:
+        if not isinstance(row, dict) or 'seat' not in row:
+            raise RuntimeError('Missing logind seat information')
+        if row['seat'] != 'seat0':
             continue
-        result = subprocess.run(['/usr/bin/loginctl', 'show-session', fields[0],
+        sid = row.get('session')
+        if not isinstance(sid, str) or not re.fullmatch(r'[A-Za-z0-9]+', sid):
+            raise RuntimeError('Invalid logind seat session')
+        result = subprocess.run(['/usr/bin/loginctl', 'show-session', sid,
                                  '-p', 'Name', '-p', 'Class', '-p', 'Seat', '-p', 'Remote',
                                  '-p', 'User', '-p', 'State', '-p', 'Active', '-p', 'Scope', '-p', 'Leader'],
                                 check=True, capture_output=True, text=True, timeout=3)
         values = dict(item.split('=', 1) for item in result.stdout.splitlines() if '=' in item)
-        if (values.get('Name') in accounts and values.get('Class') in {'user', 'user-early'}
-                and values.get('Seat') == 'seat0' and values.get('Remote') == 'no'
-                and not ended_session_locator(values, fields[0])):
+        if values.get('Seat') != 'seat0' or not values.get('Class') or not values.get('Name'):
+            raise RuntimeError('Incomplete logind seat information')
+        if (values['Name'] in accounts and values['Class'] in {'user', 'user-early'}
+                and not ended_session_locator(values, sid)):
             raise RuntimeError('Log out of the protected desktop first; protected desktop files are unchanged')
 
     for entry in Path('/proc').iterdir():
@@ -298,11 +356,30 @@ def ensure_quiescent(accounts):
         raise RuntimeError('A protected desktop process is still running; protected desktop files are unchanged')
 
 
+def sync_path(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def exchange_shell(left, right):
+    """Linux RENAME_EXCHANGE keeps the old verified tree intact for rollback."""
+    import ctypes
+    rename = ctypes.CDLL(None, use_errno=True).renameat2
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    if rename(-100, os.fsencode(left), -100, os.fsencode(right), 2):
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+
+
 def atomic_write(path, data, mode, reference):
     path = Path(path)
-    temporary = path.with_name('.' + path.name + '.migration-' + str(os.getpid()))
+    fd, name = tempfile.mkstemp(prefix='.' + path.name + '.migration-', dir=path.parent)
+    temporary = Path(name)
     try:
-        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
         with os.fdopen(fd, 'wb') as stream:
             stream.write(data)
             stream.flush()
@@ -311,7 +388,9 @@ def atomic_write(path, data, mode, reference):
         os.chmod(temporary, mode)
         subprocess.run(['/usr/bin/chcon', '--reference', str(reference), str(temporary)],
                        check=True, timeout=5)
+        sync_path(temporary)  # persist the final owner, mode and SELinux label
         os.replace(temporary, path)
+        sync_path(path.parent)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -322,22 +401,209 @@ def copy_metadata(source, target):
     os.chmod(target, 0o444)
 
 
-def migrate_verifier_only(base=BASE, admin=ADMIN,
-                          desktop_source=DESKTOP_SOURCE, *, session_only=False):
-    """Refresh only verify.py and its two receipts, with a quiescent rollback."""
+RECEIPT = Path('/var/lib/greyward/application-security/installation/transaction.json')
+INPUTS = Path('/usr/share/greyward-application-security/enrollment/inputs.json')
+COMPOSITOR = Path('/usr/libexec/greyward-protected-labwc')
+
+
+def encode_record(obj):
+    return (json.dumps(obj, indent=2) + '\n').encode()
+
+
+def seat_inputs(base, admin):
+    return {str(BASE / 'desktop.json'): digest(trusted_file(base / 'desktop.json')),
+            str(ADMIN / 'manifest.json'): digest(trusted_file(admin / 'manifest.json')),
+            str(INPUTS): digest(trusted_file(INPUTS))}
+
+
+def begin_receipt(candidate):
+    """Persist only the proposed hash transition. No accounts or grants."""
+    before = trusted_file(RECEIPT, 1024 * 1024)
+    current = json.loads(before)
+    old = seat_inputs(BASE, ADMIN)
+    if (current.get('phase') != 'PENDING_SESSION'
+            or current.get('schema') != 'greyward.installer-enrollment/v1'
+            or set(current.get('inputs', {})) != set(old)
+            or any(current['inputs'][key] != value for key, value in old.items()
+                   if key != str(INPUTS))):
+        raise RuntimeError('Existing enrollment does not match the live desktop')
+    after = seat_inputs(candidate / 'desktop', candidate / 'administration')
+    proposed = encode_record({**current, 'inputs': after})
+    intent = RECEIPT.with_name('.seat-publication.json')
+    if intent.exists() or intent.is_symlink():
+        raise RuntimeError('A protected publication is already pending')
+    atomic_write(intent, encode_record({'before': digest(before), 'after': digest(proposed),
+                                         'initial': old, 'target': after}), 0o600, RECEIPT)
+
+
+def finish_receipt():
+    """Recover only a fully published pair. Never reconstruct protected files."""
+    intent = RECEIPT.with_name('.seat-publication.json')
+    if not intent.exists() and not intent.is_symlink():
+        return
+    record = json.loads(trusted_file(intent, 8192))
+    live = seat_inputs(BASE, ADMIN)
+    raw = trusted_file(RECEIPT, 1024 * 1024)
+    if live == record['target']:
+        desktop = json.loads(trusted_file(BASE / 'desktop.json'))
+        admin = json.loads(trusted_file(ADMIN / 'manifest.json'))
+        trusted_tree(BASE, desktop)
+        verify_admin_tree(admin, ADMIN)
+        if admin['desktop'] != live[str(BASE / 'desktop.json')]:
+            raise RuntimeError('Unlinked protected manifests')
+        if digest(raw) != record['after']:
+            proposed = encode_record({**json.loads(raw), 'inputs': live})
+            if digest(raw) != record['before'] or digest(proposed) != record['after']:
+                raise RuntimeError('Concurrent enrollment change')
+            atomic_write(RECEIPT, proposed, 0o600, RECEIPT)
+            if trusted_file(RECEIPT) != proposed:
+                raise RuntimeError('Enrollment readback failed')
+    elif live != record['initial'] or digest(raw) != record['before']:
+        raise RuntimeError('Unexpected protected files after interrupted migration')
+    intent.unlink()
+    sync_path(intent.parent)
+
+
+def staging_area(base):
+    return base.parent.with_name('.' + base.parent.name + '.greyward-publish')
+
+
+def discard_stage(path, *, assembly=False):
+    """Discard only private staging. Never use an interrupted copy as input."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid or info.st_mode & 0o077
+            or info.st_dev != path.parent.stat().st_dev):
+        raise RuntimeError('Untrusted protected staging directory')
+    allowed = {'assembled', 'dms'} if assembly else {'candidate'}
+    if any(item.name not in allowed or item.is_symlink() for item in path.iterdir()):
+        raise RuntimeError('Unexpected protected staging contents')
+    # A bind mount can have the same device number as the staging root.
+    for line in Path('/proc/self/mountinfo').read_text(errors='surrogateescape').splitlines():
+        mount = Path(re.sub(r'\\([0-7]{3})', lambda m: chr(int(m[1], 8)), line.split()[4]))
+        if mount.is_relative_to(path.absolute()):
+            raise RuntimeError('Mount in protected staging directory')
+    shutil.rmtree(path)
+    sync_path(path.parent)
+
+
+@contextmanager
+def seat_lock():
+    # The boot helpers share this lock with an explicit maintenance migration.
+    # Retry only lock contention. A signature, policy or readback failure is final.
     import fcntl
-    fixed_input = 'session.py' if session_only else 'verify.py'
-    label = 'session guardian' if session_only else 'seat verifier'
-    base, admin, desktop_source = map(Path, (base, admin, desktop_source))
+    import time
     lock_fd = os.open(LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    work = None
-    commit_started = False
     try:
         metadata = os.fstat(lock_fd)
         if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != 0
                 or metadata.st_nlink != 1 or metadata.st_mode & 0o077):
             raise RuntimeError('Unsafe migration lock')
-        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.1)
+        yield
+    finally:
+        os.close(lock_fd)
+
+
+@contextmanager
+def migration_lock(base):
+    with seat_lock():
+        # Always finish the live receipt first, even on the post-commit fast path.
+        if base == BASE:
+            trusted_file(base / 'desktop.json', 1024 * 1024)
+            finish_receipt()
+            discard_stage(staging_area(base))
+            parent = base.parent.parent
+            discard_stage(parent / '.dms-migration-work', assembly=True)
+            # Prior packages used a fresh mkdtemp name on every attempt.
+            for path in parent.iterdir():
+                if re.fullmatch(r'\.dms-migration-[a-z0-9_]{8}', path.name):
+                    if path.is_symlink() or not path.is_dir():
+                        continue
+                    assembled = path / 'assembled'
+                    if (not assembled.is_symlink() and assembled.is_dir()
+                            and {p.name for p in assembled.iterdir()} == {'authentication.json', 'shell'}):
+                        discard_stage(path, assembly=True)
+        yield
+
+
+def publish_seat(base, admin, accounts, desktop_bytes, admin_bytes, populate, admin_payload=None):
+    """Publish both manifests and every protected input in one rename.
+
+    Only called under LOCK. Neither an uncommitted candidate nor the old tree
+    left after a crash is ever a recovery source. The live name is authoritative.
+    """
+    live = base.parent
+    if (base != live / 'desktop' or admin != live / 'administration'
+            or set(live.iterdir()) != {base, admin}):
+        raise RuntimeError('Unexpected protected desktop layout')
+    stage = staging_area(base)
+    stage.mkdir(mode=0o700)
+    candidate = stage / 'candidate'
+    try:
+        ensure_quiescent(accounts)
+        # Reflink on Btrfs, preserving executable labels and permissions.
+        flags = ['--preserve=context'] if Path('/sys/fs/selinux/enforce').exists() else []
+        subprocess.run(['/usr/bin/cp', '-a', '--reflink=auto', *flags, '--',
+                        str(live), str(candidate)], check=True, timeout=90)
+        desktop, administration = candidate / 'desktop', candidate / 'administration'
+        populate(desktop, administration)
+        updated = trusted_file(desktop / 'desktop.json', 1024 * 1024)
+        linked = json.loads(trusted_file(administration / 'manifest.json', 1024 * 1024))
+        if linked.get('desktop') != digest(updated):
+            raise RuntimeError('Administration receipt did not refresh')
+        trusted_tree(desktop, json.loads(updated))
+        verify_admin_tree(linked, administration)
+        for directory, dirs, names in os.walk(candidate, topdown=False):
+            for name in names + dirs:
+                path = Path(directory) / name
+                info = path.lstat()
+                if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
+                    raise RuntimeError('Unexpected protected input')
+                if info.st_uid or info.st_mode & 0o022:
+                    raise RuntimeError('Writable protected input')
+                sync_path(path)
+        sync_path(candidate)
+        sync_path(stage)
+        sync_path(live.parent)
+        trusted_tree(base, json.loads(desktop_bytes))
+        verify_admin_tree(json.loads(admin_bytes), admin)
+        if (trusted_file(base / 'desktop.json', 1024 * 1024) != desktop_bytes
+                or trusted_file(admin / 'manifest.json', 1024 * 1024) != admin_bytes):
+            raise RuntimeError('Protected receipts changed during staging')
+        ensure_quiescent(accounts)
+        if base == BASE:
+            if admin_payload is not None and admin_inputs(linked) != admin_payload:
+                raise RuntimeError('Administration package changed during migration')
+            begin_receipt(candidate)
+        exchange_shell(live, candidate)
+        sync_path(live.parent)
+        sync_path(stage)
+        if base == BASE:
+            finish_receipt()
+    finally:
+        # A failed directory sync is a durability error, never a reason to
+        # replay the previous admin or desktop policy.
+        discard_stage(stage)
+
+
+def migrate_verifier_only(base=BASE, admin=ADMIN,
+                          desktop_source=DESKTOP_SOURCE, *, session_only=False):
+    """Refresh only verify.py and its two receipts, with a quiescent rollback."""
+    fixed_input = 'session.py' if session_only else 'verify.py'
+    label = 'session guardian' if session_only else 'seat verifier'
+    base, admin, desktop_source = map(Path, (base, admin, desktop_source))
+    with migration_lock(base):
         desktop_path = base / 'desktop.json'
         admin_path = admin / 'manifest.json'
         desktop_bytes = trusted_file(desktop_path, 1024 * 1024)
@@ -367,50 +633,22 @@ def migrate_verifier_only(base=BASE, admin=ADMIN,
         new_desktop_bytes = (json.dumps(new_desktop, indent=2) + '\n').encode()
         new_admin = update_admin_manifest(admin_manifest, new_desktop_bytes)
         new_admin_bytes = (json.dumps(new_admin, indent=2) + '\n').encode()
-        work = Path(tempfile.mkdtemp(prefix='.verifier-migration-', dir=base.parent))
-        os.chown(work, 0, 0)
-        os.chmod(work, 0o700)
-        ensure_quiescent(accounts)
+        def populate(base, admin):
+            atomic_write(base / fixed_input, verifier_bytes, 0o444, base / fixed_input)
+            atomic_write(base / 'desktop.json', new_desktop_bytes, 0o444, base / 'desktop.json')
+            atomic_write(admin / 'manifest.json', new_admin_bytes, 0o444, admin / 'manifest.json')
 
-        commit_started = True
-        atomic_write(base / fixed_input, verifier_bytes, 0o444, base / fixed_input)
-        atomic_write(desktop_path, new_desktop_bytes, 0o444, desktop_path)
-        atomic_write(admin_path, new_admin_bytes, 0o444, admin_path)
-
-        refreshed = json.loads(trusted_file(desktop_path, 1024 * 1024))
-        trusted_tree(base, refreshed)
-        refreshed_admin = json.loads(trusted_file(admin_path, 1024 * 1024))
-        verify_admin_tree(refreshed_admin, admin)
-        if refreshed_admin.get('desktop') != digest(trusted_file(desktop_path, 1024 * 1024)):
-            raise RuntimeError('Administration receipt did not refresh')
+        publish_seat(base, admin, accounts, desktop_bytes, admin_bytes, populate)
         return f'Protected {label} and dependent receipts refreshed. Log in again to use the update.'
-    except Exception:
-        if commit_started:
-            atomic_write(base / fixed_input, previous_verifier, 0o444, base / fixed_input)
-            atomic_write(base / 'desktop.json', desktop_bytes, 0o444, base / 'desktop.json')
-            atomic_write(admin / 'manifest.json', admin_bytes, 0o444,
-                         admin / 'manifest.json')
-        raise
-    finally:
-        if work is not None:
-            shutil.rmtree(work, ignore_errors=True)
-        os.close(lock_fd)
 
 
 def migrate(assembler=ASSEMBLER, base=BASE, admin=ADMIN,
             desktop_source=DESKTOP_SOURCE):
-    import fcntl
 
     if os.getuid() != 0 or os.geteuid() != 0:
         raise RuntimeError('Run this migration as root')
     base, admin, assembler, desktop_source = map(Path, (base, admin, assembler, desktop_source))
-    lock_fd = os.open(LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    try:
-        lock_metadata = os.fstat(lock_fd)
-        if (not stat.S_ISREG(lock_metadata.st_mode) or lock_metadata.st_uid != 0
-                or lock_metadata.st_nlink != 1 or lock_metadata.st_mode & 0o077):
-            raise RuntimeError('Unsafe migration lock')
-        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with migration_lock(base):
         desktop_path = base / 'desktop.json'
         desktop_bytes = trusted_file(desktop_path, 1024 * 1024)
         desktop = json.loads(desktop_bytes)
@@ -427,6 +665,8 @@ def migrate(assembler=ASSEMBLER, base=BASE, admin=ADMIN,
         admin_bytes = trusted_file(admin_path, 1024 * 1024)
         admin_manifest = json.loads(admin_bytes)
         verify_admin_tree(admin_manifest, admin)
+        admin_payload = admin_inputs(admin_manifest)
+        admin_hashes = {name: digest(data) for name, data in admin_payload.items()}
         dms = selected_dms()
         if not assembler.is_file() or assembler.is_symlink():
             raise RuntimeError('Trusted authentication assembler is missing')
@@ -454,9 +694,8 @@ def migrate(assembler=ASSEMBLER, base=BASE, admin=ADMIN,
         verifier_source = desktop_source / 'verify.py'
         verifier_bytes = trusted_file(verifier_source, 128 * 1024)
 
-        work = Path(tempfile.mkdtemp(prefix='.dms-migration-', dir=base.parent))
-        os.chown(work, 0, 0)
-        os.chmod(work, 0o700)
+        work = base.parent.parent / '.dms-migration-work'
+        work.mkdir(mode=0o700)
         try:
             assembled = work / 'assembled'
             subprocess.run(['/usr/bin/python3', '-I', str(assembler),
@@ -482,6 +721,10 @@ def migrate(assembler=ASSEMBLER, base=BASE, admin=ADMIN,
             # Existing installations do not rerun first-boot enrollment after
             # an RPM upgrade. Apply the updated policy and executable labels as
             # part of this explicit, quiescent protected-session migration.
+            ensure_quiescent(accounts)
+            helper = Path('/usr/libexec/greyward-enrollment')
+            trusted_file(helper)
+            subprocess.run([str(helper), 'refresh-services'], check=True, timeout=300)
             activate_usbguard_approval_policy(accounts)
 
             new_binary = work / 'dms'
@@ -489,11 +732,27 @@ def migrate(assembler=ASSEMBLER, base=BASE, admin=ADMIN,
             new_binary.chmod(0o555)
             auth_bytes = auth_path.read_bytes()
             new_binary_digest = digest(new_binary.read_bytes())
-            if payload_matches_current(desktop, dms.name, new_binary_digest, new_shell,
+            layout = base / 'labwc/rc.xml'
+            factory = Path('/usr/share/greyward/defaults/labwc/rc.xml')
+            layout_update = None
+            if 'labwc/rc.xml' in desktop['files'] and factory.exists():
+                old_layout = trusted_file(layout, 256 * 1024)
+                layout_update = decoration_update(old_layout, trusted_file(factory, 256 * 1024))
+            compositor = trusted_file(COMPOSITOR)
+            packaged = json.loads(trusted_file(INPUTS))
+            if (packaged.get('schema') != 'greyward.enrollment-inputs/v1'
+                    or packaged.get('labwcSha256') != digest(compositor)
+                    or 'bin/labwc' not in desktop['files']):
+                raise RuntimeError('Unexpected protected compositor receipt')
+            same_seat = (admin_hashes.items() <= admin_manifest['files'].items()
+                         and desktop['files']['bin/labwc'] == digest(compositor)
+                         and admin_manifest['desktop'] == digest(desktop_bytes)
+                         and json.loads(trusted_file(RECEIPT))['inputs'] == seat_inputs(base, admin))
+            if same_seat and payload_matches_current(desktop, dms.name, new_binary_digest, new_shell,
                                        auth_bytes, authentication_worker_bytes,
                                        materialize_bytes, keyboard_json_bytes,
                                        keyboard_config_bytes, session_bytes,
-                                       verifier_bytes):
+                                       verifier_bytes) and layout_update is None:
                 return f'Protected desktop already matches {dms.name} and its verified authentication and session inputs.'
 
             subprocess.run(['/usr/bin/chcon', '-R', '-t', 'greyward_as_auth_runtime_t', str(new_shell)],
@@ -506,107 +765,49 @@ def migrate(assembler=ASSEMBLER, base=BASE, admin=ADMIN,
                                                   materialize_bytes, keyboard_json_bytes,
                                                   keyboard_config_bytes, session_bytes,
                                                   verifier_bytes)
+            new_desktop['files']['bin/labwc'] = digest(compositor)
+            if layout_update is not None:
+                new_desktop['files']['labwc/rc.xml'] = digest(layout_update)
             new_desktop_bytes = (json.dumps(new_desktop, indent=2) + '\n').encode()
             new_admin = update_admin_manifest(admin_manifest, new_desktop_bytes)
+            new_admin['files'].update(admin_hashes)
             new_admin_bytes = (json.dumps(new_admin, indent=2) + '\n').encode()
 
-            old_shell = base / 'shell'
-            backup = work / 'previous-shell'
-            shutil.copytree(old_shell, backup, symlinks=True)
-            for path in backup.rglob('*'):
-                if path.is_symlink():
-                    raise RuntimeError('Existing shell contains an alias; refusing migration')
-                os.chown(path, 0, 0, follow_symlinks=False)
-            backup.chmod(0o700)
-            old_binary = work / 'previous-dms'
-            shutil.copyfile(base / 'bin/dms', old_binary)
-            previous_auth = trusted_file(base / 'authentication-input/authentication.json', 1024 * 1024)
-            previous_authentication_worker = trusted_file(base / 'authentication.py', 128 * 1024)
-            previous_materialize = trusted_file(base / 'materialize.py', 128 * 1024)
-            previous_keyboard_json = (trusted_file(base / 'keyboard.json', 4096)
-                                      if (base / 'keyboard.json').exists() else None)
-            previous_keyboard_config = (trusted_file(base / 'keyboard_config.py', 128 * 1024)
-                                        if (base / 'keyboard_config.py').exists() else None)
-            previous_session = trusted_file(base / 'session.py', 128 * 1024)
-            previous_verifier = trusted_file(base / 'verify.py', 128 * 1024)
-
-            commit_started = True
-            atomic_write(base / 'bin/dms', new_binary.read_bytes(), 0o555, base / 'bin/dms')
-            subprocess.run(['/usr/bin/chcon', '-t', 'greyward_as_auth_exec_t', str(base / 'bin/dms')],
-                           check=True, timeout=5)
-            old_shell.rename(work / 'old-shell')
-            new_shell.rename(old_shell)
-            os.chown(old_shell, 0, 0)
-            os.chmod(old_shell, 0o555)
-            atomic_write(base / 'authentication-input/authentication.json', auth_bytes, 0o444,
-                         base / 'authentication-input/authentication.json')
-            atomic_write(base / 'authentication.py', authentication_worker_bytes, 0o444,
-                         base / 'authentication.py')
-            atomic_write(base / 'materialize.py', materialize_bytes, 0o444,
-                         base / 'materialize.py')
-            atomic_write(base / 'keyboard.json', keyboard_json_bytes, 0o444,
-                         base / 'session.py')
-            atomic_write(base / 'keyboard_config.py', keyboard_config_bytes, 0o444,
-                         base / 'session.py')
-            atomic_write(base / 'session.py', session_bytes, 0o444,
-                         base / 'session.py')
-            atomic_write(base / 'verify.py', verifier_bytes, 0o444,
-                         base / 'verify.py')
-            atomic_write(desktop_path, new_desktop_bytes, 0o444, desktop_path)
-            atomic_write(admin_path, new_admin_bytes, 0o444, admin_path)
-
-            refreshed = json.loads(trusted_file(desktop_path, 1024 * 1024))
-            trusted_tree(base, refreshed)
-            refreshed_admin = json.loads(trusted_file(admin_path, 1024 * 1024))
-            verify_admin_tree(refreshed_admin, admin)
-            if refreshed_admin.get('desktop') != digest(trusted_file(desktop_path, 1024 * 1024)):
-                raise RuntimeError('Administration receipt did not refresh')
-            return f'Protected desktop migrated to {dms.name} with refreshed authentication and session inputs. Log in again to load the update.'
-        except Exception:
-            # The currently selected shell is restored from the verified backup
-            # if a filesystem operation or final receipt check fails.
-            previous_shell = work / 'previous-shell'
-            if locals().get('commit_started'):
-                failed_shell = work / 'failed-shell'
-                current_shell = base / 'shell'
-                if current_shell.exists():
-                    current_shell.rename(failed_shell)
-                shutil.copytree(previous_shell, current_shell)
-                os.chown(current_shell, 0, 0)
-                subprocess.run(['/usr/bin/chcon', '-R', '-t', 'greyward_as_auth_runtime_t', str(current_shell)],
-                               check=False, timeout=15)
-            previous_binary = work / 'previous-dms'
-            if locals().get('commit_started') and previous_binary.exists():
-                atomic_write(base / 'bin/dms', previous_binary.read_bytes(), 0o555, base / 'bin/dms')
-                subprocess.run(['/usr/bin/chcon', '-t', 'greyward_as_auth_exec_t', str(base / 'bin/dms')],
-                               check=False, timeout=5)
-            if locals().get('commit_started'):
-                atomic_write(base / 'authentication-input/authentication.json', previous_auth, 0o444,
+            def populate(base, admin):
+                if trusted_file(COMPOSITOR) != compositor or json.loads(trusted_file(INPUTS)) != packaged:
+                    raise RuntimeError('Package changed during protected migration')
+                shutil.rmtree(base / 'shell')
+                os.rename(new_shell, base / 'shell')
+                os.replace(new_binary, base / 'bin/dms')
+                atomic_write(base / 'bin/labwc', compositor, 0o555, base / 'bin/labwc')
+                desktop_path, admin_path = base / 'desktop.json', admin / 'manifest.json'
+                layout = base / 'labwc/rc.xml'
+                atomic_write(base / 'authentication-input/authentication.json', auth_bytes, 0o444,
                              base / 'authentication-input/authentication.json')
-                atomic_write(base / 'authentication.py', previous_authentication_worker, 0o444,
+                atomic_write(base / 'authentication.py', authentication_worker_bytes, 0o444,
                              base / 'authentication.py')
-                atomic_write(base / 'materialize.py', previous_materialize, 0o444,
+                atomic_write(base / 'materialize.py', materialize_bytes, 0o444,
                              base / 'materialize.py')
-                for path, previous in ((base / 'keyboard.json', previous_keyboard_json),
-                                       (base / 'keyboard_config.py', previous_keyboard_config)):
-                    if previous is None:
-                        try:
-                            path.unlink()
-                        except FileNotFoundError:
-                            pass
-                    else:
-                        atomic_write(path, previous, 0o444, path)
-                atomic_write(base / 'session.py', previous_session, 0o444,
+                atomic_write(base / 'keyboard.json', keyboard_json_bytes, 0o444,
                              base / 'session.py')
-                atomic_write(base / 'verify.py', previous_verifier, 0o444,
+                atomic_write(base / 'keyboard_config.py', keyboard_config_bytes, 0o444,
+                             base / 'session.py')
+                atomic_write(base / 'session.py', session_bytes, 0o444,
+                             base / 'session.py')
+                atomic_write(base / 'verify.py', verifier_bytes, 0o444,
                              base / 'verify.py')
-                atomic_write(desktop_path, desktop_bytes, 0o444, desktop_path)
-                atomic_write(admin_path, admin_bytes, 0o444, admin_path)
-            raise
+                if layout_update is not None:
+                    atomic_write(layout, layout_update, 0o444, layout)
+                atomic_write(desktop_path, new_desktop_bytes, 0o444, desktop_path)
+                for name, data in admin_payload.items():
+                    atomic_write(admin / name, data, 0o555 if name == 'terminal' else 0o444, admin / name)
+                atomic_write(admin_path, new_admin_bytes, 0o444, admin_path)
+
+
+            publish_seat(base, admin, accounts, desktop_bytes, admin_bytes, populate, admin_payload)
+            return f'Protected desktop migrated to {dms.name} with refreshed authentication and session inputs. Log in again to load the update.'
         finally:
-            shutil.rmtree(work, ignore_errors=True)
-    finally:
-        os.close(lock_fd)
+            discard_stage(work, assembly=True)
 
 
 def refresh_installed_broker():
@@ -616,18 +817,68 @@ def refresh_installed_broker():
     and executable; no caller-controlled unit or command dispatch.
     """
     found=False
-    for unit in ('greyward-application-security-workflows.service',
-                 'greyward-application-security.service'):
+    # These are distinct RPM binaries and SELinux entry points. Never
+    # infer the trusted executable from the unit being inspected.
+    for unit, executable in (
+        ('greyward-application-security-workflows.service', '/usr/libexec/greyward-application-security-workflows'),
+        ('greyward-application-security.service', '/usr/libexec/greyward-application-security'),
+    ):
         active=subprocess.run(['/usr/bin/systemctl','is-active','--quiet',unit],check=False)
         if active.returncode!=0:
             continue
         found=True
         subprocess.run(['/usr/bin/systemctl','restart',unit],check=True,timeout=40)
         pid=subprocess.check_output(['/usr/bin/systemctl','show',unit,'-p','MainPID','--value'],text=True,timeout=5).strip()
-        if not pid.isdecimal() or int(pid)<=1 or not os.path.samefile('/proc/'+pid+'/exe','/usr/libexec/greyward-application-security'):
+        if not pid.isdecimal() or int(pid)<=1 or not os.path.samefile('/proc/'+pid+'/exe', executable):
             raise RuntimeError('Admission broker is not running the installed executable')
     if not found:
         raise RuntimeError('Application Security broker is not active after migration')
+
+
+def apply_pending_upgrade():
+    """Only finish the forward transition witnessed by the RPM transaction."""
+    marker = RECEIPT.with_name('.seat-upgrade.json')
+    intent = trusted_file(marker, 1024)
+    state = json.loads(intent)
+    package = 'greyward-application-enrollment'
+    version = subprocess.check_output(['/usr/bin/rpm', '-q', '--qf', '%{VERSION}-%{RELEASE}',
+                                       package], text=True, timeout=15)
+    installed = state.get('target') == version
+    uninstalled = state.get('source') == ['0', *version.rsplit('-', 1)]
+    if (state.get('schema') != 2 or not (installed or uninstalled)
+            or subprocess.check_output(['/usr/sbin/getenforce'], timeout=5).strip() != b'Enforcing'):
+        raise RuntimeError('Unexpected protected desktop upgrade target or enforcement')
+    subprocess.run(['/usr/bin/rpm', '-V', '--noscripts', package, 'greyward-dms',
+                    'greyward-application-security-experimental', 'greyward-session'],
+                   timeout=90, check=True)
+    check = ['/usr/libexec/greyward-enrollment', 'check']
+    before = trusted_file(RECEIPT, 1024 * 1024)
+    if not installed:
+        # Power was lost after RPM %pre. Do not apply a target whose payload
+        # never landed or assume an older, unrelated installation is safe.
+        if digest(before) != state['before']:
+            raise RuntimeError('The original enrollment is no longer intact')
+    elif digest(before) == state['before']:
+        print(migrate())
+    else:
+        with migration_lock(BASE):
+            current = json.loads(before)
+            if (trusted_file(RECEIPT, 1024 * 1024) != before
+                    or current.pop('inputs') != seat_inputs(BASE, ADMIN)
+                    or digest(json.dumps(current, sort_keys=True).encode()) != state['retained']):
+                raise RuntimeError('Enrollment changed during the protected desktop upgrade')
+    # A power failure after publication leaves only the live verification to do.
+    if installed:
+        refresh_installed_broker()
+    with seat_lock():
+        subprocess.run(check, check=True, timeout=90)
+        if (trusted_file(marker, 1024) != intent
+                or (not installed and trusted_file(RECEIPT, 1024 * 1024) != before)):
+            raise RuntimeError('Concurrent protected desktop upgrade')
+        marker.unlink()
+        sync_path(marker.parent)
+    if not installed:
+        print('Protected upgrade did not install. Verified previous build. Retry updates.')
 
 
 def main():
@@ -640,10 +891,14 @@ def main():
                         help='refresh only the protected-seat verifier and its receipts')
     parser.add_argument('--desktop-source', type=Path, default=DESKTOP_SOURCE,
                         help='trusted root-owned desktop input directory')
+    parser.add_argument('--pending-upgrade', action='store_true',
+                        help='resume an enrolled RPM upgrade before login')
     options = parser.parse_args()
     if options.refresh_session_only and options.refresh_verifier_only:
         parser.error('Choose exactly one protected input to refresh')
     try:
+        if options.pending_upgrade:
+            return apply_pending_upgrade()
         if options.refresh_session_only:
             result=migrate_verifier_only(desktop_source=options.desktop_source, session_only=True)
         elif options.refresh_verifier_only:

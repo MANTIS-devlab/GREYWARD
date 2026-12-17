@@ -4,6 +4,7 @@ Run as a root maintenance service with GREYWARD_CLAMAV_BUS_PEER_E2E=1.
 No production scanner object, history, user data or bus policy is modified.
 """
 import ast
+import hashlib
 import json
 import os
 import signal
@@ -51,6 +52,12 @@ def serve(directory):
             before = scan_cache.fingerprint(source)
             scan_cache.save(store, uid, source, before, before,
                 scan_cache.generation(definitions), 'CLEAN', name, '2026-10-30T12:00:00Z')
+    sample = Path(directory, 'review.txt')
+    sample.write_bytes(b'isolated finding')
+    store.upsert_file_detection(dict(detection_id='det-'+'a'*32, operation_id='review',
+        original_path=str(sample), file_ref=file_security._file_ref(str(sample)),
+        detection_name='Fixture.Test', file_hash=hashlib.sha256(sample.read_bytes()).hexdigest(),
+        state='DETECTED'), owner_uid=0)
     bus = dbus.bus.BusConnection(os.environ['GREYWARD_TEST_BUS_ADDRESS'])
     name = dbus.service.BusName(NAME, bus=bus)
     service = ClamAvScan(bus, OBJECT)
@@ -109,6 +116,17 @@ class RealPeerIsolationTests(unittest.TestCase):
                     self.assertEqual(batch['items'][0]['info']['validity'], 'VALID')
                     self.assertEqual(batch['items'][1]['info']['validity'], 'UNKNOWN')
                     self.assertNotIn('scanned_at', batch['items'][1]['info'])
+                request = dict(detection_id='det-'+'a'*32, decision='ALLOW_24H',
+                               digest=hashlib.sha256(b'isolated finding').hexdigest())
+                def count(uid):
+                    return call(uid, 'GetClamAvStatus')['active_threats']
+                self.assertEqual((count(0), count(1000), count(65534)), (1, 0, 0))
+                self.assertEqual(call(65534, 'ReviewDetection', json.dumps(request))['state'], 'DENIED')
+                self.assertIn(call(1000, 'ReviewDetection', json.dumps(request))['state'], ('REFUSED', 'DENIED'))
+                self.assertEqual(call(0, 'ReviewDetection', json.dumps(request))['state'], 'ALLOWED')
+                self.assertEqual(count(0), 0)
+                self.assertEqual(call(0, 'ReviewDetection', json.dumps(dict(request, decision='REVOKE')))['state'], 'DETECTED')
+                self.assertEqual(count(0), 1)
                 denied = call(65534, 'StartScan', json.dumps({'mode': 'SYSTEM'}))
                 self.assertEqual(denied['state'], 'FAILED')
                 self.assertIn('administrator', denied['detail'])

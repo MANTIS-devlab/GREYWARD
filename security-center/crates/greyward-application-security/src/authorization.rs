@@ -153,6 +153,63 @@ impl SystemAuthorizer {
         })
     }
 
+    pub(crate) fn check_fresh(
+        &self,
+        sender: &BusName<'_>,
+        action: &'static str,
+        details: HashMap<String, String>,
+        id: &str,
+        wait: Duration,
+        interactive: bool,
+    ) -> Result<(), AuthorizationError> {
+        if !sender.starts_with(':') || wait.is_zero() || wait > MAX_AUTH_WAIT || id.is_empty() {
+            return Err(AuthorizationError::InvalidIntent);
+        }
+        let mut subject = PropMap::new();
+        subject.insert("name".into(), Variant(Box::new(sender.to_string())));
+        let proxy = self.connection.with_proxy(
+            "org.freedesktop.PolicyKit1",
+            "/org/freedesktop/PolicyKit1/Authority",
+            wait,
+        );
+        let result: Result<(Decision,), dbus::Error> = proxy.method_call(
+            "org.freedesktop.PolicyKit1.Authority",
+            "CheckAuthorization",
+            (
+                ("system-bus-name", subject),
+                action,
+                details,
+                u32::from(interactive),
+                id,
+            ),
+        );
+        let ((authorized, challenge, details),) = match result {
+            Ok(value) => value,
+            Err(error) => {
+                self.cancel_check(id);
+                return Err(error.into());
+            }
+        };
+        if !authorized {
+            return Err(if challenge {
+                AuthorizationError::AuthenticationRequired
+            } else {
+                AuthorizationError::NotAuthorized
+            });
+        }
+        if challenge
+            || details
+                .get("polkit.temporary_authorization_id")
+                .is_some_and(|id| !id.is_empty())
+            || details
+                .get("polkit.retains_authorization_after_challenge")
+                .is_some_and(|id| !id.is_empty())
+        {
+            return Err(AuthorizationError::RetainedAuthorization);
+        }
+        Ok(())
+    }
+
     fn cancel_check(&self, id: &str) {
         let proxy = self.connection.with_proxy(
             "org.freedesktop.PolicyKit1",
@@ -184,8 +241,6 @@ impl SystemAuthorizer {
         if live.identity() != actor.identity() {
             return Err(AuthorizationError::Changed);
         }
-        let mut subject = PropMap::new();
-        subject.insert("name".into(), Variant(Box::new(sender.to_string())));
         let details: HashMap<String, String> = HashMap::from([
             (
                 "greyward.operation".into(),
@@ -196,47 +251,14 @@ impl SystemAuthorizer {
                 intent.expected_revision.to_string(),
             ),
         ]);
-        let wait = intent.remaining(Instant::now())?;
-        let proxy = self.connection.with_proxy(
-            "org.freedesktop.PolicyKit1",
-            "/org/freedesktop/PolicyKit1/Authority",
-            wait,
-        );
-        let result: Result<(Decision,), dbus::Error> = proxy.method_call(
-            "org.freedesktop.PolicyKit1.Authority",
-            "CheckAuthorization",
-            (
-                ("system-bus-name", subject),
-                intent.purpose.action(),
-                details,
-                u32::from(intent.interactive),
-                intent.operation_ref.as_str(),
-            ),
-        );
-        let ((authorized, challenge, details),) = match result {
-            Ok(value) => value,
-            Err(error) => {
-                self.cancel_check(intent.operation_ref.as_str());
-                return Err(error.into());
-            }
-        };
-        if !authorized {
-            return Err(if challenge {
-                AuthorizationError::AuthenticationRequired
-            } else {
-                AuthorizationError::NotAuthorized
-            });
-        }
-        if challenge
-            || details
-                .get("polkit.temporary_authorization_id")
-                .is_some_and(|id| !id.is_empty())
-            || details
-                .get("polkit.retains_authorization_after_challenge")
-                .is_some_and(|id| !id.is_empty())
-        {
-            return Err(AuthorizationError::RetainedAuthorization);
-        }
+        self.check_fresh(
+            sender,
+            intent.purpose.action(),
+            details,
+            intent.operation_ref.as_str(),
+            intent.remaining(Instant::now())?,
+            intent.interactive,
+        )?;
         intent.remaining(Instant::now())?;
         actor.revalidate().map_err(PeerError::from)?;
         let live = self.peers.resolve_until(sender, intent.deadline)?;

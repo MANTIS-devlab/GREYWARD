@@ -35,10 +35,6 @@ pub enum StoreError {
 pub struct PolicyStore {
     pub(crate) connection: Connection,
     pub(crate) production: bool,
-    pub(crate) live_resources: std::collections::BTreeMap<
-        SecurityReference,
-        crate::resource_labeling::LiveRegisteredDirectory,
-    >,
 }
 
 impl PolicyStore {
@@ -107,10 +103,9 @@ impl PolicyStore {
             // incompatible. That coordinator is not activated in this source.
             require_current_production_schema(&connection)?;
         }
-        Self::initialize(connection, created).and_then(|mut store| {
+        Self::initialize(connection, created).map(|mut store| {
             store.production = path == Path::new(SYSTEM_DATABASE);
-            store.reopen_registered_directories()?;
-            Ok(store)
+            store
         })
     }
 
@@ -152,7 +147,6 @@ impl PolicyStore {
         crate::resource_labeling::migrate(&mut connection)?;
         crate::enrollment::migrate(&mut connection)?;
         let store = Self {
-            live_resources: std::collections::BTreeMap::new(),
             connection,
             production: false,
         };
@@ -213,6 +207,19 @@ impl PolicyStore {
             |row| row.get(0),
         )?;
         Ok(ApplicationRegistry::restore(entries, revision)?)
+    }
+
+    pub(crate) fn require_policy_revision(&self, revision: u64) -> Result<(), StoreError> {
+        let current: u64 = self.connection.query_row(
+            "SELECT policy_revision FROM metadata WHERE id=1",
+            [],
+            |row| row.get(0),
+        )?;
+        if current == revision {
+            Ok(())
+        } else {
+            Err(StoreError::StaleRevision)
+        }
     }
 
     /// A complete owner inventory, committed atomically with its revision.

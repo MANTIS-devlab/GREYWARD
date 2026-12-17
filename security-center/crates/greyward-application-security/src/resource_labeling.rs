@@ -1,5 +1,6 @@
 //! Descriptor-bound, metadata-only label application. Object readback is not
 //! whole-session coverage; incomplete/crashed journals never establish PROTECTED.
+pub mod folders;
 use crate::{
     DevelopmentDenialReadback, ExecutionHandle, PolicyStore, ResourceDenialProgram,
     ResourceRegistrationError, ResourceRegistrationLease, StoreError,
@@ -16,6 +17,7 @@ use std::time::Instant;
 
 const MAX_OBJECTS: usize = 1024;
 const MAX_JOURNAL: usize = 512 * 1024;
+const MAX_JOURNAL_BYTES: usize = 32 * 1024 * 1024;
 const RESOLVE: ResolveFlags = ResolveFlags::BENEATH
     .union(ResolveFlags::NO_SYMLINKS)
     .union(ResolveFlags::NO_XDEV);
@@ -23,6 +25,115 @@ const RESOLVE: ResolveFlags = ResolveFlags::BENEATH
 #[cfg(test)]
 mod filesystem_reopen_tests {
     use super::*;
+
+    fn prepared() -> LabelJournal {
+        let digest = "a".repeat(64);
+        LabelJournal {
+            resource: SecurityReference::try_from(format!("resource_{digest}")).unwrap(),
+            revision: 1,
+            phase: "PREPARED".into(),
+            target: format!("system_u:object_r:greyward_as_resource_{digest}_t:s0"),
+            objects: vec![JournalObject {
+                stamp: fs::metadata("/").unwrap().into(),
+                original: "system_u:object_r:user_home_t:s0".into(),
+            }],
+            root_locator: Some("/home/test/folder".into()),
+            filesystem: None,
+        }
+    }
+
+    #[test]
+    fn interrupted_journal_cannot_skip_stages_or_change_tree() {
+        let mut store = PolicyStore::isolated_memory().unwrap();
+        let mut record = prepared();
+        store.write_label_journal(&record, true).unwrap();
+        record.phase = "VERIFIED".into();
+        assert!(store.write_label_journal(&record, false).is_err());
+        record.phase = "APPLIED".into();
+        record.objects[0].stamp.inode += 1;
+        assert!(store.write_label_journal(&record, false).is_err());
+        record.objects[0].stamp.inode -= 1;
+        store.write_label_journal(&record, false).unwrap();
+        record.phase = "FAILED".into();
+        store.write_label_journal(&record, false).unwrap();
+        record.phase = "VERIFIED".into();
+        assert!(store.write_label_journal(&record, false).is_err());
+        assert!(store.write_label_journal(&record, true).is_err());
+    }
+
+    #[test]
+    fn revision_is_checked_again_after_assessment() {
+        let store = PolicyStore::isolated_memory().unwrap();
+        let state = store.desired_policy().unwrap();
+        store.require_policy_revision(state.revision).unwrap();
+        store
+            .connection
+            .execute_batch("UPDATE metadata SET policy_revision=policy_revision+1;")
+            .unwrap();
+        assert!(matches!(
+            store.require_policy_revision(state.revision),
+            Err(StoreError::StaleRevision)
+        ));
+    }
+
+    #[test]
+    fn finishing_a_full_journal_does_not_count_its_old_record_twice() {
+        let mut store = PolicyStore::isolated_memory().unwrap();
+        let mut record = prepared();
+        store.write_label_journal(&record, true).unwrap();
+        // Fill the rest of the table to its byte limit with synthetic rows.
+        let space = MAX_JOURNAL_BYTES - serde_json::to_vec(&record).unwrap().len();
+        let mut remaining = space;
+        while remaining > 0 {
+            let size = remaining.min(MAX_JOURNAL);
+            store
+                .connection
+                .execute(
+                    "INSERT INTO resource_label_journal VALUES (?1,1,zeroblob(?2))",
+                    params![remaining.to_string(), size],
+                )
+                .unwrap();
+            remaining -= size;
+        }
+        record.phase = "APPLIED".into();
+        store.write_label_journal(&record, false).unwrap();
+        record.phase = "VERIFIED".into();
+        store.write_label_journal(&record, false).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires a fresh SELinux-labeled private test directory"]
+    fn real_tree_rechecks_membership_and_rejects_external_aliases() {
+        let base = PathBuf::from(std::env::var_os("GREYWARD_TREE_FIXTURE").unwrap());
+        let root = base.join("selected");
+        fs::create_dir(&root).unwrap();
+        let file = root.join("document");
+        File::create_new(&file).unwrap();
+        let deadline = Instant::now() + std::time::Duration::from_secs(2);
+        let uid = rustix::process::getuid().as_raw();
+        let inspect = || collect(File::open(&root).unwrap(), uid, deadline);
+        let objects = inspect().unwrap();
+        let label = &objects[0].original;
+        verify_tree(&objects, label, deadline).unwrap();
+        assert!(verify_tree(&objects, "system_u:object_r:greyward_wrong_t:s0", deadline).is_err());
+        let outside = base.join("outside");
+        fs::rename(&file, &outside).unwrap();
+        File::create_new(&file).unwrap();
+        assert!(verify_tree(&objects, label, deadline).is_err());
+        fs::remove_file(&file).unwrap();
+        fs::hard_link(&outside, &file).unwrap();
+        assert!(matches!(
+            inspect(),
+            Err(ResourceRegistrationError::UnsupportedTree)
+        ));
+        fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&outside, &file).unwrap();
+        assert!(inspect().is_err());
+        fs::remove_file(&file).unwrap();
+        fs::rename(&outside, &file).unwrap();
+        verify_tree(&inspect().unwrap(), label, deadline).unwrap();
+        assert!(verify_tree(&objects, label, Instant::now()).is_err());
+    }
 
     #[test]
     fn stable_filesystem_replaces_only_mount_device_number() {
@@ -94,13 +205,13 @@ impl HeldObject {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct JournalObject {
     stamp: ObjectStamp,
     original: String,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LabelJournal {
     resource: SecurityReference,
@@ -164,11 +275,11 @@ pub(crate) fn migrate(connection: &mut Connection) -> Result<(), StoreError> {
         return Err(StoreError::UnsupportedSchema);
     }
     let (count, bytes): (usize, usize) = connection.query_row(
-        "SELECT count(*), coalesce(sum(length(record_json)),0) FROM resource_label_journal",
+        "SELECT count(*), coalesce(sum(length(CAST(record_json AS BLOB))),0) FROM resource_label_journal",
         [],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    if count > 2000 || bytes > 32 * 1024 * 1024 {
+    if count > crate::MAX_POLICY_RESOURCES || bytes > MAX_JOURNAL_BYTES {
         return Err(StoreError::Corrupt);
     }
     let mut stmt = connection
@@ -250,15 +361,28 @@ fn collect(
     uid: u32,
     deadline: Instant,
 ) -> Result<Vec<HeldObject>, ResourceRegistrationError> {
+    collect_bounded(root, uid, deadline, MAX_OBJECTS)
+}
+
+fn collect_bounded(
+    root: File,
+    uid: u32,
+    deadline: Instant,
+    limit: usize,
+) -> Result<Vec<HeldObject>, ResourceRegistrationError> {
     let mut objects = Vec::new();
     let mut pending = vec![(root, PathBuf::new(), 0usize)];
     while let Some((file, relative, depth)) = pending.pop() {
         check(deadline)?;
-        if objects.len() + pending.len() >= MAX_OBJECTS || depth > 16 {
+        if objects.len() + pending.len() >= limit || depth > 16 {
             return Err(ResourceRegistrationError::UnsupportedTree);
         }
         let before = file.metadata()?;
-        if before.uid() != uid || before.nlink() == 0 || !(before.is_dir() || before.is_file()) {
+        if before.uid() != uid
+            || before.nlink() == 0
+            || (before.is_file() && before.nlink() != 1)
+            || !(before.is_dir() || before.is_file())
+        {
             return Err(ResourceRegistrationError::UnsupportedTree);
         }
         let object = HeldObject {
@@ -279,7 +403,7 @@ fn collect(
                     RESOLVE,
                 )?);
                 pending.push((child, object.relative.join(name), depth + 1));
-                if objects.len() + pending.len() > MAX_OBJECTS {
+                if objects.len() + pending.len() > limit {
                     return Err(ResourceRegistrationError::UnsupportedTree);
                 }
             }
@@ -292,62 +416,6 @@ fn collect(
 }
 
 impl PolicyStore {
-    pub(crate) fn reopen_registered_directories(&mut self) -> Result<(), StoreError> {
-        let records: Vec<String> = {
-            let mut query = self
-                .connection
-                .prepare("SELECT record_json FROM resource_label_journal")?;
-            query
-                .query_map([], |r| r.get(0))?
-                .collect::<Result<_, _>>()?
-        };
-        for encoded in records {
-            let journal: LabelJournal =
-                serde_json::from_str(&encoded).map_err(|_| StoreError::Corrupt)?;
-            if journal.phase != "VERIFIED" {
-                continue;
-            }
-            let Some(locator) = journal.root_locator else {
-                continue;
-            };
-            let Some(stamp) = journal.objects.first().map(|o| &o.stamp) else {
-                continue;
-            };
-            let reopened = (|| -> Result<LiveRegisteredDirectory, ResourceRegistrationError> {
-                let base = rustix::fs::open(
-                    "/",
-                    OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-                    Mode::empty(),
-                )?;
-                let root = File::from(openat2(
-                    base,
-                    locator.trim_start_matches('/'),
-                    OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-                    Mode::empty(),
-                    ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
-                )?);
-                // Older receipts retain the original strict device check;
-                // only a separately verified migration can upgrade them.
-                let device = reopened_device(&root, journal.filesystem.as_ref(), stamp.device)?;
-                let live = LiveRegisteredDirectory {
-                    root,
-                    resource: journal.resource.clone(),
-                    target: journal.target,
-                    device,
-                    inode: stamp.inode,
-                    uid: stamp.uid,
-                };
-                live.verify(Instant::now() + std::time::Duration::from_secs(2))?;
-                Ok(live)
-            })();
-            // A missing/replaced/unsupported directory stays unavailable. Never
-            // relabel replacement content or silently register the new object.
-            if let Ok(live) = reopened {
-                self.live_resources.insert(journal.resource, live);
-            }
-        }
-        Ok(())
-    }
     fn write_label_journal(&mut self, j: &LabelJournal, insert: bool) -> Result<(), StoreError> {
         if !valid_journal(j) {
             return Err(StoreError::Corrupt);
@@ -366,18 +434,43 @@ impl PolicyStore {
         if revision != j.revision {
             return Err(StoreError::StaleRevision);
         }
-        let bytes: usize = tx.query_row(
-            "SELECT coalesce(sum(length(record_json)),0) FROM resource_label_journal",
-            [],
-            |r| r.get(0),
+        let (count,bytes): (usize,usize) = tx.query_row(
+            "SELECT count(*), coalesce(sum(length(CAST(record_json AS BLOB))),0) FROM resource_label_journal WHERE resource_ref<>?1",
+            [j.resource.as_str()],
+            |r| Ok((r.get(0)?,r.get(1)?)),
         )?;
-        if bytes.saturating_add(encoded.len()) > 32 * 1024 * 1024 {
+        if count >= crate::MAX_POLICY_RESOURCES
+            || bytes.saturating_add(encoded.len()) > MAX_JOURNAL_BYTES
+        {
             return Err(StoreError::InvalidPolicyIntent);
         }
         if insert {
-            tx.execute("INSERT INTO resource_label_journal VALUES (?1,?2,?3)",params![j.resource.as_str(),j.revision,encoded])?;
-        } else if tx.execute("UPDATE resource_label_journal SET record_json=?3 WHERE resource_ref=?1 AND revision=?2",
-            params![j.resource.as_str(),j.revision,encoded])?!=1 {return Err(StoreError::Corrupt);}
+            if j.phase != "PREPARED" {
+                return Err(StoreError::InvalidPolicyIntent);
+            }
+            tx.execute(
+                "INSERT INTO resource_label_journal VALUES (?1,?2,?3)",
+                params![j.resource.as_str(), j.revision, encoded],
+            )?;
+        } else {
+            // Compare the entire predecessor, including the original object
+            // stamps. A retry cannot complete another interrupted registration.
+            let previous:String=tx.query_row("SELECT record_json FROM resource_label_journal WHERE resource_ref=?1 AND revision=?2", params![j.resource.as_str(),j.revision], |row| row.get(0))?;
+            let mut prior: LabelJournal =
+                serde_json::from_str(&previous).map_err(|_| StoreError::Corrupt)?;
+            if !matches!(
+                (prior.phase.as_str(), j.phase.as_str()),
+                ("PREPARED", "APPLIED" | "FAILED") | ("APPLIED", "VERIFIED" | "FAILED")
+            ) {
+                return Err(StoreError::InvalidPolicyIntent);
+            }
+            prior.phase.clone_from(&j.phase);
+            if &prior != j {
+                return Err(StoreError::Corrupt);
+            }
+            if tx.execute("UPDATE resource_label_journal SET record_json=?3 WHERE resource_ref=?1 AND revision=?2",
+                params![j.resource.as_str(),j.revision,encoded])?!=1 {return Err(StoreError::Corrupt);}
+        }
         tx.commit()?;
         Ok(())
     }
@@ -393,50 +486,7 @@ pub struct RegisteredDirectory {
     target: String,
     deadline: Instant,
 }
-pub(crate) struct LiveRegisteredDirectory {
-    root: File,
-    resource: SecurityReference,
-    target: String,
-    device: u64,
-    inode: u64,
-    uid: u32,
-}
-impl LiveRegisteredDirectory {
-    pub(crate) fn verify(&self, deadline: Instant) -> Result<(), ResourceRegistrationError> {
-        check(deadline)?;
-        let metadata = self.root.metadata()?;
-        if metadata.dev() != self.device
-            || metadata.ino() != self.inode
-            || metadata.uid() != self.uid
-            || metadata.nlink() == 0
-        {
-            return Err(ResourceRegistrationError::Changed);
-        }
-        // Fresh metadata-only tree readback includes newly inherited objects.
-        // The held root, rather than a mutable pathname, remains the authority.
-        for object in collect(self.root.try_clone()?, self.uid, deadline)? {
-            if context(&object.proxy())? != self.target {
-                return Err(ResourceRegistrationError::LabelMetadata);
-            }
-        }
-        check(deadline)
-    }
-}
 impl RegisteredDirectory {
-    pub(crate) fn retain(&self) -> Result<LiveRegisteredDirectory, ResourceRegistrationError> {
-        let object = self
-            .objects
-            .first()
-            .ok_or(ResourceRegistrationError::Changed)?;
-        Ok(LiveRegisteredDirectory {
-            root: object.file.try_clone()?,
-            resource: self.resource.clone(),
-            target: self.target.clone(),
-            device: object.stamp.device,
-            inode: object.stamp.inode,
-            uid: object.stamp.uid,
-        })
-    }
     pub fn resource_ref(&self) -> &SecurityReference {
         &self.resource
     }
@@ -458,47 +508,114 @@ impl RegisteredDirectory {
             return Err(ResourceRegistrationError::Changed);
         }
         readback.revalidate(program)?;
-        self.verify_objects()?;
+        verify_tree(&self.objects, &self.target, self.deadline)?;
+        readback.revalidate(program)?;
         check(self.deadline)
     }
-    fn verify_objects(&self) -> Result<(), ResourceRegistrationError> {
-        let root = &self
+}
+
+fn verify_tree(
+    objects: &[HeldObject],
+    target: &str,
+    deadline: Instant,
+) -> Result<(), ResourceRegistrationError> {
+    let root = &objects
+        .first()
+        .ok_or(ResourceRegistrationError::Changed)?
+        .file;
+    for object in objects {
+        check(deadline)?;
+        object.unchanged()?;
+        if context(&object.proxy())? != target {
+            return Err(ResourceRegistrationError::LabelMetadata);
+        }
+        if !object.relative.as_os_str().is_empty() {
+            let member = File::from(openat2(
+                root,
+                &object.relative,
+                OFlags::PATH | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+                Mode::empty(),
+                RESOLVE,
+            )?);
+            let metadata = member.metadata()?;
+            if ObjectStamp::from(metadata) != object.stamp {
+                return Err(ResourceRegistrationError::Changed);
+            }
+        }
+    }
+    for object in objects.iter().rev() {
+        check(deadline)?;
+        object.unchanged()?;
+    }
+    check(deadline)
+}
+impl PolicyStore {
+    // Never walk user trees while opening the database. A missing mount or a
+    // transient failure is retried on the next authenticated coverage read.
+    pub(crate) fn resource_labels_verified(
+        &self,
+        intent: &crate::ResourceIntent,
+        deadline: Instant,
+    ) -> bool {
+        if check(deadline).is_err() {
+            return false;
+        }
+        let record = intent.resource();
+        let row:Result<String,_>=self.connection.query_row(
+            "SELECT record_json FROM resource_label_journal WHERE resource_ref=?1 AND revision=?2 AND length(CAST(record_json AS BLOB))<=?3",
+            params![record.resource_ref.as_str(),record.policy_revision,MAX_JOURNAL], |row| row.get(0));
+        row.ok()
+            .and_then(|json| serde_json::from_str::<LabelJournal>(&json).ok())
+            .is_some_and(|journal| journal.verify(intent, deadline).is_ok())
+    }
+}
+impl LabelJournal {
+    fn verify(
+        &self,
+        intent: &crate::ResourceIntent,
+        deadline: Instant,
+    ) -> Result<(), ResourceRegistrationError> {
+        check(deadline)?;
+        let record = intent.resource();
+        let root_stamp = &self
             .objects
             .first()
             .ok_or(ResourceRegistrationError::Changed)?
-            .file;
-        for object in &self.objects {
-            check(self.deadline)?;
-            object.unchanged()?;
-            if context(&object.proxy())? != self.target {
-                return Err(ResourceRegistrationError::LabelMetadata);
-            }
-            if !object.relative.as_os_str().is_empty() {
-                let member = File::from(openat2(
-                    root,
-                    &object.relative,
-                    OFlags::PATH | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-                    Mode::empty(),
-                    RESOLVE,
-                )?);
-                let metadata = member.metadata()?;
-                if metadata.dev() != object.stamp.device || metadata.ino() != object.stamp.inode {
-                    return Err(ResourceRegistrationError::Changed);
-                }
-            }
+            .stamp;
+        if self.phase != "VERIFIED"
+            || self.resource != record.resource_ref
+            || self.revision != record.policy_revision
+            || root_stamp.uid != record.owner_uid
+            || root_stamp.inode != intent.object.inode
+            || root_stamp.device != intent.object.device
+            || !valid_journal(self)
+        {
+            return Err(ResourceRegistrationError::Changed);
         }
-        Ok(())
-    }
-}
-impl PolicyStore {
-    pub(crate) fn resource_labels_verified(
-        &self,
-        resource: &SecurityReference,
-        deadline: Instant,
-    ) -> bool {
-        self.live_resources
-            .get(resource)
-            .is_some_and(|r| &r.resource == resource && r.verify(deadline).is_ok())
+        let locator = self
+            .root_locator
+            .as_deref()
+            .ok_or(ResourceRegistrationError::Changed)?;
+        let base = rustix::fs::open(
+            "/",
+            OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
+        let root = File::from(openat2(
+            base,
+            locator.trim_start_matches('/'),
+            OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            Mode::empty(),
+            ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
+        )?);
+        let device = reopened_device(&root, self.filesystem.as_ref(), root_stamp.device)?;
+        let meta = root.metadata()?;
+        if meta.dev() != device || meta.ino() != root_stamp.inode || meta.uid() != record.owner_uid
+        {
+            return Err(ResourceRegistrationError::Changed);
+        }
+        let objects = collect(root, record.owner_uid, deadline)?;
+        verify_tree(&objects, &self.target, deadline)
     }
 }
 impl ResourceRegistrationLease {
@@ -560,15 +677,18 @@ impl ResourceRegistrationLease {
                 })
                 .collect(),
         };
+        // A persistent registration must support future verification after
+        // service restart. Refuse before touching an unreopenable tree.
+        if journal.root_locator.is_none() {
+            return Err(ResourceRegistrationError::UnsupportedTree);
+        }
         store.write_label_journal(&journal, true)?;
         let outcome = (|| {
             for object in &mut objects {
                 check(self.deadline)?;
                 actor.revalidate().map_err(crate::PolicyIntentError::from)?;
                 readback.revalidate(program)?;
-                if store.desired_policy()?.revision != self.revision {
-                    return Err(ResourceRegistrationError::Changed);
-                }
+                store.require_policy_revision(self.revision)?;
                 object.unchanged()?;
                 rustix::fs::setxattr(
                     object.proxy(),

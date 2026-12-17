@@ -21,6 +21,7 @@ import subprocess
 import tempfile
 import threading
 import uuid
+import time
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -60,6 +61,9 @@ FILE_ACTIVITY_TITLES = {
 
 def _file_ref(path: str) -> str:
     return "file-" + hashlib.sha256(path.encode("utf-8", "replace")).hexdigest()[:24]
+
+
+TRANSFER_ROOT = Path("/run/greyward-file-security")
 
 
 def _hash_file(path: Path) -> tuple[int | None, str | None]:
@@ -206,6 +210,13 @@ def _safe_path(raw: str, *, owner_uid: int | None = None, directory: bool = Fals
     return resolved
 
 
+def _reviewable_source(info, uid):
+    """Metadata can rule out an exception, never authorize one."""
+    return (stat.S_ISREG(info.st_mode) and info.st_uid == uid and info.st_nlink == 1
+            and bool(info.st_mode & stat.S_IRUSR) and info.st_size <= 128 * 1024 * 1024
+            and not info.st_mode & 0o6111)
+
+
 def _safe_detected_file(raw: str) -> Path:
     """Resolve a scanner-reported file without following path aliases.
 
@@ -232,11 +243,15 @@ def _safe_detected_file(raw: str) -> Path:
     return resolved
 
 
-def _open_readonly_nofollow(path: Path, *, scan_uid=None, scan_access=False) -> int:
+def _open_readonly_nofollow(path: Path, *, scan_uid=None, scan_access=False, parent_only=False) -> int:
     """Open a regular-file source without allowing a raced path alias."""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     if os.open in getattr(os, "supports_dir_fd", set()):
-        directory_fd = os.open(path.anchor, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0))
+        # Transfer directories are searchable but deliberately not listable.
+        # Scans still need readable descriptors for the protection xattrs.
+        access = os.O_RDONLY if scan_access else getattr(os, "O_PATH", os.O_RDONLY)
+        directory_flags = access | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        directory_fd = os.open(path.anchor, directory_flags)
         try:
             parts = path.parts[1:]
             for part in parts[:-1]:
@@ -244,19 +259,23 @@ def _open_readonly_nofollow(path: Path, *, scan_uid=None, scan_access=False) -> 
                     _reject_protected_scan(directory_fd)
                     if not _caller_can_search(directory_fd, os.fstat(directory_fd), scan_uid):
                         raise PermissionError('The selected source is not accessible to the requesting user.')
-                next_fd = os.open(part, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0), dir_fd=directory_fd)
+                next_fd = os.open(part, directory_flags, dir_fd=directory_fd)
                 os.close(directory_fd)
                 directory_fd = next_fd
             if scan_access:
                 _reject_protected_scan(directory_fd)
                 if not _caller_can_search(directory_fd, os.fstat(directory_fd), scan_uid):
                     raise PermissionError('The selected source is not accessible to the requesting user.')
+            if parent_only:
+                return os.dup(directory_fd)
             return os.open(parts[-1], flags, dir_fd=directory_fd)
         finally:
             try:
                 os.close(directory_fd)
             except OSError:
                 pass
+    if parent_only:
+        raise OSError("Safe parent lookup unavailable.")
     return os.open(path, flags)
 
 
@@ -279,12 +298,21 @@ def _unlink_verified_source(source: Path, expected_hash: str | None = None, owne
         actual_hash = digest.hexdigest()
         if expected_hash and actual_hash != expected_hash:
             raise ValueError("The source changed before it could be removed.")
-        current = os.lstat(source)
-        if (current.st_dev, current.st_ino) != (metadata.st_dev, metadata.st_ino):
-            raise ValueError("The source changed before it could be removed.")
-        os.close(descriptor)
-        descriptor = -1
-        source.unlink()
+        if os.name == "posix":
+            parent = _open_readonly_nofollow(source, parent_only=True)
+            try:
+                current = os.stat(source.name, dir_fd=parent, follow_symlinks=False)
+                if not os.path.samestat(current, metadata) or current.st_ctime_ns != metadata.st_ctime_ns:
+                    raise ValueError("The source changed before it could be removed.")
+                os.unlink(source.name, dir_fd=parent)
+            finally:
+                os.close(parent)
+        else:
+            if not os.path.samestat(source.lstat(), metadata):
+                raise ValueError("The source changed before it could be removed.")
+            os.close(descriptor)
+            descriptor = -1
+            source.unlink()
     finally:
         if descriptor >= 0:
             try:
@@ -344,7 +372,6 @@ class FileSecurityManager:
         self._lock = threading.RLock()
         self._cancel: dict[str, threading.Event] = {}
         self._process: dict[str, subprocess.Popen[str]] = {}
-        self._pending_quarantines: dict[str, dict[str, Any]] = {}
         self._pending_restores: dict[str, dict[str, Any]] = {}
 
     def _owned_scan(self, operation_id: str, owner_uid: int | None) -> dict | None:
@@ -428,7 +455,18 @@ class FileSecurityManager:
                         continue
                     handles.append(descriptor)
                     aliases[f'/proc/self/fd/{descriptor}'] = str(source)
-                    before[str(source)] = scan_cache.fingerprint(source)
+                    token = scan_cache.fingerprint(source)
+                    try:
+                        current = source.lstat()
+                    except OSError:
+                        current = None
+                    if not token or not current or not os.path.samestat(current, metadata):
+                        handles.pop()
+                        del aliases[f'/proc/self/fd/{descriptor}']
+                        os.close(descriptor)
+                        skipped += 1
+                        continue
+                    before[str(source)] = token
                 except (OSError, ValueError):
                     skipped += 1
             return handles, aliases, before, skipped
@@ -462,16 +500,12 @@ class FileSecurityManager:
             return
         original = str(Path(path).absolute())
         size, file_hash = (receipt.get("file_size"), receipt.get("file_hash")) if receipt else _hash_file(Path(original))
-        # Repeated entry-point requests must not create duplicate unresolved alerts.
-        if any(x.get("file_ref") == _file_ref(original) and x.get("file_hash") == file_hash
-               and x.get("state") in {"DETECTED", "QUARANTINE_FAILED"} for x in self.detections(owner_uid=owner_uid)):
-            return
         self.store.upsert_file_detection({
             "detection_id": "det-" + uuid.uuid4().hex, "operation_id": operation_id,
             "original_path": original, "file_ref": _file_ref(original),
             "detection_name": result.get("detection_name") or "Known threat", "detected_at": current,
             "file_size": size, "file_hash": file_hash, "state": "DETECTED",
-        }, owner_uid=owner_uid)
+        }, owner_uid=owner_uid, observation=True)
         if self.on_change:
             self.on_change()
 
@@ -611,6 +645,12 @@ class FileSecurityManager:
                 else:
                     if stat.S_ISREG(metadata.st_mode):
                         record["source_status"] = "PRESENT"
+                        signature = record.get("detection_name")
+                        record["exception_eligible"] = (
+                            _reviewable_source(metadata, record.get("owner_uid"))
+                            and record.get("file_size") in (None, metadata.st_size)
+                            and isinstance(signature, str) and 0 < len(signature) < 160
+                            and signature != "Known threat")
             except FileNotFoundError:
                 record["source_status"] = "MISSING"
             except OSError:
@@ -696,12 +736,55 @@ class FileSecurityManager:
                 os.fsync(handle.fileno())
             os.chmod(temporary, 0o600)
             os.replace(temporary, path)
+            # Commit both directory entries before allowing removal of the source.
+            if os.name == "posix":
+                directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
         finally:
             if descriptor >= 0:
                 try: os.close(descriptor)
                 except OSError: pass
             try: os.unlink(temporary)
             except FileNotFoundError: pass
+
+    def review_detection(self, request, uid):
+        """Exception for one scanner finding. Never replace the engine's threat verdict."""
+        if not isinstance(request, dict) or set(request) != {"detection_id", "digest", "decision"}:
+            raise ValueError("Invalid detection review.")
+        key, digest, decision = (request[k] for k in ("detection_id", "digest", "decision"))
+        if (not isinstance(key, str) or not re.fullmatch(r"det-[0-9a-f]{32}", key)
+                or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+                or decision not in ("ALLOW_24H", "REVOKE")):
+            raise ValueError("Refresh this finding before review.")
+        record = self._owned_detection(key, uid)
+        if record.get("owner_uid") != uid or record.get("file_hash") != digest:
+            raise ValueError("The reviewed file changed.")
+        if decision == "ALLOW_24H":
+            signature = record["detection_name"]
+            if not signature or signature == "Known threat" or len(signature) >= 160:
+                raise ValueError("A complete scanner signature is required.")
+            path = _safe_detected_file(record["original_path"])
+            if record["file_ref"] != _file_ref(str(path)):
+                raise ValueError("The reviewed path changed.")
+            fd = _open_readonly_nofollow(path, scan_uid=uid, scan_access=True)
+            try:
+                info = os.fstat(fd)
+                if not _reviewable_source(info, uid):
+                    raise PermissionError("Only single-link non-executable files up to 128 MiB can be reviewed.")
+                _reject_protected_scan(fd)
+                if _hash_descriptor(fd)[1] != digest or info.st_ctime_ns != os.fstat(fd).st_ctime_ns or not os.path.samestat(info, path.lstat()):
+                    raise ValueError("The file changed. Scan it again.")
+            finally:
+                os.close(fd)
+        result = self.store.review_file(record, uid, decision == "ALLOW_24H")
+        self._emit(record["operation_id"],
+                   "FILE_REVIEW_ALLOWED" if decision == "ALLOW_24H" else "FILE_REVIEW_REVOKED",
+                   "SUCCESS", "File review updated.", "NOTICE", owner_uid=uid,
+                   details={"detection_id": key})
+        return result
 
     def prepare_quarantine(self, detection_id: str, *, actor_uid: int = 0) -> dict[str, Any]:
         """Copy and publish a quarantine object, leaving home mutation to the user bus."""
@@ -710,8 +793,29 @@ class FileSecurityManager:
             raise ValueError("The detection is no longer available.")
         if detection.get("state") == "QUARANTINED":
             return detection
-        source = _safe_detected_file(str(detection.get("original_path") or ""))
-        if actor_uid and actor_uid != 0 and source.stat().st_uid not in {actor_uid, 0}:
+        if detection["state"] not in {"DETECTED", "QUARANTINE_FAILED"}:
+            raise ValueError("This detection is no longer awaiting quarantine.")
+        original = str(detection.get("original_path") or "")
+        if (detection.get("file_ref") != _file_ref(original)
+                or not re.fullmatch(r"[a-f0-9]{64}", detection.get("file_hash") or "")):
+            raise ValueError("The original scan evidence is incomplete. Scan the file again.")
+        if detection.get("quarantine_id"):
+            # The broker may have restarted between publishing and unlinking.
+            try:
+                Path(original).lstat()
+            except FileNotFoundError:
+                return self.complete_quarantine(detection_id, actor_uid=actor_uid)
+            source = _safe_detected_file(original)
+            if actor_uid and source.stat().st_uid != actor_uid:
+                raise PermissionError("The source changed ownership.")
+            obj = self._find_quarantine_object(detection["quarantine_id"], actor_uid or None)
+            if obj is None or not detection.get("file_hash") or _hash_file(obj)[1] != detection["file_hash"]:
+                raise ValueError("The previous quarantine copy cannot be verified. The source was preserved.")
+            return {"state": "QUARANTINE_PENDING", "detection_id": detection_id,
+                    "quarantine_id": detection["quarantine_id"], "source_path": str(source),
+                    "owner_uid": source.stat().st_uid, "file_hash": detection["file_hash"], "file_size": detection["file_size"]}
+        source = _safe_detected_file(original)
+        if actor_uid and source.stat().st_uid != actor_uid:
             raise PermissionError("The detection is not owned by the requesting user.")
         owner_uid = int(source.stat().st_uid)
         root = self._quarantine_root(owner_uid)
@@ -730,8 +834,8 @@ class FileSecurityManager:
             pending = {"state": "QUARANTINE_PENDING", "detection_id": detection_id,
                     "quarantine_id": quarantine_id, "source_path": str(source),
                     "owner_uid": owner_uid, "file_hash": digest, "file_size": size}
-            with self._lock:
-                self._pending_quarantines[detection_id] = pending
+            self.store.upsert_file_detection({**detection, "quarantine_id": quarantine_id,
+                                              "file_hash": digest, "file_size": size})
             return pending
         except (OSError, ValueError):
             if not manifest_path.exists():
@@ -746,7 +850,13 @@ class FileSecurityManager:
         if detection.get("state") == "QUARANTINED":
             return detection
         source = Path(str(detection.get("original_path") or ""))
-        if source.exists() or source.is_symlink():
+        if detection["state"] not in {"DETECTED", "QUARANTINE_FAILED"}:
+            raise ValueError("This detection is no longer awaiting quarantine.")
+        try:
+            source.lstat()
+        except FileNotFoundError:
+            pass
+        else:
             raise ValueError("The original file is still present; quarantine was not completed.")
         quarantine_id = str(detection.get("quarantine_id") or "")
         pending = self._find_pending_quarantine(detection_id)
@@ -759,32 +869,28 @@ class FileSecurityManager:
         size, digest = _hash_file(object_path)
         if not digest:
             raise OSError("The verified quarantine object cannot be read.")
-        expected = str((pending or {}).get("file_hash") or detection.get("file_hash") or digest)
-        if digest != expected:
+        expected = detection.get("file_hash") or (pending or {}).get("file_hash")
+        if not expected or digest != expected:
             raise ValueError("The quarantine object failed integrity verification.")
         result = self.store.upsert_file_detection({**detection, "state": "QUARANTINED", "quarantine_id": quarantine_id,
             "file_hash": digest, "file_size": size, "last_error": None})
         self.store.record_file_action(detection_id, "QUARANTINE", "SUCCESS", "Threat moved to GREYWARD quarantine.")
-        self._emit(detection.get("operation_id", "file-security"), "FILE_QUARANTINED", "SUCCESS", "Threat moved to quarantine.", "WARNING", details={"detection_id": detection_id, "file_ref": detection.get("file_ref")})
-        with self._lock:
-            self._pending_quarantines.pop(detection_id, None)
+        self._emit(detection.get("operation_id", "file-security"), "FILE_QUARANTINED", "SUCCESS", "Threat moved to quarantine.", "WARNING", owner_uid=detection.get("owner_uid"), details={"detection_id": detection_id, "file_ref": detection.get("file_ref")})
         return result
 
     def _find_pending_quarantine(self, detection_id: str) -> dict[str, Any] | None:
-        with self._lock:
-            if detection_id in self._pending_quarantines:
-                return dict(self._pending_quarantines[detection_id])
         detection = self.store.get_file_detection(detection_id) or {}
         quarantine_id = str(detection.get("quarantine_id") or "")
         if quarantine_id and QUARANTINE_ID_RE.fullmatch(quarantine_id):
             return {"quarantine_id": quarantine_id, "file_hash": detection.get("file_hash")}
+        # Legacy deployments published the manifest before persisting its ID.
         for root in (Path("/var/lib/greyward/quarantine"),):
             for manifest_path in root.glob("*/*.json"):
                 try:
                     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
                 except (OSError, ValueError, json.JSONDecodeError):
                     continue
-                if manifest.get("detection_id") == detection_id:
+                if isinstance(manifest, dict) and manifest.get("detection_id") == detection_id:
                     return manifest
         return None
 
@@ -792,6 +898,8 @@ class FileSecurityManager:
         detection = self._owned_detection(detection_id, actor_uid)
         if not detection:
             raise ValueError("The detection is no longer available.")
+        if detection["state"] not in {"DETECTED", "QUARANTINE_FAILED"}:
+            return detection
         pending = self._find_pending_quarantine(detection_id) or {}
         value = {**detection, "state": "QUARANTINE_FAILED", "quarantine_id": pending.get("quarantine_id") or detection.get("quarantine_id"),
                  "file_hash": pending.get("file_hash") or detection.get("file_hash"), "file_size": pending.get("file_size") or detection.get("file_size"),
@@ -831,26 +939,34 @@ class FileSecurityManager:
     def prepare_restore(self, detection_id: str, destination: str | None = None, *, actor_uid: int = 0) -> dict[str, Any]:
         """Stage a verified object in /run; the user session creates the home file."""
         detection = self._owned_detection(detection_id, actor_uid)
-        if not detection or detection.get("state") not in {"QUARANTINED", "QUARANTINE_FAILED"}:
+        if not detection or detection.get("state") not in {"QUARANTINED", "RESTORE_FAILED"}:
             raise ValueError("Only a quarantined detection can be restored.")
         quarantine_id = str(detection.get("quarantine_id") or "")
         source = self._find_quarantine_object(quarantine_id, actor_uid or None)
-        if source is None:
-            raise FileNotFoundError("The quarantined object is unavailable.")
+        if source is None or not detection.get("file_hash"):
+            raise FileNotFoundError("The verified quarantine object is unavailable.")
         target = self._restore_target(detection, destination, actor_uid)
-        transfer_root = Path("/run/greyward-file-security") / str(int(actor_uid))
+        transfer_root = TRANSFER_ROOT / str(int(actor_uid))
         transfer_root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        os.chmod(transfer_root, 0o700)
-        if actor_uid:
-            os.chown(transfer_root, actor_uid, -1)
-        transfer = transfer_root / (detection_id + ".transfer")
-        if transfer.exists() or transfer.is_symlink():
+        # No CAP_CHOWN. Only the broker can replace entries or open them for writing.
+        meta = transfer_root.lstat()
+        if not stat.S_ISDIR(meta.st_mode) or meta.st_uid != os.geteuid():
+            raise PermissionError("Invalid restore staging directory.")
+        os.chmod(transfer_root, 0o711)
+        transfer = transfer_root / (quarantine_id + ".transfer")
+        self._expire_restore(detection_id)
+        if detection_id in self._pending_restores:
             raise FileExistsError("A restore operation is already staged for this detection.")
+        transfer.unlink(missing_ok=True)
         try:
             size, digest = self._copy_verified(source, transfer, detection.get("file_hash"))
             if actor_uid:
-                os.chown(transfer, actor_uid, -1)
-            pending = {"state": "RESTORE_PENDING", "detection_id": detection_id,
+                try:
+                    subprocess.run(["/usr/bin/setfacl", "-m", f"u:{actor_uid}:r--", str(transfer)],
+                                   check=True, timeout=5, capture_output=True)
+                except subprocess.SubprocessError as error:
+                    raise PermissionError("Unable to grant read access to the staged copy.") from error
+            pending = {"state": "RESTORE_PENDING", "expires": time.monotonic() + 120, "detection_id": detection_id,
                        "transfer_path": str(transfer), "destination": str(target),
                        "file_hash": digest, "file_size": size, "actor_uid": actor_uid}
             with self._lock:
@@ -861,11 +977,25 @@ class FileSecurityManager:
             except FileNotFoundError: pass
             raise
 
+    def cleanup_transfers(self):
+        for key in list(self._pending_restores):
+            try:
+                self._expire_restore(key)
+            except OSError as error:
+                print(f"Restore cleanup failed (errno {error.errno}); will retry.", flush=True)
+        return True
+
+    def _expire_restore(self, detection_id):
+        pending = self._pending_restores.get(detection_id)
+        if pending and time.monotonic() >= pending["expires"]:
+            Path(pending["transfer_path"]).unlink(missing_ok=True)
+            self._pending_restores.pop(detection_id, None)
+
     def complete_restore(self, detection_id: str, destination: str, *, actor_uid: int = 0) -> dict[str, Any]:
         detection = self._owned_detection(detection_id, actor_uid)
         with self._lock:
             pending = dict(self._pending_restores.get(detection_id) or {})
-        if not detection or not pending:
+        if not detection or not pending or pending["actor_uid"] != actor_uid or time.monotonic() >= pending["expires"]:
             raise ValueError("The restore operation is no longer pending.")
         target = Path(destination)
         if str(target) != str(pending.get("destination")):
@@ -883,7 +1013,7 @@ class FileSecurityManager:
         result = self.store.upsert_file_detection({**detection, "state": "RESTORED", "last_error": None,
             "file_size": size, "file_hash": digest, "restore_staging_path": str(target)})
         self.store.record_file_action(detection_id, "RESTORE", "SUCCESS", "Restored to review location.")
-        self._emit(detection.get("operation_id", "file-security"), "FILE_RESTORED", "SUCCESS", "Quarantined file restored to a review location.", "WARNING", details={"detection_id": detection_id, "file_ref": detection.get("file_ref")})
+        self._emit(detection.get("operation_id", "file-security"), "FILE_RESTORED", "SUCCESS", "Quarantined file restored to a review location.", "WARNING", owner_uid=detection.get("owner_uid"), details={"detection_id": detection_id, "file_ref": detection.get("file_ref")})
         with self._lock:
             self._pending_restores.pop(detection_id, None)
         result["staging_path"] = str(target)
@@ -893,6 +1023,11 @@ class FileSecurityManager:
         detection = self._owned_detection(detection_id, actor_uid)
         if not detection:
             raise ValueError("The detection is no longer available.")
+        pending = self._pending_restores.get(detection_id)
+        if not pending or pending["actor_uid"] != actor_uid:
+            raise ValueError("No matching restore is pending.")
+        Path(pending["transfer_path"]).unlink(missing_ok=True)
+        self._pending_restores.pop(detection_id, None)
         result = self.store.upsert_file_detection({**detection, "state": "RESTORE_FAILED", "last_error": str(detail)[:320]})
         self.store.record_file_action(detection_id, "RESTORE", "FAILED", str(detail)[:320])
         self._emit(detection.get("operation_id", "file-security"), "FILE_RESTORE_FAILED", "FAILURE", str(detail)[:320], "ERROR", details={"detection_id": detection_id, "file_ref": detection.get("file_ref")})
@@ -901,6 +1036,8 @@ class FileSecurityManager:
     def quarantine_detection(self, detection_id: str, *, actor_uid: int = 0) -> dict[str, Any]:
         try:
             pending = self.prepare_quarantine(detection_id, actor_uid=actor_uid)
+            if pending["state"] == "QUARANTINED":
+                return pending
             _unlink_verified_source(
                 Path(pending["source_path"]),
                 pending.get("file_hash"),
@@ -912,83 +1049,48 @@ class FileSecurityManager:
             except (OSError, ValueError, TelemetryError): pass
             raise
 
-    def restore_detection(self, detection_id: str, destination: str | None = None, *, actor_uid: int = 0) -> dict[str, Any]:
-        detection = self._owned_detection(detection_id, actor_uid)
-        if not detection or detection.get("state") not in {"QUARANTINED", "QUARANTINE_FAILED"}:
-            raise ValueError("Only a quarantined detection can be restored.")
-        quarantine_id = detection.get("quarantine_id")
-        source = self._quarantine_root(int(actor_uid or 0)) / (str(quarantine_id) + ".object")
-        if not source.is_file():
-            for candidate in Path("/var/lib/greyward/quarantine").glob(f"*/{quarantine_id}.object"):
-                source = candidate
-                break
-        if not source.is_file():
-            raise FileNotFoundError("The quarantined object is unavailable.")
-        if destination:
-            target = Path(destination).resolve()
-            if actor_uid:
-                if pwd is None:
-                    raise PermissionError("User-home restore is unavailable on this platform.")
-                try:
-                    home = Path(pwd.getpwuid(actor_uid).pw_dir).resolve()
-                    target.relative_to(home)
-                except (KeyError, ValueError, OSError) as error:
-                    raise PermissionError("Restore destinations must be inside the requesting user's home.") from error
-        else:
-            original = Path(str(detection.get("original_path") or ""))
-            if actor_uid:
-                if pwd is None:
-                    raise PermissionError("User-home restore is unavailable on this platform.")
-                try:
-                    home = Path(pwd.getpwuid(actor_uid).pw_dir).resolve()
-                except (KeyError, OSError) as error:
-                    raise PermissionError("The requesting user's home is unavailable.") from error
-                base = home / ".local" / "share" / "greyward" / "restore-staging"
-            else:
-                base = Path("/var/lib/greyward/restore-staging") / str(source.parent.name)
-            target = base / (original.name or detection_id)
-        if target.exists() or target.is_symlink():
-            raise FileExistsError("The restore destination already exists.")
-        try:
-            size, digest = self._copy_verified(source, target, detection.get("file_hash"))
-            if actor_uid:
-                try:
-                    os.chown(target, actor_uid, -1)
-                except OSError as error:
-                    target.unlink(missing_ok=True)
-                    raise PermissionError("The restored file could not be assigned to the requesting user.") from error
-            result = self.store.upsert_file_detection({**detection, "state": "RESTORED", "last_error": None, "file_size": size, "file_hash": digest, "restore_staging_path": str(target)})
-            self.store.record_file_action(detection_id, "RESTORE", "SUCCESS", f"Restored to review location: {target}")
-            self._emit(detection.get("operation_id", "file-security"), "FILE_RESTORED", "SUCCESS", "Quarantined file restored to a review location.", "WARNING", details={"detection_id": detection_id, "file_ref": detection.get("file_ref")})
-            result["staging_path"] = str(target)
-            return result
-        except (OSError, ValueError) as error:
-            self.store.upsert_file_detection({**detection, "state": "RESTORE_FAILED", "last_error": str(error)[:320]})
-            self.store.record_file_action(detection_id, "RESTORE", "FAILED", str(error)[:320])
-            raise
-
     def delete_detection(self, detection_id: str, *, actor_uid: int = 0) -> dict[str, Any]:
         detection = self._owned_detection(detection_id, actor_uid)
         if not detection or not detection.get("quarantine_id"):
             raise ValueError("Move the detection to quarantine before deleting it.")
+        if detection["state"] == "DELETED":
+            return detection
+        self._expire_restore(detection_id)
+        if detection_id in self._pending_restores or detection["state"] not in {
+                "QUARANTINED", "RESTORED", "RESTORE_FAILED", "DELETE_FAILED", "DELETE_PENDING"}:
+            raise ValueError("Finish the pending operation first.")
         quarantine_id = str(detection["quarantine_id"])
         object_path = self._find_quarantine_object(quarantine_id, actor_uid or None)
+        resuming = detection["state"] == "DELETE_PENDING"
+        expected = self._quarantine_root(detection.get("owner_uid") or actor_uid) / (quarantine_id + ".object")
+        if resuming and object_path is None:
+            # Missing is acceptable only after committed intent in the owner directory.
+            expected.parent.stat()
+            object_path = expected
         if object_path is None:
             error = FileNotFoundError("The quarantined object is unavailable; it was not marked deleted.")
             self.store.upsert_file_detection({**detection, "state": "DELETE_FAILED", "last_error": str(error)})
             self.store.record_file_action(detection_id, "DELETE", "FAILED", str(error))
             self._emit(detection.get("operation_id", "file-security"), "FILE_DELETE_FAILED", "FAILURE", str(error), "ERROR", details={"detection_id": detection_id, "file_ref": detection.get("file_ref")})
             raise error
-        candidates = [object_path, object_path.with_suffix(".json")]
+        durable = object_path == expected
+        if durable and not resuming:
+            self.store.begin_file_delete(detection)
         try:
-            for candidate in candidates:
-                candidate.unlink(missing_ok=True)
+            object_path.with_suffix(".json").unlink(missing_ok=True)
+            object_path.unlink(missing_ok=resuming)
+            if os.name == "posix":
+                directory = os.open(object_path.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
             result = self.store.upsert_file_detection({**detection, "state": "DELETED", "last_error": None})
             self.store.record_file_action(detection_id, "DELETE", "SUCCESS", "Quarantined object permanently deleted.")
-            self._emit(detection.get("operation_id", "file-security"), "FILE_DELETED", "SUCCESS", "Quarantined object permanently deleted.", "WARNING", details={"detection_id": detection_id, "file_ref": detection.get("file_ref")})
+            self._emit(detection.get("operation_id", "file-security"), "FILE_DELETED", "SUCCESS", "Quarantined object permanently deleted.", "WARNING", owner_uid=detection.get("owner_uid"), details={"detection_id": detection_id, "file_ref": detection.get("file_ref")})
             return result
         except OSError as error:
-            self.store.upsert_file_detection({**detection, "state": "DELETE_FAILED", "last_error": str(error)[:320]})
+            self.store.upsert_file_detection({**detection, "state": "DELETE_PENDING" if durable else "DELETE_FAILED", "last_error": str(error)[:320]})
             self.store.record_file_action(detection_id, "DELETE", "FAILED", str(error)[:320])
             self._emit(detection.get("operation_id", "file-security"), "FILE_DELETE_FAILED", "FAILURE", str(error)[:320], "ERROR", details={"detection_id": detection_id, "file_ref": detection.get("file_ref")})
             raise
@@ -1023,7 +1125,7 @@ class FileSecurityManager:
         inspected_paths: set[str] = set()
         results: dict[str, str] = {}
         incomplete_reasons: dict[str, str] = {}
-        detection_paths: set[str] = set()
+        detection_paths: set[tuple[str, str]] = set()
         error_paths: set[str] = set()
         process = None
         handles, aliases, file_before = [], {}, {}
@@ -1088,27 +1190,21 @@ class FileSecurityManager:
                     if original not in inspected_paths:
                         inspected_paths.add(original)
                         inspected += 1
-                    if original in detection_paths:
+                    if (original, detection_name) in detection_paths:
                         continue
-                    detection_paths.add(original)
+                    detection_paths.add((original, detection_name))
                     size, file_hash = (_hash_descriptor(int(descriptor_path.rsplit('/', 1)[1]))
                         if aliases else _hash_file(Path(original)))
-                    existing = next((item for item in self.store.list_file_detections(
-                        owner_uid=operation.get('owner_uid'), limit=256)
-                        if file_hash and item.get('file_ref') == _file_ref(original)
-                        and item.get('file_hash') == file_hash
-                        and item.get('state') in {'DETECTED', 'QUARANTINE_FAILED'}), None)
-                    if existing:
-                        detections += 1
-                        continue
                     detection_id = "det-" + uuid.uuid4().hex
-                    self.store.upsert_file_detection({
+                    observed = self.store.upsert_file_detection({
                         "detection_id": detection_id, "operation_id": operation_id, "original_path": original,
                         "file_ref": _file_ref(original), "detection_name": detection_name, "detected_at": stamp(),
                         "scanner_version": info.get("engine_version"), "database_version": info.get("database_version"),
                         "file_size": size, "file_hash": file_hash, "state": "DETECTED",
-                    }, owner_uid=operation.get("owner_uid"))
+                    }, owner_uid=operation.get("owner_uid"), observation=True)
                     detections += 1
+                    if observed.get("detection_id") != detection_id:
+                        continue
                     self._emit(operation_id, "FILE_DETECTION", "DETECTED", detection_name, "WARNING", details={"detection_id": detection_id, "file_ref": _file_ref(original)})
                 elif line.strip().endswith((": OK", ": Empty file")):
                     suffix = ": OK" if line.strip().endswith(": OK") else ": Empty file"
@@ -1130,6 +1226,9 @@ class FileSecurityManager:
                 if inspected and inspected % 32 == 0:
                     self.store.update_file_scan(operation_id, files_inspected=inspected, detection_count=detections, error_count=errors, skipped_count=skipped, detail="Scanning selected files.")
             return_code = process.wait(timeout=10)
+            # A zero exit alone does not establish coverage of every child.
+            if aliases and (return_code == 0 or detections) and set(aliases.values()) - inspected_paths:
+                errors += 1
             if cancel.is_set():
                 state, phase, detail = "CANCELLED", "CANCELLED", "The scan was cancelled before completion."
             elif timeout_expired.is_set():
@@ -1192,7 +1291,7 @@ class FileSecurityManager:
         except (OSError, TelemetryError):
             pass
 
-    def _emit(self, operation_id: str, event_type: str, outcome: str, detail: str, severity: str, *, details: Mapping[str, Any] | None = None) -> None:
+    def _emit(self, operation_id: str, event_type: str, outcome: str, detail: str, severity: str, *, owner_uid: int | None = None, details: Mapping[str, Any] | None = None) -> None:
         payload = {"message": detail, **(details or {})}
         # A detection can legitimately produce several durable events over
         # time (failed quarantine, successful retry, restore, delete). Do not
@@ -1201,7 +1300,9 @@ class FileSecurityManager:
         suffix = f"{event_type.lower()}-{uuid.uuid4().hex[:12]}"
         action = "SCAN" if event_type.startswith("FILE_SCAN") else "DETECT" if event_type == "FILE_DETECTION" else "REMEDIATE"
         event_id = f"{operation_id}-{suffix}"
-        if event_type in {"FILE_SCAN_COMPLETED", "FILE_SCAN_PARTIAL", "FILE_SCAN_CANCELLED", "FILE_SCAN_FAILED"}:
+        if owner_uid is not None:
+            emit_scan(event_id, event_type, owner_uid)
+        elif event_type in {"FILE_SCAN_COMPLETED", "FILE_SCAN_PARTIAL", "FILE_SCAN_CANCELLED", "FILE_SCAN_FAILED"}:
             operation = self.store.get_file_scan(operation_id) or {}
             emit_scan(event_id, event_type, operation.get("owner_uid"))
         record_event(event(event_id=event_id, component="greyward-file-security", source="clamav", category="FILE_SECURITY", event_type=event_type, action=action, outcome=outcome, severity=severity, assessment="FAILED" if severity == "ERROR" else "NOTEWORTHY" if severity == "WARNING" else "NORMAL", correlation={"operation_id": operation_id}, details=payload, retention_class="semantic"), self.store)

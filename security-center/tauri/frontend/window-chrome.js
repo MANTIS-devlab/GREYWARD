@@ -26,9 +26,18 @@
     catch { bar.querySelector("[data-window-feedback]").textContent = t("window.failed"); }
   }
   bar.querySelectorAll("[data-window-action]").forEach(button => button.addEventListener("click", () => act(button.dataset.windowAction)));
-  const dragArea = bar.querySelector(".window-drag-area");
-  dragArea.addEventListener("mousedown", event => {
-    if (event.button === 0) { event.preventDefault(); act(event.detail === 2 ? "toggleMaximize" : "drag"); }
+  // Route headers are replaced on refresh. Delegate once, never across a
+  // control, and include the empty gutter between the titlebar and content.
+  window.addEventListener("mousedown", event => {
+    if (event.button !== 0 || event.defaultPrevented) return;
+    const target = event.target;
+    if (target.closest("button, a, input, textarea, select, summary, [contenteditable], [role=button], .page-header-action")) return;
+    if (!target.closest(".window-drag-area, .page-header, .index-brand, .context-navigation")) {
+      if (!target.matches(".content-frame, .security-index") ||
+          !target.firstElementChild || event.clientY >= target.firstElementChild.getBoundingClientRect().top) return;
+    }
+    event.preventDefault();
+    act(event.detail === 2 ? "toggleMaximize" : "drag");
   });
   edges.querySelectorAll("[data-window-edge]").forEach(edge => edge.addEventListener("mousedown", event => {
     if (event.button === 0 && !maximized) { event.preventDefault(); act("resize", edge.dataset.windowEdge); }

@@ -30,6 +30,41 @@ PRIORITY = {
 }
 
 
+def dns_signal(observation: dict) -> dict:
+    """Project the DNS owner's leased observation without guessing protection."""
+    state = observation.get("effective_policy")
+    desired = observation.get("desired_policy")
+    owner = observation.get("effective_owner")
+    reason = observation.get("degradation_reason")
+    current = (observation.get("schema") == "greyward.secure-dns/v1"
+               and observation.get("continuity") in ("CURRENT", "REPAIRED")
+               and desired in ("Automatic", "Privacy", "NetworkDefault"))
+    if current and state == "Disconnected" and reason == "NoActiveLink" and owner == "None":
+        if (observation.get("link", "") is None and observation.get("resolver", "") is None
+                and observation.get("vpn_links") == [] and not observation.get("tunnel_detected")):
+            return dict(state="INACTIVE", title="Secure DNS waiting for a network")
+    if current and observation.get("link"):
+        if (state == "VPNOwned" and owner == "VPN" and observation.get("dns_owner_observed") == "VPN"
+                and observation.get("vpn_links") == [observation["link"]] and not reason):
+            return dict(state="INACTIVE", title="DNS managed by VPN")
+        if (state == "NetworkDefault" and desired == "NetworkDefault" and owner == "Network"
+                and reason in (None, "NetworkDnsOnly")):
+            return dict(state="INACTIVE", title="Using network DNS")
+        if (state == "SecureProvider" and desired != "NetworkDefault" and owner == "Greyward"
+                and observation.get("encryption") == observation.get("validation") == "Enabled"
+                and not reason):
+            return dict(state="INACTIVE", title="Secure DNS operating")
+    detail = "DNS protection could not be verified."
+    if reason == "VpnDnsUnconfirmed":
+        detail = "The VPN is connected, but its DNS route could not be verified."
+    elif reason == "ObservationStale":
+        detail = "The last DNS check has expired."
+    elif observation.get("continuity") == "DEGRADED":
+        detail = "The saved DNS policy could not be verified."
+    return dict(state="DEGRADED", title="Secure DNS needs attention", detail=detail,
+                reason=reason or "UnverifiedDnsState", actions=["open_network"])
+
+
 def _utc_now() -> dt.datetime:
     return dt.datetime.now(dt.timezone.utc)
 

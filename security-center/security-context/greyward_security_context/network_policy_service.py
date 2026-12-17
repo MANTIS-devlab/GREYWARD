@@ -4,6 +4,7 @@ import concurrent.futures
 import datetime as dt
 import grp
 import json
+import logging
 import os
 import pwd
 import re
@@ -17,9 +18,10 @@ import dbus.mainloop.glib
 import dbus.service
 from gi.repository import GLib
 
-from greyward_security_context.network_rules import POLICY_PATH, MAX_BYTES, PolicyError, PolicyStore, rule_id
+from greyward_security_context.network_rules import POLICY_PATH, MAX_BYTES, PolicyError, PolicyStore, rule_id, policy_digest
 from greyward_security_context.network_rule_transactions import RuleManager
 from greyward_security_context.network_firewall import Firewall
+from greyward_security_context.desktop_authority import DesktopAuthority
 
 BUS_NAME = "systems.mantis.greyward.OpenSnitchPolicy1"
 OBJECT_PATH = "/systems/mantis/greyward/OpenSnitchPolicy1"
@@ -62,29 +64,36 @@ def engine_projection():
     return json.loads(raw), info.st_mtime
 
 
-class OpenSnitchPolicy(dbus.service.Object):
+class OpenSnitchPolicy(DesktopAuthority, dbus.service.Object):
     def __init__(self, bus):
         super().__init__(bus, OBJECT_PATH)
         self.bus = bus
         # Keep lazy firewalld proxies even when its D-Bus name is not present
         # yet.  The daemon may start just after this service during boot.
         self.manager = RuleManager(PolicyStore(POLICY_PATH), Firewall(bus), resolve_executable)
-        self.manager.recover()
-        self.manager.store.seed_recovery()
         self.workers = concurrent.futures.ThreadPoolExecutor(max_workers=2)
         self.slots = threading.BoundedSemaphore(2)
         self.authorizations = {}
+        self.reconciliation = None
+        self.reconcile()
+        GLib.timeout_add_seconds(60, self.reconcile)
 
-    def peer(self, sender, admin=False):
-        if not sender:
-            raise PolicyError('Authenticated D-Bus sender is required.')
-        uid = int(self.bus.get_unix_user(sender))
-        if admin and uid != 0:
-            user = pwd.getpwuid(uid)
-            wheel = grp.getgrnam('wheel')
-            if user.pw_gid != wheel.gr_gid and user.pw_name not in wheel.gr_mem:
-                raise PolicyError('An administrator account is required.')
-        return uid
+    def reconcile(self):
+        # One recovery worker. Keep the bus responsive during late firewalld startup.
+        if self.reconciliation is None or self.reconciliation.done():
+            self.reconciliation = self.workers.submit(self.check_copy)
+        return True
+
+    def check_copy(self):
+        store = self.manager.store
+        try:
+            if store.read().get('firewall_pending'):
+                self.manager.recover()
+            if not store.seed_recovery():
+                raise PolicyError('Policy recovery unavailable.')
+        except Exception:
+            store.backup_error = 'Network policy recovery unavailable.'
+            logging.exception("Network policy verification failed. Will retry.")
 
     def engine_live_since(self):
         manager = dbus.Interface(self.bus.get_object('org.freedesktop.systemd1', '/org/freedesktop/systemd1'), 'org.freedesktop.systemd1.Manager')
@@ -113,57 +122,28 @@ class OpenSnitchPolicy(dbus.service.Object):
         return projection
 
     def authorize(self, sender, uid, token, transaction):
-        if self.peer(sender, True) != uid:
-            raise PolicyError('The originating caller changed.')
-        # Root already owns the underlying policy and is the explicit technical
-        # maintenance authority. Desktop callers never inherit this path.
-        if uid == 0:
-            return
-        # A worker's synchronous connection must not attach disconnect watches
-        # to the service's GLib main context or terminate its process on close.
-        bus = dbus.SystemBus(private=True, mainloop=dbus.mainloop.NULL_MAIN_LOOP)
-        bus.set_exit_on_disconnect(False)
-        try:
-            login = dbus.Interface(bus.get_object('org.freedesktop.login1', '/org/freedesktop/login1'), 'org.freedesktop.login1.Manager')
-            user_path = login.GetUser(dbus.UInt32(uid), timeout=5)
-            props = dbus.Interface(bus.get_object('org.freedesktop.login1', user_path), 'org.freedesktop.DBus.Properties')
-            if str(props.Get('org.freedesktop.login1.User', 'State', timeout=5)) != 'active':
-                raise PolicyError('An active local administrator session is required.')
-            display = props.Get('org.freedesktop.login1.User', 'Display', timeout=5)
-            if not display[0]:
-                raise PolicyError('A local desktop session is required.')
-            session = dbus.Interface(bus.get_object('org.freedesktop.login1', display[1]), 'org.freedesktop.DBus.Properties')
-            facts = session.GetAll('org.freedesktop.login1.Session', timeout=5)
-            if facts.get('Remote') or facts.get('LockedHint') or not facts.get('Active') or not facts.get('Seat', ['', ''])[0]:
-                raise PolicyError('An active, unlocked local desktop session is required.')
-            authority = dbus.Interface(bus.get_object('org.freedesktop.PolicyKit1', '/org/freedesktop/PolicyKit1/Authority'), 'org.freedesktop.PolicyKit1.Authority')
-            self.authorizations[token] = authority
-            changed = transaction['changes']
-            summaries = []
-            for change in changed[:8]:
-                rule = change['rule']
-                target = rule.get('path') or rule.get('service') or rule.get('name') or str(rule.get('ports', []))
-                destinations = rule.get('destinations') or rule.get('source') or rule.get('ip') or 'any destination'
-                scope = 'all users' if rule.get('uid') is None else f"user {rule['uid']}"
-                summaries.append(f"{change['operation']} {rule.get('action', '')}: {target} — {destinations} — {rule.get('protocols', 'any protocol')} ports {rule.get('ports') or rule.get('port') or 'any'} — {scope} — {rule.get('lifetime', 'permanent')}")
-            message = f"Apply {transaction['provider']} network policy changes?\n" + '\n'.join(summaries)
-            if len(changed) > 8:
-                message += f"\nAnd {len(changed) - 8} more reviewed changes."
-            if not changed:
-                message += '\nChange system-wide threat blocking.'
-            details = {'polkit.message': message[:3500], 'greyward.transaction': token,
-                       'greyward.policy_revision': str(transaction['before']['revision'])}
-            subject = ('system-bus-name', {'name': dbus.String(sender, variant_level=1)})
-            authorized, challenge, result_details = authority.CheckAuthorization(
-                subject, ACTION, details, dbus.UInt32(1), token, timeout=100)
-            if not authorized or challenge or result_details.get('polkit.temporary_authorization_id'):
-                raise PolicyError('Fresh authentication was cancelled or refused.')
-            if self.peer(sender, True) != uid:
-                raise PolicyError('The originating caller exited or changed.')
-            self.engine_ready()
-        finally:
-            self.authorizations.pop(token, None)
-            bus.close()
+        changed = transaction['changes']
+        summaries = []
+        for change in changed[:8]:
+            rule = change['rule']
+            if change["operation"] == "restore order":
+                summaries.append(f"Restore {transaction['provider']} rule order and membership.")
+                continue
+            if change["operation"] in ("enable", "disable", "restore") and set(rule) == {"name"}:
+                summaries.append(f"{change['operation'].capitalize()} system-wide {rule['name']}.")
+                continue
+            target = rule.get('path') or rule.get('service') or rule.get('name') or str(rule.get('ports', []))
+            destinations = rule.get('destinations') or rule.get('source') or rule.get('ip') or 'any destination'
+            scope = 'all users' if rule.get('uid') is None else f"user {rule['uid']}"
+            summaries.append(f"{change['operation']} {rule.get('action', '')}: {target} — {destinations} — {rule.get('protocols', 'any protocol')} ports {rule.get('ports') or rule.get('port') or 'any'} — {scope} — {rule.get('lifetime', 'permanent')}")
+        message = f"Apply {transaction['provider']} network policy changes?\n" + '\n'.join(summaries)
+        if len(changed) > 8:
+            message += f"\nAnd {len(changed) - 8} more reviewed changes."
+        if not changed:
+            message += '\nChange system-wide threat blocking.'
+        details = {'polkit.message': message[:3500], 'greyward.transaction': token,
+                   'greyward.policy_revision': str(transaction['before']['revision'])}
+        self.authenticate(sender, uid, token, ACTION, details, self.engine_ready)
 
     def dispatch(self, payload, sender, reply, error, legacy=None):
         if not self.slots.acquire(blocking=False):
@@ -239,16 +219,18 @@ class OpenSnitchPolicy(dbus.service.Object):
             self.peer(sender)
             policy = self.manager.store.read()
         except (PolicyError, dbus.DBusException):
-            return json.dumps({'ok': False, 'state': 'UNAVAILABLE'})
+            return json.dumps({'ok': False, 'state': 'UNAVAILABLE',
+                               'recovery_degraded': bool(self.manager.store.error)})
         state = 'DEGRADED' if self.manager.store.error else 'UNAVAILABLE'
         try:
             projection = self.engine_ready()
-            if self.manager.store.error or projection.get('policy_error'):
+            if self.manager.store.error or self.manager.store.backup_error or projection.get('policy_error'):
                 state = 'DEGRADED'
             else:
                 fresh_until = dt.datetime.fromisoformat(projection['fresh_until'].replace('Z', '+00:00'))
                 fresh = fresh_until > dt.datetime.now(dt.timezone.utc)
-                same_revision = projection.get('policy_revision') == policy['revision']
+                same_revision = (projection.get('policy_revision') == policy['revision']
+                                 and projection.get('policy_digest') == policy_digest(policy))
                 state = 'LOADED' if fresh and same_revision and projection.get('opensnitch', {}).get('state') == 'OPERATING' else 'STALE'
         except (PolicyError, OSError, ValueError, KeyError, TypeError, dbus.DBusException):
             pass
@@ -267,13 +249,17 @@ class OpenSnitchPolicy(dbus.service.Object):
             except PolicyError:
                 can_view_all = False
             result = self.manager.listing(uid, decode(str(payload)), can_view_all=can_view_all)
+            digest = result.pop('_digest', None)
             result['applications'] = []
             try:
                 projection = self.engine_ready()
                 result['applications'] = [{'path': a.get('executable'), 'name': a.get('application')}
                                           for a in projection.get('applications', [])[:256] if can_view_all and a.get('executable')]
                 fresh = dt.datetime.fromisoformat(projection['fresh_until'].replace('Z', '+00:00')) > dt.datetime.now(dt.timezone.utc)
-                loaded = fresh and projection.get('policy_revision') == result['revision'] and projection.get('opensnitch', {}).get('state') == 'OPERATING'
+                loaded = (fresh and digest and projection.get('policy_digest') == digest
+                          and projection.get('policy_revision') == result['revision']
+                          and projection.get('opensnitch', {}).get('state') == 'OPERATING'
+                          and not projection.get('policy_error') and not self.manager.store.error)
                 for rule in result['rules']:
                     if rule['provider'] == 'application' and rule['state'] == 'SAVED' and loaded:
                         rule['state'] = 'LOADED'

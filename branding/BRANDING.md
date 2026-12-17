@@ -1,10 +1,30 @@
 # GREYWARD identity system
 
+## Desktop artwork
+
+Branding 32 pairs a graphite face with a coloured sheet for each Office launcher.
+Keep the blue W, green grid, copper screen and rose PDF lettering legible at
+launcher sizes. The sheet behind each mark suggests its application with
+lines, cells, a pie chart or a bookmark.
+Keep shadows within the object and check optical weight on both light and
+dark surfaces at 16, 24, 32, 48 and 78 px. Keep the folder silhouette free of an enclosing tile.
+
+Files 14 draws the empty and full Trash icons as open metal baskets in
+`tools/generate-file-icons.py`. The full state adds paper and a warm rim.
+Both states keep their native theme names and transparent silhouettes.
+
+Branding owns the launcher aliases. Files packages the Strata folder and
+its mirrors. Office builds embed their own window and document artwork from
+the locked sources. DMS 11 includes the Settings gear inside the protected
+shell and pairs with Enrollment 126. Update the shell receipt through the
+normal build and migration process. Scan outcomes and severity scores have
+separate generators in Security Center.
+
 The desktop application family adds `source/greyward-software.svg`,
 `greyward-image-viewer.svg` and `greyward-settings.svg`: an application bag,
-photograph frame and machined gear, using graphite surfaces, silver edges and
+landscape print and machined gear, using graphite surfaces, silver edges and
 muted blue details. These are original vector artwork, with no external image
-or font references. Branding 17 renders 24–256px PNGs and installs native theme
+or font references. Branding renders 24–256px PNGs and installs native theme
 aliases plus dedicated SVG paths. Software and Loupe retain their upstream
 desktop/window IDs and commands; their distribution launchers select the
 dedicated icons. Loupe's D-Bus activation and supported MIME list are retained.
@@ -13,9 +33,9 @@ bound to the selected shell receipt. Do not edit that copy independently.
 
 The [Office family](../docs/software/OFFICE_INTEGRATION.md) uses original
 `source/greyward-writer.svg`, `greyward-sheets.svg`, `greyward-pdf.svg` and
-`greyward-slides.svg`: coordinated graphite application tiles with blue, green,
-red and copper accents. The corresponding `greyward-*-document.svg` sources
-preserve the previous silver-page artwork byte-for-byte for documents. Office's
+`greyward-slides.svg`. The blue W, green grid, rose PDF lettering and amber
+presentation screen identify the four applications. The corresponding
+`greyward-*-document.svg` sources retain their separate file-type marks. Office's
 shared builder renders application PNGs, embeds the window icon and packages
 the distinct document vectors through native MIME metadata. Both families are
 locked separately; they never share an application/document icon name.
@@ -38,9 +58,12 @@ offscreen rendering is distinct from installed login acceptance; see
 
 ## File manager application identity
 
-The file manager uses `source/greyward-files.svg`: a layered folder with a
-Platinum paper edge, Obsidian front and silver outlines. `greyward-files` packages
-this canonical SVG under its own icon name and the upstream Strata alias. The
+The file manager uses `source/greyward-files.svg`, a blue-grey folder with a
+graphite tab and visible paper edge. The generator copies this exact vector
+to the Files and Strata names, the desktop folder, open folder and directory
+aliases, and the matching Rune actions. Home, Downloads and other special
+folders add one badge to the same face. Preserve the 24-unit viewBox so the
+badge stays centered. The absolute launcher path and theme aliases must agree. The
 revision-15 integration derives the executable from pinned source with verified
 offline dependencies; the original upstream binary remains the attested baseline.
 Revisions 16–17 change the shared artwork while preserving that executable. The artwork
@@ -256,27 +279,37 @@ boot, encrypted-root unlock or offline transaction's onscreen presentation.
 
 ## Encrypted unlock presentation
 
-The packaged script theme is presentation only: Fedora's normal
-`cryptsetup → systemd/dracut → Plymouth` request path owns the passphrase and
-authentication result. The theme receives only Plymouth's masked bullet count;
-it never registers a raw keyboard callback, receives characters, or uses LUKS
-data in its animation. The `VERIFYING KEY` glyph field is decorative state
-derived from elapsed refresh ticks, a local PRNG, and the framebuffer size.
+Fedora's cryptsetup, systemd and Plymouth still handle authentication. The
+theme receives a count. It draws up to 24 reusable dots, without limiting
+the passphrase length or handling keystrokes. Verification animates eight
+hexadecimal columns from elapsed ticks and position alone. The logo stays in place.
+The verification reels use staggered eased travel with a short hold.
+No animation runs while the screen waits for input.
 
-The canonical source for its sole logo asset is
-`branding/source/greyward-symbol.svg`. `tools/generate-branding.ps1` renders
-the small PNG packaged in the initramfs; no Plymouth-specific logo source is
-maintained. A clean image build must pass the resulting `greyward-branding`
-RPM to `environment/image/build.sh --branding-rpm`; production provisioning
-installs it, selects the theme, and regenerates initramfs.
+The old mask and return symbol rendered as boxes in the encrypted guest,
+even with the expected font files in the initramfs. The entry panel, arrow
+and dot come from SVGs in `packaging/greyward-branding/SOURCES`.
+The RPM renders them at their final pixel sizes. Its checker verifies the
+sprite dimensions, chunk integrity and native script syntax before dracut
+builds the boot image. The logo still comes from `source/greyward-symbol.svg`.
 
-Validate unlock behavior only in disposable `GREYWARD-BOOTTEST`. Before
-accepting a callback as a transition signal, record the Fedora 44 sequence for
-prompt display/dismissal, prompt reappearance, root progression, and splash
-shutdown. Test correct and incorrect passphrases, repeated attempts, theme
-absence, text-console recovery, available framebuffer resolutions, and layout
-or Caps Lock indicators only when the early-boot stack exposes them reliably.
+Test the installed RPM in a disposable encrypted guest. Verify initramfs
+contents, check the empty field, type and erase characters, exceed 24,
+try an incorrect passphrase and then unlock successfully. Check the
+prompt again at a second framebuffer size. Preserve text-console recovery.
 
+## Application tiles and desktop security
+
+Terminal, Software, Image Viewer and Screenshot share a 128-unit canvas.
+A prompt, bag, mountain and viewfinder distinguish them at small sizes.
+The branding RPM owns the scalable launchers and application ID aliases.
+Generic MIME badges use the same explicit foreground in Strata and the desktop.
+Check the artwork on dark and light backgrounds at 16, 24, 32, 48 and 64 px.
+
+The [Fedora 45 security views](../packaging/greyward-dms/README.md#fedora-45-security-views)
+retain their own status indicators. The state also appears in words
+and pictograms. Access to sensitive actions still depends on the shared
+client and the authoritative services.
 
 ## Behavioral severity instruments
 
@@ -291,15 +324,12 @@ Behavioral score artwork uses `branding/source/intelligence-gauge.svg.in` and `t
 
 ## Scan-result instruments
 
-`source/scan-notification.svg.in` owns the coordinated circular scan-result marks.
+`source/scan-notification.svg.in` owns the solid circular scan-result marks.
 `../tools/generate-scan-notification-icons.py` produces the coordinated green,
 amber, red and neutral assets in `generated/scan-notifications/` and
 `security-center/data/scan-notifications/`. Run with `--check` to verify both
 mirrors. The Center RPM installs them in its existing shared-data directory;
 Context selects only these fixed paths as native notification sender icons.
-The text-free mark uses a precise interrupted outline and a large central
-symbol, shared by the GTK scan result and native DMS sender icon. It carries no
-faux metallic tile, miniature document illustration or numerical gauge. Result
-text and symbols convey state together; color alone never certifies protection.
-Native notification URIs carry a fixed artwork revision to invalidate Qt image
-reuse when the design changes; no cache-only artwork is installed.
+The GTK scan result and native DMS sender icon share a high-contrast symbol.
+Each result also has a text label. DMS may retain a cached image until the
+next login when a data-only update preserves the notification URI.

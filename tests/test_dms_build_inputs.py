@@ -21,6 +21,34 @@ COMPONENT_BUILDER_SPEC.loader.exec_module(COMPONENT_BUILDER)
 
 
 class BuildInputVerificationTests(unittest.TestCase):
+    def test_client_repair_pins_both_binaries_and_source(self):
+        spec = importlib.util.spec_from_file_location('dms_client', ROOT / 'packaging/greyward-dms/build-artwork-update.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            source = base / 'packaging/greyward-dms/usbguard-approval.go'
+            target = base / 'usr/libexec/greyward-usbguard-approval'
+            client = base / 'client'
+            for path in (source, target, client):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(path.name.encode())
+            original = module.digest(target)
+            receipt = {'usbguardApprovalSha256': original}
+            manifest = {'build': {'clientUpdate': {'sourceSha256': module.digest(source),
+                                                    'baseClientSha256': original},
+                                   'packageOnlyRuntime': {'usbguardApprovalSha256': module.digest(client)}}}
+            for path in (source, client, target):
+                saved = path.read_bytes()
+                path.write_bytes(b'changed')
+                with self.assertRaises(ValueError):
+                    module.install_client(base, manifest, receipt, client, base)
+                path.write_bytes(saved)
+                self.assertEqual(module.digest(target), original)
+            module.install_client(base, manifest, receipt, client, base)
+            self.assertEqual(module.digest(target), module.digest(client))
+            self.assertEqual(receipt['usbguardApprovalSourceSha256'], module.digest(source))
+
     def test_plugin_update_rejects_stale_sources_and_out_of_scope_payload(self):
         spec = importlib.util.spec_from_file_location('dms_visual_update', ROOT / 'packaging/greyward-dms/build-artwork-update.py')
         module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
@@ -88,7 +116,7 @@ class BuildInputVerificationTests(unittest.TestCase):
                 self.assertEqual(COMPONENT_BUILDER.dms_package_identity(release),
                                  'greyward-dms-2.0.0-' + (revision or generation))
                 enrollment = (ROOT / 'packaging/greyward-enrollment/build.sh').read_text().split("<<'PYDEP'\n", 1)[1].split('\nPYDEP', 1)[0]
-                with patch.object(sys, 'argv', ['dependency', str(manifest)]), contextlib.redirect_stdout(io.StringIO()) as captured:
+                with patch.object(sys, 'argv', ['dependency', str(manifest), str(ROOT)]), contextlib.redirect_stdout(io.StringIO()) as captured:
                     exec(compile(enrollment, 'dependency', 'exec'), {})
                 self.assertEqual(captured.getvalue().strip(), '2.0.0-' + (revision or generation))
             for revision in (str(int(generation) + 1) + '.1', generation + '.0', generation + '.1\nRequires: evil', generation + '.01', 7, ''):
@@ -97,6 +125,24 @@ class BuildInputVerificationTests(unittest.TestCase):
                     exec(compile(generator, 'spec-generator', 'exec'), {})
                 with self.assertRaisesRegex(SystemExit, 'package-only revision'):
                     COMPONENT_BUILDER.dms_package_identity(release)
+
+    def test_enrollment_rejects_unreviewed_native_tuple_before_build(self):
+        manifest = json.loads((ROOT / "environment/production/dms-fedora45-release.json").read_text())
+        script = (ROOT / 'packaging/greyward-enrollment/build.sh').read_text()
+        code = script.split("<<'PYDEP'\n", 1)[1].split('\nPYDEP', 1)[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'candidate.json'
+            with patch.object(sys, 'argv', ['dependency', str(path), str(ROOT)]):
+                for invalid in (None, 43, '42'):
+                    manifest['dms']['settingsConfigVersion'] = invalid
+                    path.write_text(json.dumps(manifest))
+                    with self.assertRaisesRegex(SystemExit, 'settings schema'):
+                        exec(compile(code, 'dependency', 'exec'), {})
+                manifest['dms']['settingsConfigVersion'] = 42
+                manifest['releaseId'] = 'v2.0.0-999'
+                path.write_text(json.dumps(manifest))
+                with self.assertRaisesRegex(RuntimeError, 'Unreviewed'):
+                    exec(compile(code, 'dependency', 'exec'), {})
 
     def test_native_schema_drift_refuses_assembly(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -180,7 +226,9 @@ class BuildInputVerificationTests(unittest.TestCase):
         session_spec = (ROOT / 'packaging/greyward-session/greyward-session.spec').read_text()
         revision = int(re.search(r'(?m)^Release:\s+(\d+)', session_spec)[1])
         self.assertGreaterEqual(revision, 22)
-        self.assertIn("sed -i 's/\\r$//' %{buildroot}/usr/local/libexec/greyward-start-labwc", session_spec)
+        self.assertIn("sed -i 's/\\r$//' %{buildroot}/usr/local/bin/greyward-* %{buildroot}/usr/local/libexec/greyward-*", session_spec)
+        self.assertIn('greyward-start-labwc', session_spec)
+        self.assertIn('  %{buildroot}/usr/share/greyward/defaults/labwc/autostart', session_spec)
 
     def test_iso_builder_rejects_stale_taskbar_default_migration(self):
         source = IMAGE_BUILDER.read_text()
@@ -202,6 +250,10 @@ class BuildInputVerificationTests(unittest.TestCase):
         self.assertIn('--define "greyward_dms_dependency $dms_dependency"', enrollment_build)
         self.assertIn('environment/production/dms-release.json', enrollment_build)
         build = (ROOT / 'packaging/greyward-dms/build.sh').read_text()
+        for script in (build, enrollment_build):
+            self.assertIn('45) manifest="$repo/environment/production/dms-fedora45-release.json"', script)
+            self.assertIn('44) manifest="$repo/environment/production/dms-release.json"', script)
+            self.assertIn('manifest=${3:-}', script)
         self.assertIn('usbguard-approval-execute.go', build)
         self.assertIn('usbguardAuthApprovalSha256', (ROOT / 'packaging/greyward-dms/greyward-dms.spec').read_text())
 

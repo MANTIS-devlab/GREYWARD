@@ -191,7 +191,7 @@ if ($autoUpdateScript -notmatch 'check-upgrade.*--json' -or
     $autoUpdateService -notmatch '(?m)^User=root\s*$' -or
     $autoUpdateService -notmatch '(?m)^NoNewPrivileges=yes\s*$' -or
     $autoUpdateService -notmatch 'ProtectHome=read-only' -or
-    $autoUpdateTimer -notmatch '(?m)^OnUnitActiveSec=2d\s*$' -or
+    $autoUpdateTimer -notmatch '(?m)^OnCalendar=\*-\*-01/2 10:00:00\s*$' -or
     $autoUpdateTimer -notmatch '(?m)^Persistent=true\s*$') {
     $errors.Add('Automatic system updates must use the fixed root helper, no shell/pkexec path, hardened service settings, a two-day timer, and desktop notification.')
 }
@@ -391,8 +391,8 @@ if (Test-Path -LiteralPath $portalConfigPath) {
     $portalConfig = Get-Content -Raw -LiteralPath $portalConfigPath
     $requiredPortalMappings = @(
         'default=gtk',
-        'org.freedesktop.impl.portal.ScreenCast=wlr',
-        'org.freedesktop.impl.portal.Screenshot=wlr',
+        'org.freedesktop.impl.portal.ScreenCast=none',
+        'org.freedesktop.impl.portal.Screenshot=none',
         'org.freedesktop.impl.portal.RemoteDesktop=none',
         'org.freedesktop.impl.portal.GlobalShortcuts=none'
     )
@@ -511,20 +511,20 @@ if ($zshConfigurator -notmatch '/usr/share/greyward/zsh/sources\.env' -or
     $p10k -notmatch '(?m)^    dir +# current directory$' -or
     $p10k -notmatch "POWERLEVEL9K_CONTEXT_TEMPLATE='%n'" -or
     $p10k -notmatch '(?m)^  typeset -g POWERLEVEL9K_DIR_MAX_LENGTH=$' -or
-    $zshrc -notmatch 'TERM_PROGRAM:-.*Black Box' -or
-    $zshrc -notmatch 'GREYWARD_TERMINAL_BRIEF:-.*1' -or
-    $zshrc -notmatch 'GREYWARD_TERMINAL_BRIEF_RENDERED' -or
-    $zshrc -match 'export GREYWARD_TERMINAL_BRIEF_RENDERED' -or
+    $zshrc -notmatch 'GREYWARD_BRIEF_TTY:-.*!= "\$TTY"' -or
+    $zshrc.IndexOf('/usr/local/libexec/greyward-terminal-brief') -gt $zshrc.IndexOf('p10k-instant-prompt-') -or
     $zshrc -notmatch '/usr/local/libexec/greyward-terminal-brief' -or
-    $zshrc -notmatch 'SSH_CONNECTION' -or
+    $zshrc -notmatch 'interactive && -t 0 && -t 1' -or
     $zshrc -notmatch 'ZSH_EXECUTION_STRING' -or
     $zshSources -notmatch 'GREYWARD_OH_MY_ZSH_REF=' -or
     $zshSources -notmatch 'GREYWARD_POWERLEVEL10K_REF=') {
     $errors.Add('Production zsh provisioning does not install pinned Oh My Zsh and Powerlevel10k defaults.')
 }
 if ($terminalBrief -notmatch 'def render\(' -or
-    $terminalBrief -notmatch 'def render_compact\(' -or
-    $terminalBrief -notmatch 'def _card\(' -or
+    $terminalBrief -notmatch 'greyward-security-shell-summary.json' -or
+    $terminalBrief -notmatch 'fresh_until' -or
+    $terminalBrief -notmatch 'MANTIS SYSTEM' -or
+    (Get-Content -Raw -LiteralPath $productionProvisionPath) -notmatch '/usr/share/greyward/production.json' -or
     $terminalBrief -match 'RAPID_SESSION_SECONDS' -or
     $terminalBrief -match 'gdbus|dbus|dnf|flatpak|curl|wget|nmcli|systemctl|opensnitch' -or
     $terminalBrief -notmatch 'unknown') {
