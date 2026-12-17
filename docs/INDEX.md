@@ -6,7 +6,7 @@
 
 | I want to… | Start here |
 | --- | --- |
-| Download and verify an image | [Published installer](patch-notes/0.5.8-sophon.md) or [Cicada candidate](patch-notes/0.6.0-cicada.md). Match the digest to the file you have. |
+| Download and verify an image | [0.6.0 Cicada](patch-notes/0.6.0-cicada.md) or [legacy releases](../README.md#legacy-downloads). Match the digest to the file you have. |
 | Understand what protection covers | [Threat model](security/THREAT_MODEL.md) and [Generation 2 acceptance](security-center/GENERATION_2_ACCEPTANCE.md) |
 | Check a display, laptop or dock | [Hardware testing](contributing/HARDWARE_TESTING.md) |
 | Plan for a failed update | [Recovery](recovery/README.md) and [update providers](architecture/UPDATE_CENTER_ARCHITECTURE.md) |

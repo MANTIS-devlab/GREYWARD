@@ -18,16 +18,15 @@ GREYWARD is an independent operating system for Linux enthusiasts and profession
 The project brings security decisions into the places you already work. The file manager handles scans, the desktop panel shows device activity, and **Security Center** brings permissions, network controls, updates and recovery into one view.
 
 <p align="center">
-  <a href="https://sourceforge.net/projects/greyward/files/v0.5.8-sophon/GREYWARD-0.5.8-Sophon-x86_64.iso/download"><img alt="Download GREYWARD 0.5.8 Sophon" src="https://img.shields.io/badge/Download-0.5.8%20Sophon-C9CCD1?style=for-the-badge&labelColor=24262A"></a>
+  <a href="https://drive.proton.me/urls/VTQMS62K7G#uAR0SyiJuZwe"><img alt="Download GREYWARD 0.6.0 Cicada" src="https://img.shields.io/badge/Download-0.6.0%20Cicada-C9CCD1?style=for-the-badge&labelColor=24262A"></a>
 </p>
 
-<p align="center"><sub>Current prerelease · 0.5.8 Sophon · x86_64 offline installer</sub><br>
-  <sub>Generation 2 · <a href="docs/patch-notes/0.6.0-cicada.md">0.6.0 Cicada candidate</a> · Publication pending</sub></p>
+<p align="center"><sub>Generation 2 · x86_64 offline installer · 5.53 GiB · Proton Drive</sub><br>
+  <sub><a href="docs/patch-notes/0.6.0-cicada.md">SHA-256 and release notes</a> · <a href="#legacy-downloads">Legacy versions on SourceForge</a></sub></p>
 
 <p align="center">
   <a href="#try-it-in-a-vm">Try it in a VM</a> ·
   <a href="#generation-2">Generation 2</a> ·
-  <a href="docs/patch-notes/0.5.8-sophon.md">Release notes</a> ·
   <a href="docs/INDEX.md">Documentation</a> ·
   <a href="docs/architecture/ARCHITECTURE.md">Architecture</a> ·
   <a href="docs/REPOSITORY_MAP.md">Source guide</a>
@@ -64,7 +63,7 @@ Office is powered by [WordCraft](https://github.com/storytold/wordcraft), [GridC
 
 ## Generation 2
 
-**[0.6.0 Cicada](docs/patch-notes/0.6.0-cicada.md)** is the first Generation 2 installer candidate. Publication is pending. The current download installs [0.5.8 Sophon](docs/patch-notes/0.5.8-sophon.md).
+**[0.6.0 Cicada](docs/patch-notes/0.6.0-cicada.md)** is the first GREYWARD installer with Generation 2 protection.
 
 Generation 2 connects the desktop’s security tools so they can share what they observe. The panel, terminal and Security Center draw on the same checks. When information is stale or a service stops reporting, the desktop shows where coverage is incomplete.
 
@@ -120,19 +119,26 @@ Security Center runs without root privileges. Shared Rust code evaluates the sou
 
 ## Try it in a VM
 
-Start with a virtual machine and an empty virtual disk. The **0.5.8 Sophon ISO** (5.45 GiB, x86_64) installs offline. An internet connection is needed to refresh threat feeds.
+Open [GREYWARD 0.6.0 Cicada on Proton Drive](https://drive.proton.me/urls/VTQMS62K7G#uAR0SyiJuZwe) and download the `.iso` file. The folder also includes its `.sha256` checksum. The installer works offline. Connect after installation to refresh antivirus definitions and threat feeds.
 
-[Download the x86_64 ISO](https://sourceforge.net/projects/greyward/files/v0.5.8-sophon/GREYWARD-0.5.8-Sophon-x86_64.iso/download) · [SHA-256 checksum](https://sourceforge.net/projects/greyward/files/v0.5.8-sophon/GREYWARD-0.5.8-Sophon-x86_64.iso.sha256/download) · [Release notes](docs/patch-notes/0.5.8-sophon.md)
+1. Verify the ISO before booting. Run the command for your platform and compare the result with the SHA-256 below.
 
-1. Download the ISO and checksum into the same folder and verify the image on Linux:
-
+   **Linux**
    ```sh
-   sha256sum -c GREYWARD-0.5.8-Sophon-x86_64.iso.sha256
+   sha256sum GREYWARD-0.6.0-cicada-x86_64.iso
    ```
 
-   On Windows, use `Get-FileHash .\GREYWARD-0.5.8-Sophon-x86_64.iso -Algorithm SHA256` and compare with the release notes.
+   **Windows PowerShell**
+   ```powershell
+   Get-FileHash .\GREYWARD-0.6.0-cicada-x86_64.iso -Algorithm SHA256
+   ```
 
-2. Attach the ISO to a VM or write it to USB using Fedora Media Writer's custom image option. Boot and run the media check.
+   **Expected SHA-256**
+   ```text
+   c0e3b341bf828ba6da120e3e9bba4eb591d8efe586a0b7c7fd2a92a7b2ccefd7
+   ```
+
+2. Attach the ISO to a VM with an empty virtual disk or write it to USB using Fedora Media Writer's custom image option. Boot and run the media check.
 3. Install on an empty target disk. **Automatic partitioning erases the selected disk.** Confirm your keyboard layout before choosing a LUKS passphrase.
 4. Remove the installation media, reboot, unlock the disk and let first-boot provisioning finish before signing in.
 
@@ -140,13 +146,28 @@ Start with a virtual machine and an empty virtual disk. The **0.5.8 Sophon ISO**
   <img src="docs/assets/screenshots/0.5.8/luks-unlock.gif" width="560" alt="GREYWARD encrypted disk unlock">
 </p>
 
+## Legacy downloads
+
+<details>
+<summary>Previous GREYWARD releases on SourceForge</summary>
+
+| Series | SourceForge release folders |
+| --- | --- |
+| Sophon | [0.5.8](https://sourceforge.net/projects/greyward/files/v0.5.8-sophon/) · [0.5.7](https://sourceforge.net/projects/greyward/files/v0.5.7-sophon/) · [0.5.6](https://sourceforge.net/projects/greyward/files/v0.5.6-sophon/) · [0.5.5](https://sourceforge.net/projects/greyward/files/v0.5.5-sophon/) · [0.5.4](https://sourceforge.net/projects/greyward/files/v0.5.4-sophon/) · [0.5.3](https://sourceforge.net/projects/greyward/files/v0.5.3-sophon/) · [0.5.2](https://sourceforge.net/projects/greyward/files/v0.5.2-sophon/) |
+| DMS 2 | [0.5.0 RC3](https://sourceforge.net/projects/greyward/files/v0.5.0-dms2-rc3/) |
+| Earlier builds | [0.4.5](https://sourceforge.net/projects/greyward/files/v0.4.5/) · [0.3.8](https://sourceforge.net/projects/greyward/files/v0.3.8/) · [0.3.5](https://sourceforge.net/projects/greyward/files/v0.3.5/) · [0.2.0](https://sourceforge.net/projects/greyward/files/v0.2.0/) · [0.1.0-alpha.1](https://sourceforge.net/projects/greyward/files/v0.1.0-alpha.1/) |
+
+[Browse the full archive](https://sourceforge.net/projects/greyward/files/) · [Release notes](docs/patch-notes/README.md)
+
+</details>
+
 ## Project status
 
-This branch tracks [0.6.0 Cicada](docs/patch-notes/0.6.0-cicada.md). The download above is **0.5.8 Sophon**, a prerelease tested in an encrypted VM with SELinux enforcing. See [release status](docs/STATUS.md) for what has been verified on each build. GREYWARD has not undergone an independent security audit.
+**0.6.0 Cicada is a prerelease.** An encrypted offline installation in QEMU/KVM reached the protected desktop with SELinux enforcing. See [release status](docs/STATUS.md) for the scope of testing. GREYWARD has not undergone an independent security audit.
 
 Hardware compatibility, Secure Boot, TPM, suspend and external displays require further testing. Screen sharing is restricted in the protected session. Protected Data workflows are limited, ordinary native applications retain normal user access outside isolated launches, and managed DNS restrictions do not cover all encrypted DNS traffic. Local snapshots are not substitutes for separate backups. Document and multimedia format compatibility varies.
 
-See the [release validation](docs/patch-notes/0.5.8-sophon.md#validation-and-limits), [hardware testing guide](docs/contributing/HARDWARE_TESTING.md) and [threat model](docs/security/THREAT_MODEL.md) for details.
+See the [release validation](docs/patch-notes/0.6.0-cicada.md#validation-and-limits), [hardware testing guide](docs/contributing/HARDWARE_TESTING.md) and [threat model](docs/security/THREAT_MODEL.md) for details.
 
 ## Open development
 

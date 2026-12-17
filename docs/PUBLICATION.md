@@ -14,4 +14,4 @@ The export reads working copies of Git-tracked files. Stage new source files and
 
 Publish the tested ISO, matching source, checksums and manifest together. Record the SHA-256, installation results and unresolved limits in the versioned release notes. Verify the public mirror against the tested bytes before changing the default download, badges or release status.
 
-A candidate can appear on `main` before its installer becomes available. The [download directory](https://sourceforge.net/projects/greyward/files/) lists published artifacts.
+A candidate can appear on `main` before its installer becomes available. Use the [release index](patch-notes/README.md) to find the current installer and archived versions.

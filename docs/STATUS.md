@@ -4,8 +4,8 @@
 
 | Track | Version | Evidence |
 | --- | --- | --- |
-| Public download | [0.5.8 Sophon](patch-notes/0.5.8-sophon.md) | [Published files](https://sourceforge.net/projects/greyward/files/v0.5.8-sophon/) and [validation limits](patch-notes/0.5.8-sophon.md#validation-and-limits) |
-| Source on `main` | [0.6.0 Cicada](patch-notes/0.6.0-cicada.md) | Fedora 45, Generation 2. [Installer checks](patch-notes/0.6.0-cicada.md#validation-and-limits) and [package changes](patch-notes/0.6.0-cicada-changes.tsv). Publication pending. |
+| Current prerelease | [0.6.0 Cicada](patch-notes/0.6.0-cicada.md) | [Proton Drive](https://drive.proton.me/urls/VTQMS62K7G#uAR0SyiJuZwe) · [Installer checks](patch-notes/0.6.0-cicada.md#validation-and-limits) · [Package changes](patch-notes/0.6.0-cicada-changes.tsv) |
+| Legacy releases | [0.5.8 Sophon](patch-notes/0.5.8-sophon.md) and [earlier versions](../README.md#legacy-downloads) | [SourceForge archive](https://sourceforge.net/projects/greyward/files/) · [Sophon validation](patch-notes/0.5.8-sophon.md#validation-and-limits) |
 
 Match the SHA-256 to the release notes. An earlier test image shares the Cicada filename but reports Sophon after installation.
 
