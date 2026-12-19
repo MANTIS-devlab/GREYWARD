@@ -34,7 +34,8 @@
   --material-overlay: linear-gradient(135deg,#34383b,#222629), url("./assets/greyward-grain.svg");
   --material-control: linear-gradient(180deg,rgba(221,225,229,.095),rgba(178,185,190,.045));
   --shadow-surface: inset 0 1px 0 #ffffff09, 0 3px 9px #0002;
-  --panel: linear-gradient(130deg, #24292d, #191d20 65%, #181b1e);
+  --panel: linear-gradient(155deg, #333638f2, #222426f8 49%, #1b1d1ffb),
+    url("./assets/greyward-grain.svg") 0 0 / 160px 160px;
   --panel-edge: rgba(var(--muted-rgb), .21);
   --cyan: var(--accent);
   --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -42,12 +43,31 @@
 
 /* Obsidian field, graphite navigation, one illuminated silver working plane. */
 body { background: var(--canvas); }
-.app-shell { background: radial-gradient(ellipse at 90% 0, #25282b40, transparent 58%), var(--canvas); }
-.security-index { background: linear-gradient(165deg, #292d30cc, #111416f5 65%), url("./assets/greyward-grain.svg"); background-size: auto, 160px 160px; border-right-color: var(--line); box-shadow: inset -1px 0 0 #0005; }
+/* Paint the rail once, outside the scrolling viewport clipped below the title bar. */
+body:has(.security-index)::before {
+  content: "";
+  position: fixed;
+  inset: 0 auto 0 0;
+  width: var(--index-width);
+  box-sizing: border-box;
+  pointer-events: none;
+  background: linear-gradient(165deg, #292b2deb, #17191bf7 68%), url("./assets/greyward-grain.svg");
+  background-size: auto, 160px 160px;
+  border-right: 1px solid var(--line);
+  box-shadow: inset -1px 0 0 #0005;
+}
 .context-strip { background: linear-gradient(180deg,#272b2e80,#171b1e80), url("./assets/greyward-grain.svg"); background-size: auto,160px 160px; border-bottom-color: var(--line); box-shadow: inset 0 1px 0 #ffffff05; }
 .nav-item { min-height: 40px; border-radius: 8px; }
-.nav-item.active { background: #d4e4ed13; border-color: transparent; box-shadow: inset 3px 0 0 var(--accent); }
-.nav-item.active .nav-icon { color: var(--accent); }
+.nav-item.active {
+  background: linear-gradient(115deg, #dce5eb23, #ced9e10c);
+  border-color: #e5ebf01f; box-shadow: inset 0 1px 0 #ffffff06, 0 2px 6px #0001;
+}
+.nav-item.active .nav-icon { position: relative; color:var(--accent); }
+.nav-item.active .nav-icon::before {
+  content: ""; position: absolute; inset: 0 auto 0 -9px; width: 3px;
+  background: var(--accent); border-radius: 2px;
+}
+
 .nav-list .nav-item:active { background: #d4e4ed24; }
 .nav-item:hover:not(.active) { background: #c8dfef0b; }
 .nav-group-label { color: #94a3ae; letter-spacing: .1em; }
@@ -413,13 +433,13 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 @media (prefers-reduced-transparency: reduce) {
   .overview-brief, .guard-hero, .network-protection-hero, .network-threat-hero, .file-security-hero,
   .transaction-field, .privacy-contract, .recovery-v1-panel, .network-activity-summary, .guard-detail { background: #2e3235; backdrop-filter: none; }
-  .security-index { background: #171b1e; }
+  body:has(.security-index)::before { background: #171b1e; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
 @media (forced-colors: active) {
-  .app-shell, .security-index, .context-strip, .guard-hero, .overview-brief, .network-activity-summary,
+  .app-shell, body:has(.security-index)::before, .context-strip, .guard-hero, .overview-brief, .network-activity-summary,
   .confirmation-dialog, .recovery-v1-panel, .profile-choice { background: Canvas; color: CanvasText; box-shadow: none; }
   button, select, input, .guard-badge, .network-activity-summary { border-color: ButtonText; }
   .nav-item.active, .profile-choice[aria-pressed=true] { outline: 2px solid Highlight; }
@@ -518,4 +538,75 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 @media (max-width: 1030px) {
   .update-row.package-row { grid-template-columns: 1fr; gap: 6px; }
   .update-row.package-row > p { grid-column: 1; text-align: left; }
+}
+
+/* Section links share a destination treatment for mouse and keyboard entry. */
+.finder-results button small { margin-left:auto; color:var(--subtle); text-align:end; }
+.finder-results button small + :last-child { margin-left:4px; }
+.finder-results button span { overflow-wrap:anywhere; }
+.finder-results button svg { flex:none; }
+.content-frame :is(section,.privacy-contract)[tabindex="-1"]:focus {
+  outline:2px solid var(--accent); outline-offset:4px; border-radius:10px;
+}
+.content-frame :is(h2,h3) { text-wrap:balance; }
+.nav-list .nav-group-label { color:#abb3ba; font-size:10px; font-weight:650; }
+.security-index .find-page { background:#08090a50; box-shadow:inset 0 1px 3px #0002; }
+.find-page kbd { border:1px solid var(--line); padding:1px 5px; border-radius:4px; }
+.context-navigation button.active { box-shadow:inset 0 1px #ffffff0a; }
+.section-heading .eyebrow + :is(h2,h3) { margin-top:5px; }
+.domain-section .domain-list .domain-row { border-radius:7px; }
+.domain-section .domain-row:hover { background:#ffffff08; }
+.file-shortcuts, .permission-tools, .permission-tools label {
+  display:flex; align-items:center; flex-wrap:wrap; gap:8px 14px;
+}
+.file-shortcuts { padding:12px 4px 0; color:var(--muted); font-size:13px; }
+.file-shortcuts button { padding:5px 0; color:var(--pearl); display:inline-flex; gap:8px; align-items:center; }
+.file-shortcuts [data-vault] { margin-inline-start:auto; }
+.file-shortcuts svg { width:16px; height:16px; }
+.permission-tools { padding-block:4px 16px; font-size:13px; color:var(--muted); }
+.permission-tools input[type="search"] { flex:1 1 235px; min-width:0; max-width:480px; }
+.permission-tools label { cursor:pointer; gap:7px; min-height:34px; }
+.permission-tools input[type="checkbox"] { width:16px; height:16px; accent-color:var(--pearl); }
+.permission-tools [role="status"] { font-variant-numeric:tabular-nums; }
+.application-inventory-row[hidden] { display:none; }
+.file-detection-row .file-detection-actions { display:flex; gap:8px; flex-wrap:wrap; justify-content:flex-end; max-width:420px; }
+.file-detection-row .file-detection-actions button {
+  min-height:34px; padding:6px 10px; border:1px solid var(--line); border-radius:7px;
+  background:var(--material-control); text-align:start;
+}
+.file-detection-row .file-detection-actions button:hover:not(:disabled) { border-color:var(--line-bright); }
+.file-detection-row [data-file-quarantine] { color:var(--pearl); font-weight:620; }
+.file-detection-row p, .guard-review-facts dd, .confirmation-dialog p { overflow-wrap:anywhere; }
+.confirmation-dialog { max-height:calc(100vh - 60px); overflow:auto; }
+.confirmation-dialog:has(.guard-review-facts) { width:min(600px,calc(100vw - 48px)); }
+.confirmation-dialog .guard-review-facts { max-height:40vh; overflow:auto; scrollbar-gutter:stable; }
+.confirmation-dialog .guard-review-facts > div {
+  display:grid; grid-template-columns:minmax(102px, 28%) minmax(0, 1fr);
+  align-items:baseline; gap:4px 16px; padding:10px 0;
+}
+.confirmation-dialog .guard-review-facts dt { margin:0; letter-spacing:0; }
+.confirmation-dialog .dialog-actions .action-button { white-space:normal; }
+@media (max-height:720px) {
+  .confirmation-dialog { padding:20px 24px; }
+  .confirmation-dialog h2 { margin:10px 0 6px; font-size:21px; }
+  .confirmation-dialog p { line-height:1.48; }
+  .confirmation-dialog .guard-review-facts, .confirmation-dialog .dialog-actions { margin-top:16px; }
+  .confirmation-dialog .guard-review-facts > div { padding:7px 0; }
+}
+@media (max-width:540px) {
+  .confirmation-dialog .guard-review-facts > div { grid-template-columns:1fr; }
+}
+@media (max-width:1120px) {
+  .file-detection-row .file-detection-actions { grid-column:1/-1; grid-row:auto; justify-content:flex-start; max-width:none; }
+  .file-detection-row > div:first-child { grid-row:1; }
+  .file-security-hero .file-security-definitions { min-width:0; }
+}
+@media (max-width:900px) {
+  .file-detection-row { gap:8px; }
+  .permission-tools input[type="search"] { flex-basis:100%; }
+}
+@media (prefers-reduced-motion:no-preference) {
+  .find-page, .finder-results button, .permission-tools button, .file-detection-actions button {
+    transition:background-color .12s, border-color .12s, color .12s;
+  }
 }

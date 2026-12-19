@@ -4,7 +4,9 @@
 2. Prepare your own disposable Fedora builder and verify available storage.
 3. Build matched component RPMs from verified upstream inputs and source receipts.
 4. Use the argument contract in `environment/image/build-iso.sh`. With a Fedora
-   45 baseline, staging selects the Fedora 45 DMS receipt automatically.
+   45 baseline, staging selects the protected DMS receipt automatically. Include the
+   [pinned desktop package](../../environment/production/external-rpms-fedora45.txt) built with the
+   [DMS 2.2.1 instructions](../../packaging/greyward-dms/evolution/).
 5. Check the embedded payload and solve the offline transaction in a fresh root.
 6. Verify keyboard selection, encrypted installation, first login, a delayed
    admission, a denied admission and a subsequent clean login.

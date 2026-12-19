@@ -17,9 +17,15 @@ DNF updates and can still update Fedora when a codec mirror is unavailable.
 The imported RPM key is trusted system-wide. Repository filters only limit
 package selection.
 
+Leave container selection to VLC. Forcing the FFmpeg demuxer on every file
+makes VLC 3 report embedded SubRip captions in MKV as an unidentified codec
+even while the video and sound play. Native readers keep the track type
+and VLC can still use FFmpeg for decoding.
+
 For image qualification run `bash tests/vlc-playback.sh` as a regular user.
 It generates short local clips and checks changing frames and non-silent PCM
-from VLC in software mode. Also open a Main 10 MKV from Files to verify the
-window, seeking and device audio. Hardware acceleration and DRM are outside
+from VLC in software mode, plus subtitle decoding for SubRip, ASS and MP4
+timed text. Also open a Main 10 MKV with a default subtitle track from Files.
+Check for visible captions, seeking, device audio and no codec dialog. Hardware acceleration and DRM are outside
 the automated check. Review local codec redistribution requirements before
 publishing media.

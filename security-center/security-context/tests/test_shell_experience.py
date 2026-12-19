@@ -4,6 +4,18 @@ from greyward_security_context.shell_experience import build_experience
 
 
 class ShellExperienceTests(unittest.TestCase):
+    def test_island_has_typed_evidence_and_no_guessed_progress(self):
+        for progress in (0, 64.5, 100, -1, 200, True, float('nan'), '20%'):
+            view = self.render(shell={'vpn': {'state':'ACTIVE'}, 'update': {'active':True, 'progress':progress}},
+                               files={'active_scan':{'files_inspected':123}},
+                               capsule={'signals':[dict(category='SCREEN_SHARE', state='ACTIVE', signal_id='screen:1')]})
+            rows = {r['kind']:r for r in view['activity']}
+            self.assertEqual(rows['screen']['route'], 'privacy')
+            self.assertEqual(rows['vpn']['route'], 'network')
+            self.assertIn('123', rows['scan']['detail'])
+            self.assertEqual(rows['update']['progress'], progress if progress in (0,64.5,100) else None)
+        self.assertNotIn('vpn',{r['kind'] for r in self.render()['activity']})
+
     def test_dns_idle_is_quiet_only_for_a_current_no_link_observation(self):
         from greyward_security_context.privacy_capsule import dns_signal
         idle = dict(schema='greyward.secure-dns/v1', desired_policy='Automatic', continuity='CURRENT',

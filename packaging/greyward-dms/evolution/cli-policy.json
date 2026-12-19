@@ -1,0 +1,1 @@
+{"policy_version":1,"disable_registries":true,"disable_user_plugins":true,"disable_settings_ipc_set":true,"disable_lock_ipc_unlock":true,"disable_logind_unlock":true,"disable_custom_lock_pam":true,"lock_settings":{"customPowerActionLock":"/usr/bin/greyward-guard lock","lockBeforeSuspend":true}}

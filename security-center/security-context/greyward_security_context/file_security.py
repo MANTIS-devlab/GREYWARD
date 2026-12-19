@@ -872,7 +872,7 @@ class FileSecurityManager:
         expected = detection.get("file_hash") or (pending or {}).get("file_hash")
         if not expected or digest != expected:
             raise ValueError("The quarantine object failed integrity verification.")
-        result = self.store.upsert_file_detection({**detection, "state": "QUARANTINED", "quarantine_id": quarantine_id,
+        result = self.store.upsert_file_detection({**detection, "state": "QUARANTINED", "updated_at": stamp(), "quarantine_id": quarantine_id,
             "file_hash": digest, "file_size": size, "last_error": None})
         self.store.record_file_action(detection_id, "QUARANTINE", "SUCCESS", "Threat moved to GREYWARD quarantine.")
         self._emit(detection.get("operation_id", "file-security"), "FILE_QUARANTINED", "SUCCESS", "Threat moved to quarantine.", "WARNING", owner_uid=detection.get("owner_uid"), details={"detection_id": detection_id, "file_ref": detection.get("file_ref")})
@@ -1010,7 +1010,7 @@ class FileSecurityManager:
         transfer = Path(str(pending.get("transfer_path") or ""))
         try: transfer.unlink()
         except FileNotFoundError: pass
-        result = self.store.upsert_file_detection({**detection, "state": "RESTORED", "last_error": None,
+        result = self.store.upsert_file_detection({**detection, "state": "RESTORED", "updated_at": stamp(), "last_error": None,
             "file_size": size, "file_hash": digest, "restore_staging_path": str(target)})
         self.store.record_file_action(detection_id, "RESTORE", "SUCCESS", "Restored to review location.")
         self._emit(detection.get("operation_id", "file-security"), "FILE_RESTORED", "SUCCESS", "Quarantined file restored to a review location.", "WARNING", owner_uid=detection.get("owner_uid"), details={"detection_id": detection_id, "file_ref": detection.get("file_ref")})

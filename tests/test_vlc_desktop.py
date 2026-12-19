@@ -38,7 +38,9 @@ class VideoDesktop(unittest.TestCase):
             self.assertNotIn('-ac', cmd)
             self.assertIn('-listenfd', cmd)
             self.assertEqual(popen.call_args.kwargs['pass_fds'], (19,))
-            self.assertEqual(client.call_args.args[0][-2:], args)
+            player = client.call_args.args[0]
+            self.assertEqual(player[-2:], args)
+            self.assertFalse(any(arg.startswith('--demux') for arg in player[:-len(args)]))
             self.assertNotIn('WAYLAND_DISPLAY', client.call_args.kwargs['env'])
             server.terminate.assert_called_once()
             self.assertEqual(list(Path(runtime).iterdir()), [])

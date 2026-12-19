@@ -1,6 +1,6 @@
 Name:           greyward-application-security-experimental
 Version:        0.1.0
-Release:        104%{?dist}
+Release:        106%{?dist}
 Summary:        Experimental GREYWARD application-security runtime and Guard CLI
 License:        GPL-3.0-only AND MIT
 Source0:        %{name}-%{version}.tar.gz
@@ -186,6 +186,12 @@ install -Dm0644 packaging/application-security/systems.mantis.greyward.Folders1.
 %{_datadir}/dbus-1/system.d/systems.mantis.greyward.ApplicationSecurityDevelopment1.conf
 
 %changelog
+* Fri Dec 18 2026 MANTIS SYSTEMS - 0.1.0-106
+- Recognize DMS 14 for protected desktop assembly.
+
+* Fri Dec 18 2026 MANTIS SYSTEMS - 0.1.0-105
+- Recognize the reviewed DMS 13 desktop generation for protected assembly.
+
 * Thu Dec 17 2026 MANTIS SYSTEMS - 0.1.0-104
 - Wait for bounded desktop admission on slow or cold starts.
 

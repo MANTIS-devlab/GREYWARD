@@ -80,8 +80,8 @@ class SensorStarts:
             label = 'Camera' if camera else 'Microphone'
             app = str(active[key].get('application') or 'Unidentified application')[:120]
             identity = hashlib.sha256(key.encode()).hexdigest()[:20]
-            self.pending[key] = (current + 15, item(f'sensor-start:{identity}:{self.sequence}', 'sensor-start', 'INFO',
-                label + ' started', app + ' is using your ' + label.lower() + '.', 'privacy', application=app, sensor='camera' if camera else 'microphone', timeout_ms=6000))
+            self.pending[key] = (current + 35, item(f'sensor-start:{identity}:{self.sequence}', 'sensor-start', 'INFO',
+                label + ' started', app + ' is using your ' + label.lower() + '.', 'privacy', application=app, sensor='camera' if camera else 'microphone'))
         return [v[1] for v in self.pending.values()]
 
 

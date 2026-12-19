@@ -19,7 +19,7 @@
      readonly property real targetAlignedHeight: Theme.px(Math.max(0, contentImplicitHeight), dpr)
      readonly property real renderedAlignedHeight: heightMotion.value
      property real allocatedAlignedHeight: targetAlignedHeight
-@@ -710,11 +717,26 @@
+@@ -710,11 +717,39 @@
                  DFlickable {
                      anchors.fill: parent
                      anchors.bottomMargin: win.timeoutRailClearance
@@ -33,6 +33,19 @@
 +                        source: active ? win.securityClient.noticeSource : ""
 +                        width: parent.width
 +                        visible: win.customNotice
++                        readonly property bool reading: visible && !!item?.interacting
++                        function holdTimer() {
++                            const timer = win.notificationData?.timer;
++                            if (!timer || !win.notificationData.popup || win.exiting || win._isDestroying) return;
++                            if (reading) timer.stop();
++                            else if (!win.contextMenuActive && !win.hovered && timer.interval > 0) timer.restart();
++                        }
++                        onReadingChanged: holdTimer()
++                        Connections {
++                            target: securityLoader.reading ? win.notificationData?.timer ?? null : null
++                            function onRunningChanged() { if (target?.running) securityLoader.holdTimer(); }
++                        }
++
 +                        onLoaded: {
 +                            item.popup = true;
 +                            item.provider = Qt.binding(() => win.securityClient);

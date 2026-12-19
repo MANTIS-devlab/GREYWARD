@@ -141,17 +141,28 @@
     const caseFor=(id,value)=>id ? value?.incidents?.find(i=>i.id===id) : undefined;
     function status(value,channel){
       const sensor=value?.sensor||{},state=sensor.state||'UNAVAILABLE';
-      return `<details class="behavioral-status" data-observation-state="${escape(state)}"><summary>${local('Behavioral observation: ','Observation des processus · ')}<strong>${escape(sensorLabel(state))}</strong>${Number.isSafeInteger(sensor.dropped) && sensor.dropped > 0?` · ${sensor.dropped}${local(' earlier gaps',' lacunes antérieures')}`:""}</summary><span>${escape(sensor.detail||local('Coverage not confirmed.','Couverture non confirmée.'))}</span>${Number.isFinite(sensor.dropped)?`<small>${sensor.dropped}${local(' reported gaps',' lacunes signalées')}</small>`:''}</details><div class="behavioral-pagination">${(offsets.get(channel)||0)>0?`<button class="text-button" data-behavioral-latest="${channel}">${local('Latest process observations','Observations récentes')}</button>`:''}${value?.next_offset!=null?`<button class="text-button" data-behavioral-more="${channel}">${local('Older process observations','Observations précédentes')} →</button>`:''}</div>`;
+      return `<details class="behavioral-status" data-observation-state="${escape(state)}"><summary>${local('Behavioral observation: ','Observation des processus · ')}<strong>${escape(sensorLabel(state))}</strong>${Number.isSafeInteger(sensor.dropped) && sensor.dropped > 0?` · ${sensor.dropped}${sensor.dropped===1 ? local(' earlier gap',' lacune antérieure') : local(' earlier gaps',' lacunes antérieures')}`:""}</summary><span>${escape(sensor.detail||local('Coverage not confirmed.','Couverture non confirmée.'))}</span>${Number.isFinite(sensor.dropped)?`<small>${sensor.dropped}${sensor.dropped===1 ? local(' reported gap',' lacune signalée') : local(' reported gaps',' lacunes signalées')}</small>`:''}</details><div class="behavioral-pagination">${(offsets.get(channel)||0)>0?`<button class="text-button" data-behavioral-latest="${channel}">${local('Latest process observations','Observations récentes')}</button>`:''}${value?.next_offset!=null?`<button class="text-button" data-behavioral-more="${channel}">${local('Older process observations','Observations précédentes')} →</button>`:''}</div>`;
     }
+    // Exit records inherit the case score. Surface the event that actually
+    // contributed evidence, even when its process has since exited.
     function focusedMarkup(value){
       const rows=(value?.events||[]).filter(event=>event.incident_id===focusId);
       const incident=caseFor(focusId,value);
       const title=local('Incident review','Examen de l’incident');
+      const reasons = (incident?.factors || []).filter(factor=>factor.points>=15);
+      const trigger = reasons.slice().reverse().find(factor=>
+        factor.evidence?.event_id && rows.some(row=>row.event_id===factor.evidence.event_id));
+      const event = trigger && rows.find(row=>row.event_id===trigger.evidence.event_id);
+      const reason = trigger || reasons.at(-1);
+      const detail = reason && (local(reason.explanation,reasonLabel(reason.code)) || reason.explanation || reasonLabel(reason.code));
+      const lead = detail ? `<div class="incident-reason"><strong>${local('Why this was flagged','Motif du signalement')}</strong>
+        <p>${escape(detail)}</p></div>` : '';
+      const remaining = event ? rows.filter(row=>row!==event) : rows;
       const empty=incident ? relatedActivity(incident) :
         ['ACTIVE','DEGRADED'].includes(value?.sensor?.state)
           ? local('No observations retained for this incident.','Aucune observation conservée pour cet incident.')
           : local('Incident lookup unavailable. Try refreshing.','Recherche indisponible. Actualisez la page.');
-      return `<section class="history-workspace"><div class="history-toolbar"><strong title="${escape(focusId)}">${title}${incident?.application ? ` · <bdi>${escape(incident.application)}</bdi>` : ''}</strong><button class="text-button" data-behavioral-all>${local('Show all events','Tous les événements')}</button></div>${status(value,'ALL')}<div class="history-events" tabindex="-1">${rows.length?rows.map(event=>historyRow(event,value)).join(''):`<div role="status">${empty}</div>`}</div></section>`;
+      return `<section class="history-workspace"><div class="history-toolbar"><strong title="${escape(focusId)}">${title}${incident?.application ? ` · <bdi>${escape(incident.application)}</bdi>` : ''}</strong><button class="text-button" data-behavioral-all>${local('Show all events','Tous les événements')}</button></div>${lead}${status(value,'ALL')}<div class="history-events" tabindex="-1">${event ? historyRow(event,value,true) : ''}${rows.length?remaining.map(event=>historyRow(event,value)).join(''):`<div role="status">${empty}</div>`}</div></section>`;
     }
     function receiptLabel(record){
       if(record?.validity==='VALID'){
@@ -189,9 +200,9 @@
         `<div class="incident-file"><button class="text-button" data-incident-file="${escape(id)}">${local('Check scan record','Consulter l’analyse')} · ${file.role==='PARENT'?local('Parent process','Processus parent'):local('Executable','Exécutable')}</button><div aria-live="polite"></div></div>` : '';
       return `${context ? '<p class="network-rule-note">'+context+'</p>' : ''}${review}${inspect}<div data-behavioral-evidence>${explanation(event,incident)}</div>${event?.incident_id&&!incident?`<button class="text-button" data-behavioral-load="${escape(event.incident_id)}">${local('Load correlated case','Charger l’incident associé')}</button>`:''}`;
     }
-    function historyRow(event,value){
+    function historyRow(event,value,highlight=false){
       const incident=caseFor(event.incident_id,value);
-      return `<article class="history-event behavioral-event" data-history-event="${escape(event.event_id)}"><span class="history-marker" aria-hidden="true">${event.kind==='process_exit'?'↘':'↗'}</span><div class="history-event-copy"><div class="history-actor"><strong title="${escape(event.binary)}">${escape(basename(event.binary))}</strong><span>${local('Observed process','Processus observé')} · PID ${escape(event.pid??'—')}</span></div><h3>${escape(local(event.title,processTitles.get(event.title)||event.title))}</h3><details class="technical-disclosure" data-behavioral-case="${escape(event.incident_id||'')}"><summary>${local('Score and related activity','Gravité et activité associée')}</summary>${inspection(event,incident,value)}</details></div><div class="history-event-end">${badge(event)}<span class="history-decision unknown">${local('Observed · outcome not established','Observé · résultat inconnu')}</span><time>${escape(timestamp(event.occurred_at))}</time></div></article>`;
+      return `<article class="history-event behavioral-event" data-history-event="${escape(event.event_id)}"><span class="history-marker" aria-hidden="true">${event.kind==='process_exit'?'↘':'↗'}</span><div class="history-event-copy"><div class="history-actor"><strong title="${escape(event.binary)}">${escape(basename(event.binary))}</strong><span>${local('Observed process','Processus observé')} · PID ${escape(event.pid??'—')}</span></div><h3>${escape(local(event.title,processTitles.get(event.title)||event.title))}</h3><details class="technical-disclosure"${highlight?' open':''} data-behavioral-case="${escape(event.incident_id||'')}"><summary>${local('Score and related activity','Gravité et activité associée')}</summary>${inspection(event,incident,value)}</details></div><div class="history-event-end">${badge(event)}<span class="history-decision unknown">${local('Observed · outcome not established','Observé · résultat inconnu')}</span><time>${escape(timestamp(event.occurred_at))}</time></div></article>`;
     }
     function bind(root){
       root.querySelectorAll('[data-incident-file]').forEach(button=>{
@@ -257,7 +268,6 @@
         });
       });
       root.querySelectorAll('[data-behavioral-more],[data-behavioral-latest],[data-behavioral-all]').forEach(b=>{if(b.dataset.bound)return;b.dataset.bound='true';b.addEventListener('click',async()=>{const channel=b.dataset.behavioralMore||b.dataset.behavioralLatest;if(b.hasAttribute('data-behavioral-all'))focus('');else offsets.set(channel,b.dataset.behavioralMore?(snapshot(channel)?.next_offset||0):0);cache.clear();await onChange(channel);});});
-      if(focusId){const target=Array.from(root.querySelectorAll('[data-behavioral-case]')).find(e=>e.dataset.behavioralCase===focusId);if(target){target.open=true;target.scrollIntoView?.({block:'nearest'});}}
     }
     return Object.freeze({read,snapshot,reset,focus,status,focusedMarkup,historyRow,explanation,inspection,caseFor,bind,badge,networkBadge});
   }

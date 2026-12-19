@@ -28,7 +28,7 @@ NEW="""        // Qt 6.11.2 CurveRenderer crashes on valid sampled chart fills.
 
 def update_cards(payload, runtime, receipt, manifest, original):
     """The protected shell consumes one hook. No plugin runs on the auth seat."""
-    if (manifest["releaseId"] != "v2.0.0-12" or receipt["releaseId"] != "v2.0.0-9"
+    if (manifest["releaseId"] != "v2.0.0-14" or receipt["releaseId"] != "v2.0.0-9"
             or manifest["build"]["fedora"] != 45 or original != manifest["previousFirstPartyFiles"]
             or original != receipt["firstPartySources"]):
         raise ValueError("Unexpected card update base")

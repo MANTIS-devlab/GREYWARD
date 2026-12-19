@@ -1,6 +1,6 @@
 Name:           greyward-security-center
 Version:        0.1.0
-Release:        188%{?dist}
+Release:        191%{?dist}
 Summary:        GREYWARD local security posture and control application
 License:        GPL-3.0-only AND Apache-2.0 AND OFL-1.1 AND CC0-1.0 AND MIT
 Source0:        %{name}-%{version}.tar.gz
@@ -132,6 +132,15 @@ install -Dm0755 greyward-safe-open.so \
 %postun
 /usr/bin/fc-cache -f >/dev/null 2>&1 || :
 %changelog
+* Fri Dec 18 2026 MANTIS SYSTEMS - 0.1.0-191
+- Bring incident evidence and review actions forward and simplify the scanner status layout.
+
+* Fri Dec 18 2026 MANTIS SYSTEMS - 0.1.0-190
+- Extend the graphite navigation surface through the title bar without changing input regions.
+
+* Fri Dec 18 2026 MANTIS SYSTEMS - 0.1.0-189
+- Connect section search, file inspection and permission review with accessible navigation.
+
 * Wed Dec 16 2026 MANTIS SYSTEMS - 0.1.0-188
 - Keep verified security counts visible without premature reminders or compatibility alarms.
 

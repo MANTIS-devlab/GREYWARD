@@ -35,9 +35,18 @@ fi
 
 def selected_dms():
     """Use the package's complete verifier, never discovery or a claimed path."""
-    result = subprocess.run(['/usr/libexec/greyward-dms-verify'], check=True,
-                            capture_output=True, text=True, timeout=30)
-    root = Path(result.stdout.strip())
+    # Mixed-version upgrades can still have the v2.0 verifier installed.
+    # Never retry a failed verification with weaker flags.
+    def verified(*options):
+        result = subprocess.run(['/usr/libexec/greyward-dms-verify', *options], check=True,
+                                capture_output=True, text=True, timeout=30)
+        return Path(result.stdout.strip())
+
+    root = verified()
+    if root.name.startswith('v2.2.1-'):
+        root = verified('--authentication')
+        if root.name != 'v2.0.0-14':
+            raise RuntimeError('Unexpected protected authentication release')
     if root.parent != Path('/usr/lib/greyward/dms') or not re.fullmatch(r'v\d+\.\d+\.\d+-\d+', root.name):
         raise RuntimeError('Invalid verified DMS selection')
     return root

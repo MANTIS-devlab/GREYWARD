@@ -40,6 +40,44 @@ class NotificationTests(unittest.TestCase):
         self.router = NotificationRouter(self.bus, self.dispatch, self.path)
         self.item = {'id': 'usb:one', 'kind': 'usb', 'severity': 'ACTION', 'title': 'Device', 'detail': 'Blocked', 'actions': [{'id': 'trust_once', 'label': 'Trust once'}]}
 
+    def test_expiry_retry_bounded_and_owner_recovery(self):
+        urgent = dict(self.item, severity="CRITICAL")
+        with patch("time.monotonic", return_value=10):
+            self.router.reconcile([urgent])
+            self.assertFalse(self.bus.sent[-1][6]["x-greyward-routine"])
+            self.router._closed(1, 1)
+            self.router.reconcile([urgent])
+            self.assertTrue(self.router.pending)
+            self.assertEqual(len(self.bus.sent), 1)
+        with patch("time.monotonic", return_value=41):
+            self.router.reconcile([urgent])
+            self.assertEqual(len(self.bus.sent), 2)
+            self.assertFalse(self.bus.sent[-1][6]["x-greyward-quiet"])
+            self.router._closed(2, 4)
+            self.bus.owner = ":1.31"
+            self.router.reconcile([urgent])
+            self.assertEqual(len(self.bus.sent), 3)
+            self.router._closed(3, 2)
+            self.router.reconcile([urgent])
+            self.assertEqual(len(self.bus.sent), 3)
+
+    def test_deadline_is_independent_of_island_and_ordinary_priority(self):
+        self.router.reconcile([dict(self.item, time_sensitive=True)])
+        hints = self.bus.sent[-1][6]
+        self.assertEqual(hints["urgency"], 2)
+        self.assertFalse(hints["x-greyward-routine"])
+
+    def test_routine_expiry_is_quiet_but_escalation_is_not(self):
+        info = dict(self.item, severity="INFO")
+        self.router.reconcile([info])
+        self.assertTrue(self.bus.sent[-1][6]["x-greyward-routine"])
+        self.router._closed(1, 1)
+        self.router.reconcile([info])
+        self.assertEqual(len(self.bus.sent), 1)
+        self.router.reconcile([dict(info, severity="CRITICAL")])
+        self.assertEqual(len(self.bus.sent), 2)
+        self.assertFalse(self.bus.sent[-1][6]["x-greyward-quiet"])
+
     def test_capture_starts_publish_visible_notices_without_refresh_duplicates(self):
         from greyward_security_context.security_notices import NoticePreferences, SensorStarts
         prefs = NoticePreferences(self.path.with_name('preferences.json'))
@@ -182,6 +220,13 @@ class NotificationTests(unittest.TestCase):
             self.assertEqual(launch.call_args.args[0], ['/usr/bin/greyward-security-center-route', 'evidence'])
             open_route('arbitrary-command')
             launch.assert_called_once()
+
+    def test_pending_decisions_do_not_expire_and_info_allows_reading(self):
+        self.router.reconcile([{**self.item, 'severity':'ACTION', 'timeout_ms':6000}])
+        self.assertEqual(self.bus.sent[-1][7], 0)
+        self.router.reconcile([{**self.item, 'severity':'INFO', 'timeout_ms':6000}])
+        self.assertGreaterEqual(self.bus.sent[-1][7], 20000)
+        self.dispatch.assert_not_called()
 
     def test_duplicate_replace_resolve_and_stale_action(self):
         self.router.reconcile([self.item])

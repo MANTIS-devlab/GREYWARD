@@ -226,3 +226,20 @@ test('the overview never turns a provider gap into a clean finding or displays i
   }
   assert.doesNotMatch(ui.incidentBrief(value,now+12000),/data-open-case/);
 });
+
+test('focused incident opens the trigger ahead of exits and never borrows another event for a response',()=>{
+  const id='incident-'+'a'.repeat(24), event_id='behavior-'+'b'.repeat(32);
+  const view=ui.create({onContain:()=>{}});
+  view.focus(id);
+  const value={sensor:{state:'ACTIVE',dropped:1}, incidents:[{id,factors:[
+    {points:35,explanation:'Interpreter <launch>',evidence:{event_id}}]}],
+    events:[{incident_id:id,title:'Process exited',kind:'process_exit'},
+      {incident_id:id,title:'Process executed',event_id,review_available:true,binary:'/usr/bin/test',occurred_at:new Date().toISOString()}]};
+  const html=view.focusedMarkup(value);
+  assert.match(html,/Interpreter &lt;launch&gt;/);
+  assert.match(html,/1 earlier gap</);
+  assert.match(html,/Process executed.* open data-behavioral-case=.*data-incident-block=.*Process exited/s);
+  assert.doesNotMatch(view.focusedMarkup({...value,historical:true}),/data-incident-block/);
+  value.events[1].incident_id='another';
+  assert.doesNotMatch(view.focusedMarkup(value),/ open data-behavioral-case|data-incident-block/);
+});

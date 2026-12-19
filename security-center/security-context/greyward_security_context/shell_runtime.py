@@ -120,7 +120,7 @@ class ShellRuntime:
             blocks = workflows.recent_access_blocks() if workflows is not None else []
             value = build_experience(self.shell, capsule, devices, error, self.files, self.network, self.operations, previous, blocks)
             notices = update_notices(self.update_snapshot, time.time(), self.boot_id)
-            notices.extend(incident_notices(intelligence_snapshot({'limit':1})))
+            notices.extend(incident_notices(intelligence_snapshot({'limit':16, 'channel':'NETWORK'})))
             notices.extend(self.sensor_starts.collect(capsule, self.notice_preferences.read()['sensor_start'], time.monotonic()))
             # Informational starts/updates do not change protection posture.
             value['notices'] = notices

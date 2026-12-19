@@ -10,7 +10,7 @@ GREYWARD builds a Fedora desktop around a protected Wayland session. The desktop
 2. **Install.** Anaconda handles storage and account setup. Keyboard selection precedes the disk passphrase. [Kickstart](../../environment/image/installer.ks.tmpl) verifies the staged files before handing the target system to provisioning.
 3. **Prepare the session.** [Provisioning](../../environment/production/provision.sh) and [first boot](../../environment/production/provision-firstboot.sh) install the runtime and prepare the machine for sign-in. [Enrollment](../../packaging/greyward-enrollment/) maintains the protected session inputs.
 4. **Authenticate and admit.** The greeter uses greetd and PAM. The session broker must admit the protected session before the desktop starts. If admission times out, the user can retry at the greeter. Bypassing admission would defeat the check.
-5. **Run the desktop.** Labwc manages Wayland windows. DankMaterialShell (DMS) supplies the panel, settings and lock screen. [Session sources](../../environment/session/) supply defaults, plugin overrides and display handling. DMS Settings owns desktop preferences. Security Center owns the security and privacy interface.
+5. **Run the desktop.** Labwc manages Wayland windows. The [DMS 2.2.1 desktop](../../packaging/greyward-dms/evolution/) runs on Dux Qt. GREYWARD verifies the separate DMS 2.0.0-14 build on Quickshell for protected authentication before admitting the session. [Session sources](../../environment/session/) supply defaults, plugin overrides and display handling. DMS Settings owns desktop preferences. Security Center owns the security and privacy interface.
 
 ## From an observation to an action
 

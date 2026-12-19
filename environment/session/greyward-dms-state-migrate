@@ -17,6 +17,8 @@ def release_line(release):
     Actual CLI entrypoints still verify the selected root-owned RPM receipt.
     A new upstream version needs its own explicit layout review.
     """
+    if isinstance(release, str) and re.fullmatch(r'v2\.2\.1-[1-9][0-9]*', release):
+        return '2.2'
     if isinstance(release,str) and re.fullmatch(r'v2\.0\.0-[1-9][0-9]*',release):
         return '2.0'
     if isinstance(release,str) and re.fullmatch(r'v1\.6\.2-[1-9][0-9]*',release):
@@ -38,6 +40,14 @@ def uses_protected_authentication():
     return subject == 'greyward_guard_u:greyward_guard_r:greyward_guard_t:s0'
 
 
+def sync_directory(path):
+    directory = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
 def atomic_json(path, value):
     descriptor, temporary = tempfile.mkstemp(prefix='.greyward-json-', dir=path.parent)
     try:
@@ -46,18 +56,19 @@ def atomic_json(path, value):
             stream.flush()
             os.fsync(stream.fileno())
         Path(temporary).replace(path)
+        sync_directory(path.parent)
     finally:
         Path(temporary).unlink(missing_ok=True)
 
 
 def directory_migration(roots, release, binary):
-    """Back up all four XDG roots before the unchanged 2.0 CLI migrates them.
+    """Back up all four XDG roots before the selected CLI migrates them.
 
     Called as the ordinary account only, before starting its shell. Ambiguous
     destinations are refused before the upstream merge can move any entries.
     Existing aliases are accepted only when they identify the same tree.
     """
-    if release_line(release) != '2.0' or set(roots) != {'config', 'state', 'cache', 'data'}:
+    if release_line(release) not in ('2.0', '2.2') or set(roots) != {'config', 'state', 'cache', 'data'}:
         raise ValueError('Unreviewed directory migration')
     for base in roots.values():
         old, new = base / 'DankMaterialShell', base / 'dms'
@@ -92,13 +103,27 @@ def directory_migration(roots, release, binary):
                                     for k, v in roots.items()}}
             (temporary / 'receipt.json').write_text(json.dumps(metadata, indent=2) + '\n')
             (temporary / 'receipt.json').chmod(0o600)
+            if release_line(release) == '2.2':
+                # The receipt is the last file published. Persist copied bytes
+                # and directory entries before any upstream migration starts.
+                for directory, _, files in os.walk(temporary, topdown=False):
+                    for filename in files:
+                        child = Path(directory) / filename
+                        if not child.is_symlink():
+                            with child.open('rb') as stream:
+                                os.fsync(stream.fileno())
+                    sync_directory(directory)
             temporary.rename(backup)
         except BaseException:
             shutil.rmtree(temporary)
             raise
+    if release_line(release) == '2.2':
+        sync_directory(backup.parent)
     metadata = json.loads((backup / 'receipt.json').read_text())
     if metadata.get('schema') != 'greyward.dms-directory-migration/v1' or metadata.get('release') != release:
         raise ValueError('Unverified DMS directory backup')
+    if release_line(release) == '2.2' and metadata.get('roots') != {k: str(v) for k,v in roots.items()}:
+        raise ValueError('XDG locations changed since backup; review required')
     environment = dict(os.environ, **{f'XDG_{name.upper()}_HOME': str(path) for name, path in roots.items()})
     subprocess.run([str(binary), 'version'], env=environment, check=True, timeout=30,
                    stdout=subprocess.DEVNULL)
@@ -109,11 +134,48 @@ def directory_migration(roots, release, binary):
     return backup
 
 
+def saved_layout(config, state):
+    marker = json.loads((config / '.greyward-island-v1').read_text())
+    release = marker['release']
+    if release_line(release) != '2.2':
+        raise ValueError('Invalid Island restore point')
+    backup = state.parent / 'greyward/dms-migration' / release
+    receipt = json.loads((backup / 'receipt.json').read_text())
+    if (receipt.get('release') != release or
+            receipt.get('schema') != 'greyward.dms-directory-migration/v1' or
+            receipt['roots'].get('config') != str(config.parent) or
+            receipt['roots'].get('state') != str(state.parent)):
+        raise ValueError('Unverified layout source')
+    prior = backup / 'config/dms/settings.json'
+    if not prior.exists():
+        prior = backup / 'config/DankMaterialShell/settings.json'
+    if not prior.is_file() or prior.is_symlink():
+        raise ValueError('No previous desktop layout was saved for this account')
+    bars = json.loads(prior.read_text()).get('barConfigs')
+    if not isinstance(bars, list) or not bars or not all(isinstance(b, dict) for b in bars):
+        raise ValueError('Saved bar configuration is unavailable')
+    return bars, backup
+
+
+def restore_layout(config, state):
+    """Restore only the original bars. Never replay a previous plugin or lock policy."""
+    bars, backup = saved_layout(config, state)
+    path = config / 'settings.json'
+    current = json.loads(path.read_text())
+    if current.get('barConfigs') == bars:
+        return
+    atomic_json(backup / 'before-layout-restore.json', {'barConfigs': current['barConfigs']})
+    current['barConfigs'] = bars
+    atomic_json(path, current)
+
+
 def migrate(config, state, cache, system_plugins, release, default_monitors=None,
             protected_authentication=False, previous_plugins=None, experience=None):
     line = release_line(release)
     marker = config / ('.changelog-' + line)
-    first_session = not marker.exists() and not (line == '2.0' and (config / '.changelog-1.6').exists())
+    first_session = not marker.exists() and not (line in ('2.0', '2.2') and (config / '.changelog-1.6').exists())
+    if line == '2.2':
+        first_session = first_session and not (config / 'settings.json').exists()
     backup = state.parent / 'greyward/dms-migration' / release
     backup.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     if not backup.exists():
@@ -133,18 +195,42 @@ def migrate(config, state, cache, system_plugins, release, default_monitors=None
             shutil.rmtree(temporary)
             raise
     config.mkdir(parents=True, exist_ok=True, mode=0o700)
-    first_2_session = line == "2.0" and not marker.exists()
+    first_2_session = line in ("2.0", "2.2") and not marker.exists()
     settings_file = config / 'settings.json'
     settings = json.loads(settings_file.read_text()) if settings_file.exists() else {}
     if not isinstance(settings, dict):
         raise ValueError('Malformed desktop settings; preserved backup, activation refused')
-    if first_session and line == '2.0' and experience is not None:
+    if first_session and line in ('2.0', '2.2') and experience is not None:
         # Replace only the newly seeded legacy factory layout. Established
         # accounts keep their own bars, docks and appearance preferences.
         appearance = experience.get('appearance', {})
         if not isinstance(appearance, dict):
             raise ValueError('Malformed DMS 2.0 appearance preset')
         settings.update(appearance)
+    layout_marker = config / '.greyward-cards-v1'
+    if line == '2.2' and not layout_marker.exists():
+        if not experience:
+            raise ValueError('Missing reviewed layout')
+        template = experience['appearance']['barConfigs'][0]
+        bars = settings.get('barConfigs') or [template]
+        if not isinstance(bars, list) or not all(isinstance(x, dict) for x in bars):
+            raise ValueError('Invalid bar layout')
+        # The previous trial replaced the entire centre with one Island.
+        # Recover only that generated layout, never an old security preference.
+        generated = all(len(b.get('centerWidgets') or []) == 1
+                        and isinstance(b['centerWidgets'][0], dict)
+                        and b['centerWidgets'][0].get('id') == 'island' for b in bars)
+        if generated and (config / '.greyward-island-v1').exists():
+            try:
+                bars, _ = saved_layout(config, state)
+            except (OSError, ValueError, KeyError, TypeError):
+                # Fresh installs have no earlier settings to restore.
+                bars = [dict(template, **{k:b[k] for k in ('id', 'name', 'screenPreferences',
+                        'visible', 'enabled') if k in b}) for b in bars]
+        # Retire only our previous trial companion. Keep the saved clock,
+        # security widget and any personal bar edits from the last trial.
+        bars = [b for b in bars if b.get('id') != 'greyward-notices']
+        settings.update(barConfigs=bars or [template], updaterNotify=False)
     if first_2_session and experience is not None:
         for key in ('dashTabs', 'dashCards'):
             value = experience.get(key)
@@ -169,6 +255,10 @@ def migrate(config, state, cache, system_plugins, release, default_monitors=None
         if not isinstance(plugins, dict) or not isinstance(plugins.get('greywardSecure', {}), dict):
             raise ValueError('Malformed plugin settings; migration refused')
         enabled = plugins.get('greywardSecure', {}).get('enabled', True) is True
+        if line == '2.2':
+            plugins.setdefault('greywardSecure', {'enabled': True})
+            for name in ('greywardSoftware', 'greywardPublicIp', 'greywardNetworkTraffic'):
+                plugins.setdefault(name, {'enabled': True})
         for name in ('greywardProtection', 'greywardNetwork', 'greywardUpdates'):
             plugins.setdefault(name, {'enabled': enabled})
         atomic_json(plugin_settings, plugins)
@@ -216,19 +306,22 @@ def migrate(config, state, cache, system_plugins, release, default_monitors=None
         for timer in ('MonitorTimeout', 'LockTimeout', 'SuspendTimeout', 'PostLockMonitorTimeout'):
             value = {'MonitorTimeout': 900, 'LockTimeout': 600,
                      'SuspendTimeout': 0, 'PostLockMonitorTimeout': 300}[timer]
-            if line == '2.0':
+            if line in ('2.0', '2.2'):
                 settings.setdefault(source + timer, value)
             else:
                 settings[source + timer] = value
-    descriptor, temporary_name = tempfile.mkstemp(prefix='.greyward-settings-', dir=config)
-    temporary_settings = Path(temporary_name)
-    with os.fdopen(descriptor, 'w') as stream:
-        stream.write(json.dumps(settings, indent=2) + '\n')
-    temporary_settings.replace(settings_file)
+    atomic_json(settings_file, settings)
+    if line == '2.2' and not (config / '.greyward-island-v1').exists():
+        atomic_json(config / '.greyward-island-v1', {'release': release})
+    if line == '2.2' and not layout_marker.exists():
+        atomic_json(layout_marker, {'release': release})
     if not marker.exists():
         with marker.open('x') as stream:
             stream.write('GREYWARD packaged release migration\n')
         marker.chmod(0o600)
+    if line == '2.2':
+        # The packaged admin policy excludes user plugins without touching them.
+        return backup
     results = {}
     for plugin in system_plugins.glob('greyward*'):
         user = config / 'plugins' / plugin.name
@@ -257,6 +350,8 @@ if __name__ == '__main__':
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--print-directory', action='store_true', help='Read-only verified state-layout query')
+    parser.add_argument('--restore-layout', action='store_true',
+                        help='Restore only the saved pre-Island bars while the ordinary desktop is stopped')
     args = parser.parse_args()
     home = Path.home()
     roots = {name: Path(os.environ.get('XDG_' + name.upper() + '_HOME', default))
@@ -268,12 +363,14 @@ if __name__ == '__main__':
     line = release_line(release)
     if Path(selected).name != release:
         raise SystemExit('Selected DMS changed during migration')
-    directory = 'dms' if line == '2.0' else 'DankMaterialShell'
+    directory = 'dms' if line in ('2.0', '2.2') else 'DankMaterialShell'
+    if args.restore_layout and (line != '2.2' or args.print_directory or os.geteuid() == 0):
+        raise SystemExit('Restore requires an ordinary DMS 2.2 account')
     if args.print_directory:
         print(directory)
         raise SystemExit(0)
     previous_plugins, experience = None, None
-    if line == '2.0':
+    if line in ('2.0', '2.2'):
         import fcntl
         import stat
         lock_parent = roots['state'] / 'greyward/dms-migration'
@@ -283,6 +380,13 @@ if __name__ == '__main__':
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_mode & 0o077:
             raise SystemExit('Unsafe DMS migration lock')
         fcntl.flock(migration_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if args.restore_layout:
+            unit = subprocess.check_output(['systemctl', '--user', 'show', '-p', 'ActiveState',
+                                            '--value', 'greyward-dms.service'], text=True, timeout=5).strip()
+            if unit not in ('inactive', 'failed'):
+                raise SystemExit('Stop the ordinary desktop before restoring the layout')
+            restore_layout(roots['config'] / directory, roots['state'] / directory)
+            raise SystemExit(0)
         # Keep the descriptor until this short-lived migration process exits.
         receipt = json.loads((Path(selected) / 'release.json').read_text())
         previous_plugins = receipt.get('previousFirstPartyFiles')

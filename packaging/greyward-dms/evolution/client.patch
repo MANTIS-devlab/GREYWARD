@@ -1,0 +1,33 @@
+--- a/plugins/greywardSecure/SecurityClient.qml
++++ b/plugins/greywardSecure/SecurityClient.qml
+@@ -52,7 +52,8 @@
+     function call(method, args, callback, operation) {
+-        Proc.runCommand(root.processCommandId(operation ? method + "." + operation : method), ["/usr/bin/gdbus", "call", "--session", "--timeout", operation ? "30" : "6", "--dest", busName, "--object-path", objectPath, "--method", busName + "." + method].concat(args || []), function(stdout, code) {
++        const timeout = method === "NetworkRulesApply" ? 125 : operation ? 30 : 6;
++        Proc.runCommand(root.processCommandId(operation ? method + "." + operation : method), ["/usr/bin/gdbus", "call", "--session", "--timeout", String(timeout), "--dest", busName, "--object-path", objectPath, "--method", busName + "." + method].concat(args || []), function(stdout, code) {
+             callback(code === 0 ? root.decodeGdbusJson(stdout) : null);
+-        }, 0, operation ? 32000 : 10000, root);
++        }, 0, (timeout + 4) * 1000, root);
+     }
+     function readProtectedDesktopPosture(generation, callback) {
+         Proc.runCommand(root.processCommandId("system-posture." + generation), ["/usr/bin/gdbus", "call", "--system", "--timeout", "6", "--dest", systemBusName, "--object-path", systemObjectPath, "--method", "systems.mantis.greyward.ApplicationSecurity1.GetSystemPosture"], function(stdout, code) {
+--- a/plugins/greywardSecure/SecureWidget.qml
++++ b/plugins/greywardSecure/SecureWidget.qml
+@@ -21,7 +21,7 @@
+     property bool activityOpen: false
+     property bool otherItemsOpen: false
+     property bool profileMenuOpen: false
+-    readonly property bool reducedMotion: SettingsData.reduceMotion || Theme.currentAnimationSpeed === SettingsData.AnimationSpeed.None
++    readonly property bool reducedMotion: Theme.reduceMotion
+     readonly property var presentation: provider?.presentation ?? ({items: [], activity: [], details: []})
+     readonly property bool requestPending: provider?.requestPending ?? false
+     readonly property bool initialized: provider?.initialized ?? false
+--- a/plugins/greywardSecure/SecurityNotice.qml
++++ b/plugins/greywardSecure/SecurityNotice.qml
+@@ -106,5 +106,5 @@
+     onEligibleChanged: if (!eligible) confirming = null
+     readonly property string feedback: provider?.actionTarget === entry.id ? provider?.actionMessage ?? "" : ""
+-    readonly property bool motion: !Theme.springMotionDisabled && Theme.notificationAnimationBaseDuration > 0
++    readonly property bool motion: !Theme.reduceMotion
+     readonly property int inset: popup ? 18 : 14
+     radius: popup ? 15 : 12

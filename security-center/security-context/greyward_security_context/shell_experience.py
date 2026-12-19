@@ -6,7 +6,7 @@ import datetime as dt
 import hashlib
 from pathlib import Path
 from .notice_response import intent
-from .scan_notices import results as scan_results, subject as scan_subject
+from .scan_notices import count, results as scan_results, subject as scan_subject
 
 RANK = {"CRITICAL": 0, "ACTION": 1, "WARNING": 2, "INFO": 3}
 
@@ -14,7 +14,7 @@ RANK = {"CRITICAL": 0, "ACTION": 1, "WARNING": 2, "INFO": 3}
 def item(key, kind, severity, title, detail, route, actions=(), **extra):
     return {"id": key, "kind": kind, "severity": severity, "title": title,
             "detail": detail, "route": route, "actions": list(actions),
-            "timeout_ms": 0 if severity == "CRITICAL" else 10000,
+            "timeout_ms": 0 if severity in {"CRITICAL", "ACTION"} else 30000 if severity == "WARNING" else 20000,
             **extra}
 
 
@@ -38,10 +38,14 @@ def build_experience(shell, capsule, devices, usb_error, files, network, operati
                             f"Protected Data blocked {requests}. Latest operation: {verb}. "
                             + context + "Application identity is unknown.", 'protected-data',
                             [action('open', 'Review'), action('dismiss', 'Dismiss')],
-                            resource_ref=reference, timeout_ms=8000))
+                            resource_ref=reference))
     for signal in capsule.get("signals", []):
         category, state = signal.get("category"), signal.get("state")
-        if category == "ACTIVE_SENSOR" and state == "ACTIVE":
+        if category == "SCREEN_SHARE" and state == "ACTIVE":
+            activity.append({"id": signal["signal_id"], "kind": "screen", "icon": "screen_share",
+                             "title": "Screen sharing active", "detail": signal.get("application") or "Unknown application",
+                             "route": "privacy"})
+        elif category == "ACTIVE_SENSOR" and state == "ACTIVE":
             camera = str(signal.get("signal_id", "")).startswith("camera")
             activity.append({"id": signal["signal_id"], "kind": "camera" if camera else "microphone",
                              "icon": "videocam" if camera else "mic", "title": "Camera in use" if camera else "Microphone in use",
@@ -124,10 +128,31 @@ def build_experience(shell, capsule, devices, usb_error, files, network, operati
         app = str(event.get("application") or "An application")[:80]
         key = hashlib.sha256((app + str(event["threat"].get("ip"))).encode()).hexdigest()[:24]
         if not any(x["id"] == "network:" + key for x in pending):
-            pending.append(item("network:" + key, "network", "INFO", "Malicious connection blocked", app + " was prevented from reaching a known threat.", "threats", application=app, timeout_ms=8000))
+            pending.append(item("network:" + key, "network", "INFO", "Malicious connection blocked", app + " was prevented from reaching a known threat.", "threats", application=app))
 
     for detection in files.get("detections", [])[:128]:
-        review = intent(detection, files.get("state") == "AVAILABLE" and files.get("administrator"))
+        review = intent(detection, files.get("state") == "AVAILABLE" and files.get("administrator"),
+                        can_scan=not files.get("active_scan") and (files.get("clamav") or {}).get("status") == "CURRENT")
+        restored = (detection.get("state") == "RESTORED" and detection.get("restore_staging_path")
+                    and files.get("state") == "AVAILABLE" and files.get("administrator") is True)
+        if restored or (detection.get("state") == "QUARANTINED" and review):
+            try:
+                changed = dt.datetime.fromisoformat(detection["updated_at"].replace("Z", "+00:00"))
+                age = ((now_value or dt.datetime.now(dt.timezone.utc)) - changed).total_seconds()
+            except (KeyError, TypeError, ValueError, AttributeError):
+                continue
+            if 0 <= age < 120:
+                name = scan_subject(detection.get("original_path"))
+                if restored:
+                    reference = hashlib.sha256(str(detection.get("detection_id")).encode()).hexdigest()
+                    pending.append(item("restored:" + reference, "file-review", "INFO",
+                                        "Copy restored for review", name + " is still untrusted. Find the copy in File Security.",
+                                        "files", timeout_ms=30000, scan_subject=name))
+                    continue
+                pending.append(item("vault:" + review["review_ref"], "file-review", "INFO",
+                                    "File quarantined", name + " is isolated. Restore only if you trust it.",
+                                    "files", timeout_ms=45000, scan_subject=name, **review))
+            continue
         if detection.get("allowed_until") and review:
             # Show only a newly issued exception. On a later login, File
             # Security retains the revocation control for the entire lease.
@@ -140,7 +165,7 @@ def build_experience(shell, capsule, devices, usb_error, files, network, operati
                 name = scan_subject(detection.get("original_path"))
                 pending.append(item("exception:" + review["review_ref"], "file-review", "INFO",
                                     "Temporary exception", name + " is allowed for up to 24 hours or until restart.",
-                                    "files", timeout_ms=14000, **review))
+                                    "files", timeout_ms=35000, scan_subject=name, **review))
             continue
         if detection.get("state") not in {"DETECTED", "QUARANTINE_FAILED", "QUARANTINE_PENDING"} or detection.get("allowed_until"): continue
         reference = str(detection.get("detection_id") or detection.get("id") or "")
@@ -149,7 +174,9 @@ def build_experience(shell, capsule, devices, usb_error, files, network, operati
                             [action("open", "Review finding")], scan_status="THREAT", scan_subject=name, notification_title=name, **review))
     scan = files.get("active_scan") or {}
     if scan:
-        activity.append({"id": "scan:" + str(scan.get("operation_id", "active")), "kind": "scan", "icon": "search", "title": "Scanning files", "detail": "View scan progress in Security Center", "route": "files"})
+        inspected = count(scan.get("files_inspected"))
+        scan_detail = f"{inspected:,} files inspected" if inspected is not None else "Scan in progress"
+        activity.append({"id": "scan:" + str(scan.get("operation_id", "active")), "kind": "scan", "icon": "search", "title": "Scanning files", "detail": scan_detail, "route": "files"})
     elif files.get("state") == "UNAVAILABLE":
         pending.append(item("scanner-unavailable", "provider", "WARNING", "File protection unavailable", "Scan status cannot be confirmed.", "files"))
     pending.extend(scan_results(files, now_value))
@@ -170,8 +197,10 @@ def build_experience(shell, capsule, devices, usb_error, files, network, operati
     update = shell.get("update", {})
     if update.get("active") or update.get("phase") == "READY_TO_RESTART":
         progress = update.get('progress')
-        detail = str(progress) + '% completed' if isinstance(progress, (int, float)) else 'Review updates in Security Center'
-        activity.append({"id": "updates", "kind": "update", "icon": "system_update", "title": "Restart required" if update.get("phase") == "READY_TO_RESTART" else "Updating your system", "detail": detail, "route": "updates"})
+        if type(progress) not in (int, float) or not 0 <= progress <= 100:
+            progress = None
+        detail = str(progress) + '% completed' if progress is not None else 'Review updates in Security Center'
+        activity.append({"id": "updates", "kind": "update", "icon": "system_update", "title": "Restart required" if update.get("phase") == "READY_TO_RESTART" else "Updating your system", "detail": detail, "route": "updates", "progress": progress})
     elif update.get("phase") == "FAILED":
         pending.append(item("update-failed", "operation", "WARNING", "Update could not finish", update.get("error") or "Review the update result before retrying.", "updates"))
     for label, value in (("Network protection", opensnitch.get("state")), ("Firewall", shell.get("firewall", {}).get("state")), ("Secure DNS", shell.get("secure_dns", {}).get("state")), ("Privacy profile", shell.get("privacy", {}).get("profile"))):
@@ -187,6 +216,9 @@ def build_experience(shell, capsule, devices, usb_error, files, network, operati
     vpn_state = shell.get("vpn", {}).get("state", "UNAVAILABLE")
     if vpn_state not in {"ACTIVE", "OFF"}:
         vpn_state = "UNAVAILABLE"
+    if vpn_state == "ACTIVE":
+        activity.append({"id": "vpn-link", "kind": "vpn", "icon": "vpn_lock", "route": "network",
+                         "title": "VPN link active", "detail": "Review network protection"})
     details.append({"label": "VPN", "state": vpn_state,
                     "value": {"ACTIVE": "Active", "OFF": "Off"}.get(vpn_state, "Unavailable")})
 

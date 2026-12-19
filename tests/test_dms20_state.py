@@ -17,6 +17,28 @@ migration = importlib.util.module_from_spec(spec)
 loader.exec_module(migration)
 
 class StateMigration(unittest.TestCase):
+    def test_installer_seed_preserves_launcher_on_first_cards_login(self):
+        # DMS treats unversioned settings as current. It won't migrate global logo keys.
+        session = ROOT / 'environment/session'
+        seed = json.loads((session/'dankmaterialshell/settings.json').read_text())
+        experience = json.loads((session/'dms-2.0-defaults/experience.json').read_text())
+        reference = experience['appearance']['barConfigs'][0]['leftWidgets'][0]
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            config = base/'config/dms'
+            config.mkdir(parents=True)
+            settings = config/'settings.json'
+            settings.write_text(json.dumps(seed))
+            for _ in range(2):
+                migration.migrate(config, base/'state/dms', base/'cache/dms', base/'system',
+                                  'v2.2.1-4', experience=experience)
+                launcher = json.loads(settings.read_text())['barConfigs'][0]['leftWidgets'][0]
+                self.assertEqual(launcher, reference)
+                self.assertEqual(launcher['id'], 'launcherButton')
+                self.assertTrue(launcher['enabled'])
+                self.assertEqual(launcher['launcherLogoMode'], 'custom')
+                self.assertEqual(launcher['launcherLogoCustomPath'], '/usr/share/greyward/dms/greyward-symbol.svg')
+
     def test_reference_appearance_seeds_new_accounts_but_preserves_established_layout(self):
         experience = json.loads((ROOT/'environment/session/dms-2.0-defaults/experience.json').read_text(encoding='utf-8'))
         appearance = experience['appearance']
@@ -145,7 +167,7 @@ class StateMigration(unittest.TestCase):
     @unittest.skipUnless(os.name == 'posix' and __import__('shutil').which('jq'), 'native Bash/jq pin fixture')
     def test_session_pin_seed_uses_selected_generation_and_preserves_choices(self):
         import shlex
-        for release, name in (('v1.6.2-26','DankMaterialShell'),('v2.0.0-7','dms'),('v2.0.0-8','dms'),('v2.0.0-19','dms')):
+        for release, name in (('v1.6.2-26','DankMaterialShell'),('v2.0.0-7','dms'),('v2.0.0-8','dms'),('v2.0.0-19','dms'),('v2.2.1-1','dms')):
             with self.subTest(release=release), tempfile.TemporaryDirectory() as directory:
                 base=Path(directory); state=base/'state';(state/name).mkdir(parents=True)
                 selected=base/'selector';selected.write_text(release+'\n')
@@ -160,10 +182,13 @@ class StateMigration(unittest.TestCase):
                 env=dict(os.environ,HOME=str(base),XDG_STATE_HOME=str(state))
                 subprocess.run(['bash',str(script)],env=env,check=True)
                 self.assertEqual(json.loads(target.read_text())['barPinnedApps'],[])
+                target.write_text('{"configVersion":8}')
+                subprocess.run(['bash',str(script)],env=env,check=True)
+                self.assertEqual(json.loads(target.read_text()),{'configVersion':8})
                 target.write_text('{}')
                 subprocess.run(['bash',str(script)],env=env,check=True)
                 expected=['brave-browser','com.raggesilver.BlackBox','io.github.lgse.Strata']
-                if migration.release_line(release)=='2.0':
+                if migration.release_line(release) in ('2.0','2.2'):
                     expected.append('dms_settings')
                 expected.append('io.github.kolunmi.Bazaar')
                 self.assertEqual(json.loads(target.read_text())['barPinnedApps'],expected)

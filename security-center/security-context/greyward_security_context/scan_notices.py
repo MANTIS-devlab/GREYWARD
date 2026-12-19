@@ -83,6 +83,6 @@ def results(files, current=None):
         }.get(status, 'View the result in File security')
         notices.append({'id': 'scan-result:' + reference, 'kind': 'scan-result', 'severity': severity,
             'title': title, 'detail': STYLES[status][1] + ' · ' + name, 'route': 'files',
-            'actions': [{'id': 'open', 'label': 'View scan'}], 'timeout_ms': 8000 if severity == 'INFO' else 12000,
+            'actions': [{'id': 'open', 'label': 'View scan'}], 'timeout_ms': 20000 if severity == 'INFO' else 30000,
             'scan_status': status, 'scan_subject': name, 'notification_title': name, 'scan_caption': caption})
     return notices

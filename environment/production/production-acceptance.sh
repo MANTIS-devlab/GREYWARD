@@ -125,6 +125,18 @@ grep -Fq -- '/usr/local/libexec/greyward-start-dms-greeter' /etc/greetd/config.t
 grep -Fq -- '--shell-dir /usr/share/greyward/dms-greeter-ui' /etc/greetd/config.toml || fail 'greetd is not using the reviewed GREYWARD greeter UI'
 /usr/bin/grep -Fq 'Change username' /usr/share/greyward/dms-greeter-ui/Modules/Greetd/GreeterContent.qml || fail 'greeter username recovery action is missing'
 /usr/libexec/greyward-dms-verify >/dev/null || fail 'Selected DMS runtime or tested tuple is invalid'
+if [[ "$(rpm -q --qf '%{RELEASE}' greyward-dms)" == *.fc45 ]]; then
+  grep -Fxq 'ExecStartPre=/usr/local/libexec/greyward-desktop-defaults' \
+    /usr/lib/systemd/user/greyward-desktop-icons.service.d/10-default-shortcuts.conf || fail 'Desktop shortcut initialization is missing'
+  rpm -q greyward-dms-cards >/dev/null || fail 'Ordinary desktop package is missing'
+  /usr/libexec/greyward-dms-cards-verify >/dev/null || fail 'Dux desktop verification failed'
+  auth_source=$(/usr/libexec/greyward-dms-cards-verify --authentication) || fail 'Protected source verification failed'
+  test "$auth_source" = "$(/usr/libexec/greyward-dms-verify)" || fail 'Mismatched authentication runtime'
+  for unit in greyward-dms greyward-desktop-icons greyward-security-context-user; do
+    template="/usr/share/greyward/dms-cards/$unit.conf"
+    test -s "$template" && test "/etc/systemd/user/$unit.service.d/05-greyward-desktop.conf" -ef "$template" || fail "Inactive desktop selection for $unit"
+  done
+fi
 test "$(rpm -qf --qf '%{NAME}' /usr/bin/dms)" = greyward-dms || fail 'DMS backend is not package-owned'
 test -s /etc/greetd/config.toml || fail 'greetd configuration is missing'
 test -s /etc/greyward/keyboard.json || fail 'Anaconda-selected GREYWARD keyboard settings are missing'

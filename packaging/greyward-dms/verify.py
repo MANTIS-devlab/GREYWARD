@@ -22,9 +22,50 @@ def trusted(path, checked=None):
             checked.add(item)
 
 
+QT_RUNTIME = frozenset(('qt6-qtbase', 'qt6-qtbase-gui', 'qt6-qtdeclarative',
+                        'qt6-qtwayland', 'qt6-qtshadertools'))
+AUTH_SOURCE = 'v2.0.0-14'
+
+
+def verify_authentication_source(base, receipt, checked):
+    """The protected loader still consumes only the separately pinned QS closure."""
+    root = base / AUTH_SOURCE
+    manifest = root / 'release.json'
+    trusted(manifest, checked)
+    data = manifest.read_bytes()
+    if hashlib.sha256(data).hexdigest() != receipt.get('authenticationReceiptSha256'):
+        raise ValueError('Authentication release digest mismatch')
+    auth = json.loads(data)
+    if (auth.get('releaseId') != AUTH_SOURCE or auth.get('schema') != 'greyward.dms-release/v1'
+            or auth.get('dms', {}).get('tag') != 'v2.0.0'
+            or not auth.get('shellFiles')
+            or any(auth['compatibility'].get(k) != receipt['compatibility'].get(k)
+                   for k in ('quickshell', 'labwc', 'uwsm', 'greeter'))):
+        raise ValueError('Incompatible protected shell')
+    verify_inventory(root, auth, checked)
+    return root
+
+
+def verify_inventory(root, receipt, checked):
+    trusted(root / 'shell', checked)
+    files = receipt['shellFiles']
+    paths = list((root / 'shell').rglob('*'))
+    if (any(p.is_symlink() for p in paths)
+            or {p.relative_to(root / 'shell').as_posix() for p in paths if p.is_file()} != set(files)):
+        raise ValueError('DMS shell file inventory mismatch')
+    for name, digest in {**{'shell/' + k: v for k, v in files.items()}, 'bin/dms': receipt['binarySha256']}.items():
+        path = root / name
+        if '..' in Path(name).parts or Path(name).is_absolute():
+            raise ValueError('Unsafe runtime receipt')
+        trusted(path, checked)
+        with path.open('rb') as stream:
+            if hashlib.file_digest(stream, 'sha256').hexdigest() != digest:
+                raise ValueError(f'DMS installed digest mismatch: {name}')
+
+
 def verify(selector=Path('/etc/greyward/dms-release'), base=Path('/usr/lib/greyward/dms'), full=True, constraints=False,
            approval_helper=Path('/usr/libexec/greyward-usbguard-approval'),
-           auth_approval_helper=Path('/usr/libexec/greyward-usbguard-auth-approval')):
+           auth_approval_helper=Path('/usr/libexec/greyward-usbguard-auth-approval'), authentication=False):
     # Each immutable root-owned ancestor is checked once per invocation. Leaves
     # are still checked before every read; never cache trust across invocations.
     checked = set()
@@ -41,7 +82,8 @@ def verify(selector=Path('/etc/greyward/dms-release'), base=Path('/usr/lib/greyw
     # Explicit experimental receipts must never become a runtime merely because
     # a build completed. Legacy validated receipts predate this field.
     activation = receipt.get('activation')
-    if 'activation' in receipt and (not isinstance(activation, dict)
+    dux = release_id.startswith('v2.2.1-')
+    if (dux or 'activation' in receipt) and (not isinstance(activation, dict)
                                    or activation.get('eligible') is not True
                                    or activation.get('pending') != []):
         raise ValueError('DMS candidate is not activation eligible')
@@ -56,6 +98,14 @@ def verify(selector=Path('/etc/greyward/dms-release'), base=Path('/usr/lib/greyw
     packages = {'dms-greeter' if key == 'greeter' else key: value
                 for key, value in receipt['compatibility'].items()
                 if key in {'quickshell', 'labwc', 'uwsm', 'greeter'}}
+    if dux:
+        if (receipt.get('dms', {}).get('tag') != 'v2.2.1' or
+                receipt['dms'].get('apiVersion') != 47 or
+                receipt['dms'].get('settingsConfigVersion') != 52 or
+                set(packages) != {'quickshell', 'labwc', 'uwsm', 'dms-greeter'} or
+                not QT_RUNTIME <= set(receipt['compatibility'])):
+            raise ValueError('Incomplete Dux runtime tuple')
+        packages.update({k: receipt['compatibility'][k] for k in QT_RUNTIME})
     if constraints:
         # Share the selected root-owned receipt with both update preparation
         # and the read-only Update Center. Never accept user-supplied exclusions.
@@ -74,20 +124,22 @@ def verify(selector=Path('/etc/greyward/dms-release'), base=Path('/usr/lib/greyw
         # IPC reaches the already verified running shell. Recheck selection,
         # ownership and tuple without rehashing the entire UI for every click.
         return root
-    files = dict(receipt['shellFiles'])
-    expected = {name for name in files}
-    actual = {p.relative_to(root / 'shell').as_posix() for p in (root / 'shell').rglob('*') if p.is_file()}
-    if actual != expected:
-        raise ValueError('DMS shell file inventory mismatch')
-    for name, digest in {**{'shell/' + k: v for k, v in files.items()}, 'bin/dms': receipt['binarySha256']}.items():
-        path = root / name
-        if '..' in Path(name).parts or Path(name).is_absolute():
-            raise ValueError('Unsafe runtime receipt')
-        trusted(path, checked)
-        with path.open('rb') as stream:
-            actual_digest = hashlib.file_digest(stream, 'sha256').hexdigest()
-        if actual_digest != digest:
-            raise ValueError(f'DMS installed digest mismatch: {name}')
+    verify_inventory(root, receipt, checked)
+    if dux:
+        for path, key in [(root / 'bin/libdux-qt-runtime.so.0', 'runtimeSha256'),
+                          (Path('/usr/share/dms/cli-policy.json'), 'policySha256')]:
+            trusted(path, checked)
+            with path.open('rb') as stream:
+                if hashlib.file_digest(stream, 'sha256').hexdigest() != receipt[key]:
+                    raise ValueError('Dux runtime or policy mismatch')
+        if os.path.lexists('/etc/dms/cli-policy.json'):
+            raise ValueError('Unreviewed desktop policy override')
+        plugins_root = Path('/etc/xdg/quickshell/dms-plugins')
+        entries = list(plugins_root.rglob('*'))
+        if (not receipt['firstPartyFiles'] or any(p.is_symlink() for p in entries)
+                or {p.relative_to(plugins_root).as_posix() for p in entries if p.is_file()}
+                != set(receipt['firstPartyFiles'])):
+            raise ValueError('Unreviewed system plugin inventory')
     trusted(approval_helper, checked)
     with approval_helper.open('rb') as stream:
         actual_digest = hashlib.file_digest(stream, 'sha256').hexdigest()
@@ -114,17 +166,19 @@ def verify(selector=Path('/etc/greyward/dms-release'), base=Path('/usr/lib/greyw
             actual_digest = hashlib.file_digest(stream, 'sha256').hexdigest()
         if actual_digest != digest:
             raise ValueError(f'DMS first-party plugin mismatch: {name}')
+    if dux and authentication:
+        return verify_authentication_source(base, receipt, checked)
     return root
 
 
 if __name__ == '__main__':
     try:
-        if sys.argv[1:] not in ([], ['--selection-only'], ['--constraints']):
-            raise ValueError('Usage: greyward-dms-verify [--selection-only|--constraints]')
+        if sys.argv[1:] not in ([], ['--selection-only'], ['--constraints'], ['--authentication']):
+            raise ValueError('Usage: greyward-dms-verify [--selection-only|--constraints|--authentication]')
         if sys.argv[1:] == ['--constraints']:
             print(json.dumps(verify(full=False, constraints=True), sort_keys=True))
         else:
-            print(verify(full=not sys.argv[1:]))
+            print(verify(full=sys.argv[1:] != ['--selection-only'], authentication=sys.argv[1:] == ['--authentication']))
     except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as error:
         print(str(error), file=sys.stderr)
         sys.exit(1)

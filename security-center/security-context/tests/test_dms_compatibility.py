@@ -15,6 +15,16 @@ class DesktopCompatibilityTests(unittest.TestCase):
             self.assertEqual(policy.dnf_options(), ['--exclude=dms-greeter,labwc,quickshell,uwsm'])
             self.assertEqual(run.call_args.args[0], [str(policy.VERIFIER), '--constraints'])
 
+    def test_dux_requires_both_the_protected_and_complete_private_qt_tuple(self):
+        values = {name: '1.2.3-4.fc45' for name in policy.DUX_NAMES}
+        result = subprocess.CompletedProcess([], 0, json.dumps(values), '')
+        with patch.object(policy.Path, 'lstat'), patch.object(policy.subprocess, 'run', return_value=result):
+            self.assertEqual(policy.constraints(), values)
+            for name in values:
+                result.stdout = json.dumps({k:v for k,v in values.items() if k != name})
+                with self.assertRaises(ValueError):
+                    policy.dnf_options()
+
     def test_unavailable_or_tampered_policy_is_never_silently_ignored(self):
         with patch.object(policy.Path, 'lstat'), patch.object(policy.subprocess, 'run', side_effect=FileNotFoundError):
             with self.assertRaises(OSError): policy.dnf_options()

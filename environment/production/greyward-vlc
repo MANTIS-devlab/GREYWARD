@@ -33,9 +33,11 @@ def play(args):
                 try:
                     env = dict(os.environ, DISPLAY=display, XAUTHORITY=str(auth), QT_QPA_PLATFORM='xcb')
                     env.pop('WAYLAND_DISPLAY', None)
+                    # VLC's native readers preserve embedded subtitle types that
+                    # the generic avformat demuxer can report as unknown.
                     return subprocess.call(['/usr/bin/vlc', '--no-qt-system-tray', '--no-qt-privacy-ask',
                                             '--no-metadata-network-access',
-                                            '--demux=avformat,any', '--vout=xcb_x11', *args], env=env)
+                                            '--vout=xcb_x11', *args], env=env)
                 finally:
                     if server.poll() is None:
                         server.terminate()

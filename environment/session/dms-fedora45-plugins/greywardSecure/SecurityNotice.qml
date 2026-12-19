@@ -19,16 +19,50 @@ Rectangle {
     readonly property string channel: entry.kind ?? ""
     readonly property bool decision: entry.severity === "ACTION"
     readonly property bool caution: entry.severity === "WARNING"
-    readonly property color ink: alert || clean || caution ? Palette.color(alert ? "critical" : clean ? "positive" : "warning", light) : light ? "#14667D" : "#8ADFE8"
-    readonly property color paper: light ? "#F4F7FA" : "#10171F"
-    readonly property color primary: light ? "#112636" : "#F2F7FC"
-    readonly property color secondary: light ? "#435869" : "#B2C2D0"
+    readonly property color ink: alert || clean || caution ? Palette.color(alert ? "critical" : clean ? "positive" : "warning", light) : light ? "#344856" : "#D0DCE2"
+    readonly property color paper: light ? "#F6F6F5" : "#1C1E20"
+    readonly property color primary: light ? "#17191C" : "#F6F6F4"
+    readonly property color secondary: light ? "#485156" : "#C0C5C9"
+    readonly property bool french: Qt.locale().name.startsWith("fr")
+    function local(en, fr) { return french ? fr : en; }
+    // Only localize facts the provider explicitly categorized. Never rewrite a
+    // device name, a finding, an error message or an arbitrary upstream title.
+    readonly property var fileText: {
+        if (!french || !entry.scan_subject) return null;
+        const name = entry.scan_subject;
+        if (channel === "malware" && entry.scan_status === "THREAT")
+            return ["Menace détectée", name + " nécessite un examen dans Sécurité des fichiers."];
+        if (channel !== "file-review") return null;
+        switch (String(entry.id).split(":")[0]) {
+        case "vault": return ["Fichier en quarantaine", name + " est isolé. Ne restaurez ce fichier que si vous lui faites confiance."];
+        case "restored": return ["Copie restaurée pour examen", name + " reste non fiable. Retrouvez la copie dans Sécurité des fichiers."];
+        case "exception": return ["Exception temporaire", name + " est autorisé pendant 24 h au maximum, jusqu’au prochain redémarrage."];
+        }
+        return null;
+    }
+    readonly property var sensorText: {
+        if (!french || channel !== "sensor-start" || !["camera","microphone"].includes(entry.sensor)) return null;
+        const app = entry.application && entry.application !== "Unidentified application" ? entry.application : "Une application";
+        return entry.sensor === "camera" ? ["Caméra activée", app + " utilise votre caméra."] :
+                                          ["Microphone activé", app + " utilise votre microphone."];
+    }
+    readonly property var localized: fileText ?? sensorText
+    readonly property var labels: ({
+        dismiss_incident:local("Dismiss","Fermer"), scan_options:local("Scan…","Analyser…"),
+        open:local("Review", "Examiner"), cancel:local("Cancel","Annuler"),
+        trust_once:local("Trust once","Autoriser une fois"), trust_always:local("Trust always","Toujours autoriser"),
+        allow_day:local("Allow for 24 h","Autoriser 24 h"), quarantine:local("Quarantine","Isoler"),
+        scan_system:local("Scan system","Analyser le système"), restore:local("Restore for review","Restaurer pour examen"),
+        revoke:local("Undo exception","Retirer l’exception"), clear_clipboard:local("Clear clipboard","Vider le presse-papiers")
+    })
     readonly property string section: ({
-        "usb":qsTr("Device access"), "malware":qsTr("File security"), "scan-result":qsTr("File scan"),
-        "file-review":qsTr("File security"), "application-security":qsTr("App protection"),
-        "network":qsTr("Network"), "behavioral":qsTr("Threat analysis"), "clipboard":qsTr("Privacy"),
-        "update-notice":qsTr("Updates"), "sensor-start":qsTr("Privacy"), "recovery":qsTr("Recovery")
-    })[channel] ?? qsTr("Protection")
+        usb:local("Device access","Périphériques"), malware:local("File security","Fichiers"),
+        "scan-result":local("File scan","Analyse"), "file-review":local("File security","Fichiers"),
+        "application-security":local("App protection","Applications"), network:local("Network","Réseau"),
+        behavioral:local("Threat analysis","Menaces"), clipboard:local("Privacy","Confidentialité"),
+        "update-notice":local("Updates","Mises à jour"), "sensor-start":local("Privacy","Confidentialité"),
+        recovery:local("Recovery","Récupération")
+    })[channel] ?? "Protection"
     readonly property string glyph: ({
         "usb":"usb", "malware":"bug_report", "file-review":"policy", "scan-result":clean ? "verified" : "document_scanner",
         "behavioral":"radar", "network":"lan", "application-security":"lock", "clipboard":"content_paste",
@@ -44,21 +78,27 @@ Rectangle {
     }
     readonly property bool reviewing: ["PENDING", "VERIFYING", "INDETERMINATE"].includes(entry.operation)
     readonly property bool eligible: fresh && !entry.stale && !reviewing
+    readonly property bool incident: channel === "behavioral" && !!provider?.incidentKey?.(entry)
     readonly property var actions: {
+        if (incident) return [{id:"open"}, {id:"scan_options"}, {id:"dismiss_incident"}];
         const list = eligible ? (entry.responses ?? []).concat(entry.actions ?? []).filter(a => a.id !== "dismiss") : [];
         if (entry.route && !list.some(a => a.id === "open")) list.push({id:"open", label:qsTr("Review")});
         return list;
     }
     readonly property var confirmationText: ({
-        "allow_day":qsTr("Allow these exact file contents for up to 24 hours, or until restart. Only continue if you trust this file."),
-        "quarantine":qsTr("Move the detected file into isolation? You can review it in File Security."),
-        "trust_always":qsTr("Remember this device and allow all its interfaces on future connections?"),
-        "trust_once":qsTr("Allow all interfaces of this device for this connection?")
+        allow_day:local("Allow only these exact contents for 24 hours or until restart? A changed file will need a new review.","Autoriser ce contenu exact pendant 24 h ou jusqu’au redémarrage ? Toute modification exigera un nouvel examen."),
+        quarantine:local("Remove the original and keep a protected copy in quarantine?","Retirer le fichier d’origine et garder une copie en quarantaine ?"),
+        restore:local("This file may still be dangerous. Create a separate copy for review without opening or trusting it?","Ce fichier peut rester dangereux. Créer une copie séparée sans l’ouvrir ni l’autoriser ?"),
+        scan_system:local("Scan local system files now? This can take some time.","Analyser les fichiers du système maintenant ? Cette opération peut prendre du temps."),
+        trust_always:local("Allow every interface of this device now and on future connections?","Autoriser toutes les interfaces de ce périphérique maintenant et à chaque connexion ?"),
+        trust_once:local("Allow every interface of this device until it disconnects?","Autoriser toutes les interfaces de ce périphérique jusqu’à sa déconnexion ?")
     })
     function submit(action) {
         confirming = null;
-        provider?.runAction(entry, action);
-        if (action.id === "open" && popup) closeRequested();
+        const client = provider, item = entry;
+        // Closing the native popup may unload this delegate synchronously.
+        if (popup && ["open","scan_options","dismiss_incident"].includes(action.id)) closeRequested();
+        client?.runAction(item, action);
     }
     property var confirming: null
     readonly property string identity: JSON.stringify([entry.id, entry.connection_ref, entry.review_ref, entry.actions, entry.responses])
@@ -66,27 +106,26 @@ Rectangle {
     onEligibleChanged: if (!eligible) confirming = null
     readonly property string feedback: provider?.actionTarget === entry.id ? provider?.actionMessage ?? "" : ""
     readonly property bool motion: !Theme.springMotionDisabled && Theme.notificationAnimationBaseDuration > 0
-    readonly property int inset: popup ? 20 : 15
-    radius: popup ? 20 : 15
+    readonly property int inset: popup ? 18 : 14
+    radius: popup ? 15 : 12
     color: paper
-    border.color: Qt.alpha(ink, .36)
+    border.color: Qt.alpha(primary, .18)
     implicitHeight: body.implicitHeight + 2 * inset
     Accessible.role: Accessible.Grouping
     Accessible.name: section + ". " + (entry.title || "")
     Timer { id: guard; interval: 450 }
-    Timer { id: expiry; interval: 15000; onTriggered: notice.confirming = null }
+    // The provider lease, not an arbitrary reading timer, invalidates decisions.
+    HoverHandler { id: hover }
+    readonly property bool interacting: hover.hovered || confirming !== null ||
+        (provider?.actionPending && provider.actionTarget === entry.id) || commands.activeFocus
     Rectangle {
         anchors.fill: parent; anchors.margins: 1; radius: parent.radius
         gradient: Gradient {
-            orientation: Gradient.Horizontal
-            GradientStop { position: 0; color: Qt.alpha(notice.ink, .10) }
-            GradientStop { position: .72; color: Qt.alpha(notice.ink, .012) }
+            GradientStop { position: 0; color: Qt.alpha(notice.primary, notice.light ? .028 : .071) }
+            GradientStop { position: .57; color: Qt.alpha(notice.primary, .013) }
+            GradientStop { position: 1; color: Qt.alpha(notice.primary, .005) }
         }
-    }
-    Rectangle {
-        x: notice.inset; y: 1; width: Math.min(94, parent.width * .28); height: 2; radius: 1; color: notice.ink
-        transformOrigin: Item.Left
-        NumberAnimation on scale { running: notice.popup && notice.motion; from: .1; to: 1; duration: 300; easing.type: Easing.OutCubic }
+        border.color: Qt.alpha(notice.primary, .045)
     }
     component Label: Text {
         color: notice.primary; font.family: Theme.fontFamily; textFormat: Text.PlainText
@@ -100,9 +139,9 @@ Rectangle {
         signal activated()
         implicitHeight: closeButton ? 26 : Math.max(36, caption.implicitHeight + 14)
         implicitWidth: closeButton ? 26 : Math.min(commands.width, caption.implicitWidth + 26)
-        radius: closeButton ? 13 : 10
-        color: highlight ? notice.ink : Qt.alpha(notice.ink, hit.containsMouse ? .18 : .065)
-        border.color: activeFocus ? notice.primary : Qt.alpha(notice.ink, hit.containsMouse ? .65 : .24)
+        radius: closeButton ? 13 : 7
+        color: highlight ? (hit.containsMouse ? notice.primary : notice.ink) : Qt.alpha(notice.primary, hit.containsMouse ? .14 : closeButton ? 0 : .055)
+        border.color: activeFocus ? notice.primary : Qt.alpha(notice.primary, hit.containsMouse ? .42 : closeButton ? 0 : .15)
         border.width: activeFocus ? 2 : 1
         opacity: !enabled ? .48 : hit.pressed ? .68 : 1
         scale: hit.pressed && notice.motion ? .97 : 1
@@ -111,8 +150,8 @@ Rectangle {
         activeFocusOnTab: true
         Accessible.role: Accessible.Button; Accessible.name: label
         Accessible.onPressAction: if (enabled) activated()
-        Keys.onReturnPressed: activated()
-        Keys.onSpacePressed: activated()
+        Keys.onReturnPressed: event => { if (!event.isAutoRepeat) activated(); }
+        Keys.onSpacePressed: event => { if (!event.isAutoRepeat) activated(); }
         Text {
             id: caption
             visible: !parent.closeButton; anchors.centerIn: parent
@@ -126,56 +165,67 @@ Rectangle {
     }
     ColumnLayout {
         id: body
-        width: parent.width - notice.inset * 2
-        x: notice.inset; y: notice.inset; spacing: 12
+        width: Math.max(1,parent.width - notice.inset * 2)
+        x: notice.inset; y: notice.inset; spacing: 11
         RowLayout {
-            Layout.fillWidth: true; spacing: 9
-            Image { source: "file:///usr/share/icons/hicolor/scalable/apps/greyward-security-status.svg"; sourceSize: Qt.size(44,44); Layout.preferredWidth: 20; Layout.preferredHeight: 20 }
+            Layout.fillWidth: true; spacing: 8
+            Image { source: "file:///usr/share/icons/hicolor/scalable/apps/greyward-security-status.svg"; sourceSize: Qt.size(44,44); Layout.preferredWidth: 18; Layout.preferredHeight: 18 }
             Label {
-                text: "GREYWARD   /   " + notice.section.toUpperCase()
-                color: notice.ink; font.weight: Font.Bold; font.letterSpacing: 1.15; font.pixelSize: 11
+                text: "GREYWARD"; color: notice.primary; font.weight: Font.DemiBold
+                font.letterSpacing: 1; font.pixelSize: 11; Layout.fillWidth: false
             }
-            Command { closeButton: true; label: qsTr("Dismiss notification"); visible: notice.popup; onActivated: notice.closeRequested() }
+            Rectangle { width: 1; height: 12; color: Qt.alpha(notice.primary,.20) }
+            Label { text: notice.section; font.pixelSize: 13; color: notice.secondary }
+            Command {
+                closeButton: true; label: notice.local("Dismiss notification","Fermer la notification")
+                visible: notice.popup
+                onActivated: {
+                    if (notice.incident) notice.submit({id:"dismiss_incident"});
+                    else notice.closeRequested();
+                }
+            }
         }
         RowLayout {
-            Layout.fillWidth: true; spacing: 16
-            Rectangle {
-                Layout.preferredWidth: notice.popup ? 62 : 48; Layout.preferredHeight: Layout.preferredWidth
-                visible: body.width >= 290
-                Layout.alignment: Qt.AlignTop
-                radius: 16; color: Qt.alpha(notice.ink, .09); border.color: Qt.alpha(notice.ink, .24)
+            Layout.fillWidth: true; spacing: 14
+            Item {
+                Layout.preferredWidth: notice.popup ? 42 : 34; Layout.preferredHeight: Layout.preferredWidth
+                visible: body.width >= 278; Layout.alignment: Qt.AlignTop
                 Image {
-                    id: emblem; anchors.centerIn: parent
-                    width: parent.width * .75; height: width; fillMode: Image.PreserveAspectFit
-                    sourceSize: Qt.size(96,96)
-                    source: notice.applicationIcon || (notice.entry.scan_status ? "file:///usr/share/greyward-security-center/scan-notifications/greyward-scan-" + (notice.clean ? "clean" : notice.alert ? "threat" : notice.caution ? "review" : "neutral") + ".svg" : "")
+                    id: emblem; anchors.fill: parent; fillMode: Image.PreserveAspectFit
+                    sourceSize: Qt.size(96,96); source: notice.applicationIcon
                 }
-                DIcon { anchors.centerIn: parent; visible: emblem.status !== Image.Ready; name: notice.glyph; size: 32; color: notice.ink }
+                DIcon { anchors.centerIn: parent; visible: emblem.status !== Image.Ready; name: notice.glyph; size: 31; color: notice.ink }
                 Rectangle {
-                    visible: notice.applicationIcon !== "" && emblem.status === Image.Ready
-                    anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.margins: -5
-                    width: 25; height: 25; radius: 13; color: notice.ink; border.color: notice.paper; border.width: 2
-                    DIcon { anchors.centerIn: parent; name: notice.glyph; color: notice.paper; size: 15 }
+                    visible: emblem.status === Image.Ready
+                    anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.margins: -4
+                    width: 21; height: 21; radius: 11; color: notice.paper; border.color: Qt.alpha(notice.primary,.24)
+                    DIcon { anchors.centerIn: parent; name: notice.glyph; color: notice.ink; size: 14 }
                 }
+                scale: hover.hovered ? 1.035 : 1
+                Behavior on scale { enabled: notice.motion; NumberAnimation { duration: 155; easing.type: Easing.OutCubic } }
             }
             ColumnLayout {
                 Layout.fillWidth: true; spacing: 4
                 Label {
-                    visible: text !== ""; font.pixelSize: 11; font.letterSpacing: 1; font.weight: Font.Bold; color: notice.ink
-                    text: !notice.fresh || notice.entry.stale ? qsTr("CHECK STATUS") : notice.alert ? qsTr("CRITICAL") : notice.reviewing ? qsTr("VERIFYING") : notice.decision ? qsTr("DECISION REQUIRED") : notice.caution ? qsTr("ATTENTION") : ""
+                    visible: text !== ""; font.pixelSize: 12; font.weight: Font.DemiBold; color: notice.ink
+                    text: !notice.fresh || notice.entry.stale ? notice.local("Status unverified","État non vérifié")
+                          : notice.reviewing ? notice.local("Checking…","Vérification…")
+                          : notice.alert ? notice.local("Critical","Critique")
+                          : notice.decision ? notice.local("Decision required","Décision requise") : ""
                 }
                 Label {
-                    text: notice.entry.title ?? ""; font.pixelSize: notice.popup ? 21 : 17
+                    text: notice.localized?.[0] ?? notice.entry.title ?? ""; font.pixelSize: notice.popup ? 18 : 16
                     font.weight: Font.DemiBold; maximumLineCount: 3; elide: Text.ElideRight
                 }
-                Label { text: notice.entry.detail ?? ""; color: notice.secondary; lineHeight: 1.15 }
+                Label { text: notice.localized?.[1] ?? notice.entry.detail ?? ""; color: notice.secondary; lineHeight: 1.14 }
                 Label { visible: text !== ""; text: notice.entry.finding ?? ""; color: notice.ink; font.pixelSize: 12 }
             }
         }
         Label {
-            visible: text !== ""; color: notice.secondary
+            visible: text !== ""; color: notice.primary
             text: notice.confirming ? notice.confirmationText[notice.confirming.id] : notice.popup ? notice.feedback : ""
         }
+        Rectangle { Layout.fillWidth: true; height: 1; color: Qt.alpha(notice.primary, .10); visible: commands.visible }
         Flow {
             id: commands; Layout.fillWidth: true; Layout.preferredHeight: implicitHeight
             spacing: 8; visible: notice.actions.length > 0
@@ -184,14 +234,14 @@ Rectangle {
                 Command {
                     required property var modelData
                     required property int index
-                    label: notice.confirming && index === 1 ? qsTr("Confirm") : modelData.label
-                    highlight: index === 0 && !["allow_day","trust_always"].includes(modelData.id)
-                    enabled: ["open","cancel"].includes(modelData.id) || (notice.eligible && !guard.running && !(notice.provider?.actionPending ?? true))
+                    label: notice.confirming && index === 1 ? notice.local("Confirm","Confirmer") : notice.labels[modelData.id] ?? modelData.label
+                    highlight: notice.confirming ? index === 1 : (modelData.id === "quarantine" || (modelData.id === "open" && !notice.alert))
+                    enabled: ["open","cancel","scan_options","dismiss_incident"].includes(modelData.id) || (notice.eligible && !guard.running && !(notice.provider?.actionPending ?? true))
                     onActivated: {
                         const action = modelData;
                         if (action.id === "cancel") { notice.confirming = null; return; }
                         if (!notice.confirming && notice.confirmationText[action.id]) {
-                            guard.restart(); expiry.restart(); notice.confirming = action; return;
+                            guard.restart(); notice.confirming = action; return;
                         }
                         notice.submit(action);
                     }

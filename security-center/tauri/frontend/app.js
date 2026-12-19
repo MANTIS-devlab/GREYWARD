@@ -339,14 +339,27 @@ function showPageFinder() {
   const fold = value => value.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
   const routes = [...primaryNav.map(([id, label, glyph]) => [normalizePage(id), id === "system" ? "route.evidence" : label, glyph]),
     ["devices","workspace.devices","devices"], ["network-rules","network.rules.title","network"], ["threats","network.threats","shield"]];
+  // Destinations only. The finder never executes a security operation.
+  const jumps = [
+    ["inspect", "file.tools.title", "file", "files", "#safe-open-path"],
+    ["detections", "jump.vault", "shield", "files", "#file-findings > details"],
+    ["permissions", "guard.flatpak.title", "applications", "applications", ".guard-provider-permissions"],
+    ["locks", "locks.title", "lock", "protected-data", ".folder-locks"],
+    ["sensors", "privacy.notifications.title", "privacy", "privacy", ".sensor-preference"],
+    ["profile", "design.privacy.choose", "network", "privacy", ".privacy-profile"],
+    ["data", "jump.data", "export", "privacy", ".privacy-contract"],
+    ["tpm", "jump.tpm", "system", "devices", "#tpm-guide-title"],
+    ["backup", "backup.panel.title", "recovery", "recovery", ".recovery-v1-panel:last-child"],
+  ];
   function filter() {
-    const keys = fold(input.value).trim().split(/\s+/);
-    const matches = routes.filter(([id, key]) => {
-      const corpus = fold([t(key), id, t("find." + id)].join(" "));
+    const query = fold(input.value).trim();
+    const keys = query.split(/\s+/);
+    const matches = (query ? [...jumps, ...routes] : routes).filter(([id, key, , parent]) => {
+      const corpus = fold([copy(key), id, t("find." + id), parent && pageName(parent)].join(" "));
       return keys.every(term => corpus.includes(term));
     });
-    list.innerHTML = matches.map(([id,key,glyph]) => `<button value="${id}" type="button">
-      ${icon(glyph)}<span>${esc(t(key))}</span>${icon("arrow")}</button>`).join("");
+    list.innerHTML = matches.map(([id,key,glyph,parent]) => `<button value="${id}" type="button">
+      ${icon(glyph)}<span>${esc(copy(key))}</span>${parent ? `<small>${esc(pageName(parent))}</small>` : ""}${icon("arrow")}</button>`).join("");
     list.scrollTop = 0;
     dialog.querySelector('[role="status"]').textContent = matches.length ? t("find.count", {count:matches.length}) : t("find.empty");
   }
@@ -372,7 +385,9 @@ function showPageFinder() {
   dialog.onclose = () => {
     const target = dialog.returnValue;
     dialog.remove();
-    if (target && routes.some(([id]) => id === target)) void loadPage(target);
+    const jump = jumps.find(([id]) => id === target);
+    if (jump) void loadPage(jump[3], {focusTarget:jump[4]});
+    else if (target && routes.some(([id]) => id === target)) void loadPage(target);
   };
   filter();
   document.body.append(dialog);
@@ -1449,6 +1464,32 @@ function applicationAccessLabel(value) {
   };
   return copy(labels[String(value || "SCOPED").toUpperCase()] || "applications.access.scoped");
 }
+function bindPermissionsFilter() {
+  const panel = app.querySelector("[data-provider-inventory]");
+  const input = panel?.querySelector("[data-permission-search]");
+  if (!input) return;
+  const toggle = panel.querySelector("[data-permission-review]");
+  const output = panel.querySelector("[data-permission-count]");
+  const rows = [...panel.querySelectorAll(".application-inventory-row")];
+  const fold = value => value.normalize("NFD").replace(/\p{M}/gu, "").toLocaleLowerCase();
+  const labels = rows.map(row => fold(row.textContent));
+  const apply = () => {
+    const terms = fold(input.value).trim().split(/\s+/);
+    let count = 0;
+    rows.forEach((row, i) => {
+      row.hidden = (toggle.checked && row.dataset.review !== "true") || !terms.every(term => labels[i].includes(term));
+      if (!row.hidden) count++;
+    });
+    const narrowed = toggle.checked || input.value.trim() !== "";
+    panel.querySelector("[data-permission-heading]").hidden = narrowed;
+    output.textContent = narrowed ? (count ? copy("permissions.count", {count,total:rows.length}) : copy("permissions.empty")) : "";
+  };
+  input.oninput = toggle.onchange = apply;
+  panel.querySelector("[data-permission-clear]").onclick = () => {
+    input.value = ""; toggle.checked = false; apply(); input.focus();
+  };
+  apply();
+}
 function applicationsMarkup(data) {
   const rows = [...(data.apps || [])].sort((a, b) => Number(b.access_state === "REVIEW_NEEDED") - Number(a.access_state === "REVIEW_NEEDED"));
   const total = Number(data.inventory_total ?? rows.length);
@@ -1468,7 +1509,7 @@ function applicationsMarkup(data) {
     const reviewCopy = review.length ? copy("applications.review.copy", {access: review.join(", ")}) : reportedCategories ? copy("applications.scoped.copy") : copy("applications.access.unavailableCopy");
     const needsReview = item.access_state === "REVIEW_NEEDED";
     const stateCopy = needsReview ? copy("state.reviewNeeded") : reportedCategories ? copy("state.scoped") : copy("state.unavailable");
-    return `<article class="inventory-row application-inventory-row" data-view-key="${esc(`${reference || item.name}:${technical.scope || ""}:${commit}`)}"><div><strong>${esc(item.name || copy("applications.unnamed"))}</strong><span>${esc(access)}</span><small>${esc(reviewCopy)}</small></div><span class="${needsReview ? "risk-label" : reportedCategories ? "safe-label" : "risk-label"}">${esc(stateCopy)}</span>${technicalDisclosure(copy("ui.technical"), "", detail)}</article>`;
+    return `<article class="inventory-row application-inventory-row" data-review="${needsReview}" data-view-key="${esc(`${reference || item.name}:${technical.scope || ""}:${commit}`)}"><div><strong>${esc(item.name || copy("applications.unnamed"))}</strong><span>${esc(access)}</span><small>${esc(reviewCopy)}</small></div><span class="${needsReview ? "risk-label" : reportedCategories ? "safe-label" : "risk-label"}">${esc(stateCopy)}</span>${technicalDisclosure(copy("ui.technical"), "", detail)}</article>`;
   }).join("")}</div>` : emptyState(
     inventoryState === "PARTIAL" ? copy("applications.partial.title") : inventoryState === "UNAVAILABLE" ? copy("applications.unavailable.title") : copy("applications.empty.title"),
     inventoryState === "PARTIAL" ? copy("applications.partial.copy") : inventoryState === "UNAVAILABLE" ? copy("applications.unavailable.copy") : copy("applications.empty.copy"),
@@ -1476,7 +1517,12 @@ function applicationsMarkup(data) {
   );
   const countLabel = inventoryState === "PARTIAL" ? copy("applications.inventory.partialCount", {shown}) : copy("applications.inventory.count", {shown, total});
   const reviewCopy = inventoryState === "PARTIAL" ? copy("applications.inventory.partialReview", {count: reviewNeeded}) : copy("applications.inventory.review", {count: reviewNeeded});
-  return `<section class="plain-section inventory-section"><div class="section-heading"><div><h3>${esc(countLabel)}</h3><p>${esc(reviewCopy)}</p></div></div>${inventory}</section>${technicalDisclosure(copy("design.applications.runtime"), "", `<div class="two-column">${plainSection(copy("applications.isolation.eyebrow"), copy("applications.isolation.title"), data.overview || [], "applications")}${plainSection(copy("applications.integration.eyebrow"), copy("applications.integration.title"), data.portal || [], "shield")}</div>`)}`;
+  const filter = rows.length > 1 ? `<div class="permission-tools">
+    <input type="search" data-permission-search aria-label="${esc(copy("permissions.search"))}" placeholder="${esc(copy("permissions.search"))}" autocomplete="off" spellcheck="false">
+    <label><input type="checkbox" data-permission-review> ${esc(copy("permissions.only"))}</label>
+    <button class="text-button" data-permission-clear>${esc(copy("permissions.reset"))}</button>
+    <span role="status" data-permission-count></span></div>` : "";
+  return `<section class="plain-section inventory-section">${filter}<div class="section-heading"><div><h3 data-permission-heading>${esc(countLabel)}</h3><p>${esc(reviewCopy)}</p></div></div>${inventory}</section>${technicalDisclosure(copy("design.applications.runtime"), "", `<div class="two-column">${plainSection(copy("applications.isolation.eyebrow"), copy("applications.isolation.title"), data.overview || [], "applications")}${plainSection(copy("applications.integration.eyebrow"), copy("applications.integration.title"), data.portal || [], "shield")}</div>`)}`;
 }
 
 function recoveryTime(value) {
@@ -1956,11 +2002,32 @@ function filesMarkup(data) {
   const clamavState = database?.status === "CURRENT" && !verified ? "UNAVAILABLE" :
     String(database?.status || "UNAVAILABLE").toUpperCase();
   const scanAvailable = !loading && data.state === "AVAILABLE" && clamavState === "CURRENT" && Boolean(data.clamav?.engine_version);
-  const definitionAge = Number.isSafeInteger(data.clamav?.database_age_seconds) && data.clamav.database_age_seconds >= 0 ? `${Math.floor(Number(data.clamav.database_age_seconds) / 86400)}d ${Math.floor((Number(data.clamav.database_age_seconds) % 86400) / 3600)}h` : copy("ui.unavailable");
+  const arrival = !loading && data.arrival_scanning;
+  const watching = arrival?.state === "WATCHING";
+  const arrivalState = watching ? copy("file.watching") : stateLabel(arrival?.state);
+  const queue = Number.isSafeInteger(arrival?.pending) && arrival.pending >= 0
+    ? ` · ${arrival.pending} ${copy("file.arrivalPending")}` : "";
+  const arrivalSummary = arrival ? `<div class="arrival-status">
+    <strong>${esc(copy("file.arrivalState"))}</strong><span>${esc(arrivalState + queue)}</span>
+    ${!watching && arrival.detail ? `<p>${esc(arrival.detail)}</p>` : ""}
+  </div>` : "";
+  const age = database?.database_age_seconds;
+  const definitionAge = Number.isSafeInteger(age) && age >= 0
+    ? `${Math.floor(age / 86400)}d ${Math.floor(age % 86400 / 3600)}h` : copy("ui.unavailable");
+  const scannerFacts = (rows) => `<dl class="scanner-facts">${rows.map(([label, value]) =>
+    `<div><dt>${esc(copy(label))}</dt><dd>${esc(value)}</dd></div>`).join("")}</dl>`;
   const clamav = loading
-    ? `<div class="fact-line"><div><span>${esc(copy("file.definitions"))}</span><strong>${esc(copy("file.reading"))}</strong></div><div><span>${esc(copy("file.lastUpdate"))}</span><strong>${esc(copy("file.checkingStatus"))}</strong></div></div>`
-    : data.clamav
-    ? `<div class="fact-line"><div><span>${esc(copy("file.definitions"))}</span><strong>${esc(stateLabel(clamavState))}</strong></div><div><span>${esc(copy("file.lastUpdate"))}</span><strong>${esc(localizedTime(data.clamav.database_timestamp))}</strong></div><div><span>${esc(copy("file.definitionFreshness"))}</span><strong>${esc(definitionAge)}</strong></div><div><span>${esc(copy("file.updater"))}</span><strong>${esc(data.clamav.update_service_state || copy("ui.unavailable"))}</strong></div></div>${data.arrival_scanning ? `<p class="muted">${esc(copy("file.arrivalState"))}: ${esc(data.arrival_scanning.state)} · ${esc(data.arrival_scanning.pending ?? "—")} ${esc(copy("file.arrivalPending"))}. ${esc(data.arrival_scanning.detail || "")}</p>` : ""}${data.clamav.update_failure_state ? `<p class="muted">${esc(copy("file.updateRetry"))}</p>` : ""}${technicalDisclosure(copy("file.scannerDetails"), "", `<p>${esc(copy("file.engineDatabase", {engine: data.clamav.engine_version || copy("ui.unavailable"), database: data.clamav.database_version || copy("ui.unavailable")}))}</p><p>${esc(copy("file.definitionAge", {age: definitionAge}))}</p><p>${esc(data.clamav.detail || "")}</p>`)}`
+    ? scannerFacts([["file.definitions", copy("file.reading")], ["file.lastUpdate", copy("file.checkingStatus")]])
+    : database
+    ? scannerFacts([
+        ["file.definitions", stateLabel(clamavState)],
+        ["file.lastUpdate", localizedTime(database.database_timestamp)],
+        ["file.updater", stateLabel(database.update_service_state)],
+      ]) + (database.update_failure_state ? `<p class="muted">${esc(copy("file.updateRetry"))}</p>` : "")
+      + technicalDisclosure(copy("file.scannerDetails"), "", [
+        copy("file.engineDatabase", {engine: database.engine_version || copy("ui.unavailable"), database: database.database_version || copy("ui.unavailable")}),
+        copy("file.definitionAge", {age: definitionAge}), database.detail, watching && arrival.detail,
+      ].filter(Boolean).map(line => `<p>${esc(line)}</p>`).join(""))
     : emptyState(copy("file.scannerUnavailable"), copy("file.scannerUnavailableCopy"), "shield");
   const admin = data.administrator === true;
   const renderDetection = (item) => {
@@ -1981,7 +2048,7 @@ function filesMarkup(data) {
         : "";
     const reviewed = item.allowed_until && Date.parse(item.allowed_until) > Date.now();
     const eligible = admin && item.state === "DETECTED" && !item.quarantine_id
-      && /^[a-f0-9]{64}$/.test(item.file_hash || "") && (reviewed || (item.source_status === "PRESENT" && item.exception_eligible !== false
+      && /^[a-f0-9]{64}$/.test(item.file_hash || "") && (reviewed || (item.source_status === "PRESENT" && item.exception_eligible === true
         && item.detection_name && item.detection_name !== "Known threat" && item.detection_name.length < 160));
     const review = eligible ? `<button class="text-button" data-file-review="${esc(item.detection_id)}"
       data-digest="${esc(item.file_hash)}" data-decision="${reviewed ? "REVOKE" : "ALLOW_24H"}"
@@ -2019,7 +2086,7 @@ function filesMarkup(data) {
   const scanActions = `<div class="file-scan-actions">${actionButton(copy("files.scanFile"), copy("file.scan.fileDetail"), "primary", `${scanAttrs} data-file-scan-file`, "file")}${actionButton(copy("files.scanFolder"), copy("file.scan.folderDetail"), "secondary", `${scanAttrs} data-file-scan-folder`, "folder")}${admin ? actionButton(copy("files.scanSystem"), copy("file.scan.systemDetail"), "secondary", `${scanAttrs} data-file-scan-system`, "shield") : data.state === "AVAILABLE" ? `<p class="section-meta">${esc(copy("file.adminHint"))}</p>` : ""}</div>`;
   const scanFeedback = `<div id="file-security-action-status" class="action-status" role="status" aria-live="polite">${esc(fileSecurityState.feedback)}</div>${unavailableHint}`;
   const scanSurface = `<section class="plain-section file-scan-surface"><div id="file-security-operation">${operation}</div></section>`;
-  return `${pageHeader(copy("file.eyebrow"), copy("file.title"), copy("file.copy"), actionButton(copy("ui.refresh"), copy("file.refresh.detail"), "secondary", "data-refresh", "refresh"))}<section class="file-security-hero" data-scanner="${loading ? "loading" : reviewCount ? "review" : active ? "busy" : scanAvailable ? "current" : "unavailable"}"><div><div class="eyebrow">${esc(copy("file.protection.eyebrow"))}</div><h2>${esc(protectionState)}</h2><p>${esc(protectionCopy)}</p></div><div class="file-security-definitions">${clamav}</div>${scanActions}</section>${scanFeedback}${active ? scanSurface : ""}<section class="plain-section"><div class="section-heading"><div><div class="eyebrow">${esc(copy("file.detections.eyebrow"))}</div><h2>${esc(copy("file.detections.title"))}</h2></div>${detectionsAvailable ? `<span class="section-meta">${esc(reviewCount)}</span>` : ""}</div><div class="file-detection-list">${detectionRows}</div>${allowed.length ? `<section class="plain-section"><h3>${esc(copy("file.review.title"))}</h3><p class="section-meta">${esc(copy("file.review.detail"))}</p>${allowed.map(renderDetection).join("")}</section>` : ""}${resolvedDetections.length ? technicalDisclosure(copy("design.files.resolved"), resolvedDetections.length, resolvedDetections.map(renderDetection).join("")) : ""}</section>${active ? "" : scanSurface}${technicalDisclosure(copy("file.tools.title"), "", `<div class="file-inspection"><div><h2>${esc(copy("file.tools.heading"))}</h2><p>${esc(copy("file.tools.copy"))}</p></div>${safeOpen}</div>`)}${technicalDisclosure(copy("file.activity.title"), activity.length, activity.length ? `<div class="activity-list">${activity.map(activityMarkup).join("")}</div>` : emptyState(copy("file.activity.none"), copy("file.activity.noneCopy"), "activity"))}`;
+  return `${pageHeader(copy("file.eyebrow"), copy("file.title"), copy("file.copy"), actionButton(copy("ui.refresh"), copy("file.refresh.detail"), "secondary", "data-refresh", "refresh"))}<section class="file-security-hero" data-scanner="${loading ? "loading" : reviewCount ? "review" : active ? "busy" : scanAvailable ? "current" : "unavailable"}"><div><div class="eyebrow">${esc(copy("file.protection.eyebrow"))}</div><h2>${esc(protectionState)}</h2><p>${esc(protectionCopy)}</p>${arrivalSummary}</div><div class="file-security-definitions">${clamav}</div>${scanActions}</section><div class="file-shortcuts"><button type="button" class="text-button" data-inspect-file>${icon("file")}${esc(copy("file.tools.title"))}${icon("arrow")}</button><span>${esc(copy("jump.inspectHint"))}</span>${resolvedDetections.length ? `<button type="button" class="text-button" data-vault>${icon("lock")}${esc(copy("jump.vault"))}${icon("arrow")}</button>` : ""}</div>${scanFeedback}${active ? scanSurface : ""}<section id="file-findings" class="plain-section"><div class="section-heading"><div><div class="eyebrow">${esc(copy("file.detections.eyebrow"))}</div><h2>${esc(copy("file.detections.title"))}</h2></div>${detectionsAvailable ? `<span class="section-meta">${esc(reviewCount)}</span>` : ""}</div><div class="file-detection-list">${detectionRows}</div>${allowed.length ? `<section class="plain-section"><h3>${esc(copy("file.review.title"))}</h3><p class="section-meta">${esc(copy("file.review.detail"))}</p>${allowed.map(renderDetection).join("")}</section>` : ""}${resolvedDetections.length ? technicalDisclosure(copy("design.files.resolved"), resolvedDetections.length, resolvedDetections.map(renderDetection).join("")) : ""}</section>${active ? "" : scanSurface}${technicalDisclosure(copy("file.tools.title"), "", `<div class="file-inspection"><div><h2>${esc(copy("file.tools.heading"))}</h2><p>${esc(copy("file.tools.copy"))}</p></div>${safeOpen}</div>`)}${technicalDisclosure(copy("file.activity.title"), activity.length, activity.length ? `<div class="activity-list">${activity.map(activityMarkup).join("")}</div>` : emptyState(copy("file.activity.none"), copy("file.activity.noneCopy"), "activity"))}`;
 }
 
 function privacyHistoryLabel(data) {
@@ -2623,9 +2690,11 @@ function contextMarkup(data) {
 function focusPageTarget(selector, request) {
   requestAnimationFrame(() => {
     if (request !== requestSequence) return;
-    const target = app.querySelector(selector);
+    const target = app.querySelector(selector) || (selector === "#file-findings > details" && app.querySelector("#file-findings"));
     if (!target) return;
-    target.scrollIntoView({block: "start", inline: "nearest"});
+    for (let parent = target.closest("details"); parent; parent = parent.parentElement?.closest("details")) parent.open = true;
+    if (target.tabIndex < 0) target.tabIndex = -1;
+    target.scrollIntoView({block: "center", inline: "nearest"});
     target.focus({preventScroll: true});
   });
 }
@@ -2688,6 +2757,7 @@ async function loadPage(page = currentPage, options = {}) {
   const preserveScroll = destination === currentPage;
   let scrollPosition = preserveScroll ? readPageScrollPosition() : null;
   currentPage = pages.includes(destination) ? destination : "overview";
+  document.querySelector(".confirmation-dialog[open]")?.close("cancel");
   const request = ++requestSequence;
   if (updatePoll) { window.clearInterval(updatePoll); updatePoll = null; }
   if (options.force === true) pageCache.delete(currentPage);
@@ -2777,6 +2847,7 @@ async function loadPage(page = currentPage, options = {}) {
         const panel = app.querySelector("[data-provider-inventory]");
         if (!panel || !current) return;
         panel.innerHTML = applicationsMarkup(permissions);
+        bindPermissionsFilter();
         Object.assign(current, permissions, {guard:current.guard, providerPending:false});
       });
     }
@@ -2914,6 +2985,9 @@ function bindPageLinks() {
 }
 
 function bindContent() {
+  app.querySelector("[data-inspect-file]")?.addEventListener("click", () => focusPageTarget("#safe-open-path", requestSequence));
+  bindPermissionsFilter();
+  app.querySelector("[data-vault]")?.addEventListener("click", () => focusPageTarget("#file-findings > details", requestSequence));
   app.querySelectorAll("[data-folder-action]").forEach(b => b.onclick = () => reviewFolder(b));
   app.querySelectorAll("[data-usb-review]").forEach(button=>button.onclick=()=>reviewUsb(button));
   if (["history", "activity"].includes(currentPage)) behavioral.bind(app);
@@ -3013,7 +3087,12 @@ function bindContent() {
     syncRestoreSelectionLimit();
   });
   app.querySelector("[data-recovery-restore-confirm]")?.addEventListener("click", restoreSelectedFiles);
-  app.querySelector("[data-recovery-restore-cancel]")?.addEventListener("click", () => resetRestorePicker());
+  app.querySelector("[data-recovery-restore-cancel]")?.addEventListener("click", () => {
+    if (recoveryActionInFlight) return;
+    resetRestorePicker();
+    setStatus("#backup-action-status", copy("feedback.cancelled"));
+    app.querySelector("[data-backup-restore]")?.focus({preventScroll: true});
+  });
   app.querySelector("[data-safe-open]")?.addEventListener("click", safeOpen);
   app.querySelector("[data-open-software]")?.addEventListener("click", (event) => launchSoftware(event.currentTarget));
   app.querySelector("#safe-open-path")?.addEventListener("input", () => {
@@ -3151,7 +3230,11 @@ function resetRestorePicker() {
   const list = app.querySelector("#recovery-file-list");
   const summary = app.querySelector("#recovery-restore-summary");
   const count = app.querySelector("#recovery-restore-count");
-  if (panel) { panel.hidden = true; delete panel.dataset.selectionLimit; delete panel.dataset.snapshot; delete panel.restoreSelection; delete panel.restoreView; }
+  if (panel) {
+    const feedback = panel.querySelector("#backup-action-status");
+    if (feedback) panel.before(feedback);
+    panel.hidden = true; delete panel.dataset.selectionLimit; delete panel.dataset.snapshot; delete panel.restoreSelection; delete panel.restoreView;
+  }
   if (list) list.replaceChildren();
   if (summary) summary.textContent = "";
   if (count) count.textContent = "";
@@ -3216,6 +3299,9 @@ async function showBackupFiles(event, snapshot = null, query = {}) {
     list.querySelectorAll("input").forEach((input) => input.addEventListener("change", syncRestoreSelectionLimit));
     list.querySelectorAll("[data-restore-folder]").forEach(button => button.addEventListener("click", event =>
       browseBackupFiles(event, {folder: button.dataset.restoreFolder, search: "", offset: 0})));
+    // Keep progress and errors next to the decision even on compact displays.
+    const feedback = app.querySelector("#backup-action-status");
+    if (feedback && !panel.contains(feedback)) list.after(feedback);
     panel.hidden = false;
     syncRestoreSelectionLimit();
     setStatus("#backup-action-status", !visible ? copy("backup.restore.empty") : copy("backup.restore.choose"));
@@ -3239,6 +3325,8 @@ async function restoreSelectedFiles(event) {
   if (paths.length > limit) { setStatus("#backup-action-status", copy("backup.restore.limit", {limit})); return; }
   recoveryActionInFlight = true;
   beginButton(button, copy("backup.restore.staging"));
+  const controls = panel.querySelectorAll("input:enabled, select:enabled, button:enabled");
+  controls.forEach(control => { control.disabled = true; });
   setStatus("#backup-action-status", copy("backup.restore.stagingCopy"));
   const stopProgress = watchBackupProgress("RESTORE", "#backup-action-status", copy("backup.restore.action"));
   try {
@@ -3255,6 +3343,7 @@ async function restoreSelectedFiles(event) {
     if (panel.isConnected) setStatus("#backup-action-status", actionError(error, copy("backup.restore.action")));
   } finally {
     stopProgress();
+    controls.forEach(control => { control.disabled = false; });
     endButton(button);
     recoveryActionInFlight = false;
     pageCache.delete("recovery");
@@ -3836,7 +3925,7 @@ async function reviewDetection(button) {
   const {fileReview: detectionId, decision, digest, signature, source} = button.dataset;
   const allow = decision === "ALLOW_24H";
   const label = copy(allow ? "file.review.allow" : "file.review.revoke");
-  if (allow && !await confirmAction(label, copy("file.review.confirm"), label, true, [
+  if (allow && !await confirmAction(copy("file.review.question"), copy("file.review.confirm"), copy("file.review.approve"), true, [
     [copy("file.review.path"), source], [copy("file.review.signature"), signature], ["SHA-256", digest]
   ])) return;
   if (!button.isConnected || currentPage !== "files") return;
@@ -4043,15 +4132,16 @@ startNavigationPolling();
 function confirmAction(title, description, confirmLabel, destructive = false, facts = []) {
   if (document.querySelector(".confirmation-dialog")) return Promise.resolve(false);
   const trigger = document.activeElement;
+  const request = requestSequence;
   const dialog = document.createElement("dialog");
   dialog.className = "confirmation-dialog";
   dialog.setAttribute("aria-labelledby", "confirmation-title");
   dialog.setAttribute("aria-describedby", "confirmation-description");
-  dialog.innerHTML = `<form method="dialog"><div class="dialog-symbol ${destructive ? "is-destructive" : ""}">${icon(destructive ? "clean" : "file")}</div><h2 id="confirmation-title">${esc(title)}</h2><p id="confirmation-description">${esc(description)}</p>${facts.length ? `<dl class="guard-review-facts">${facts.map(([label, value]) => `<div><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>`).join("")}</dl>` : ""}<div class="dialog-actions"><button class="action-button secondary" value="cancel" autofocus>${esc(copy("ui.cancel"))}</button><button class="action-button ${destructive ? "destructive" : "primary"}" value="confirm">${esc(confirmLabel)}</button></div></form>`;
+  dialog.innerHTML = `<form method="dialog"><div class="dialog-symbol ${destructive ? "is-destructive" : ""}">${icon(facts.length ? "shield" : destructive ? "clean" : "file")}</div><h2 id="confirmation-title">${esc(title)}</h2><p id="confirmation-description">${esc(description)}</p>${facts.length ? `<dl class="guard-review-facts" tabindex="0">${facts.map(([label, value]) => `<div><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>`).join("")}</dl>` : ""}<div class="dialog-actions"><button class="action-button secondary" value="cancel" autofocus>${esc(copy("ui.cancel"))}</button><button class="action-button ${destructive ? "destructive" : "primary"}" value="confirm">${esc(confirmLabel)}</button></div></form>`;
   document.body.append(dialog);
   return new Promise((resolve) => {
     dialog.addEventListener("close", () => {
-      const accepted = dialog.returnValue === "confirm";
+      const accepted = dialog.returnValue === "confirm" && request === requestSequence;
       dialog.remove();
       if (trigger?.isConnected) trigger.focus({preventScroll: true});
       resolve(accepted);
@@ -4075,6 +4165,9 @@ function captureViewState() {
   const frame = app.querySelector(".content-frame");
   const active = document.activeElement;
   return {
+    permissionQuery: frame?.querySelector("[data-permission-search]")?.value,
+    permissionReview: frame?.querySelector("[data-permission-review]")?.checked,
+    inspectionPath: frame?.querySelector("#safe-open-path")?.value,
     open: new Set([...(frame?.querySelectorAll("details[open]") || [])].map(disclosureKey)),
     closedPages: new Set([...(frame?.querySelectorAll("details.package-group:not([open])") || [])].map(disclosureKey)),
     focus: frame?.contains(active) ? viewControlKey(active) : null,
@@ -4092,6 +4185,18 @@ function restoreViewState(state) {
       else if (state.closedPages.has(key)) details.open = false;
       if (canFocus && state.summary === key) details.querySelector("summary")?.focus({preventScroll: true});
     }
+  }
+  const path = frame.querySelector("#safe-open-path");
+  if (path && state.inspectionPath) {
+    path.value = state.inspectionPath;
+    const hint = frame.querySelector("#safe-open-status");
+    if (hint && hint.textContent === copy("file.safeOpen.noneSelected")) hint.textContent = "";
+  }
+  const query = frame.querySelector("[data-permission-search]");
+  if (query && state.permissionQuery !== undefined) {
+    query.value = state.permissionQuery;
+    frame.querySelector("[data-permission-review]").checked = state.permissionReview;
+    query.dispatchEvent(new Event("input"));
   }
   if (canFocus && state.focus) frame.querySelector(state.focus)?.focus({preventScroll: true});
 }

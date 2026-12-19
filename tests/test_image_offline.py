@@ -17,6 +17,20 @@ spec.loader.exec_module(offline)
 
 
 class OfflineTests(unittest.TestCase):
+    def test_desktop_runtime_check_precedes_factory_shortcuts(self):
+        # A later ExecStartPre= reset erases the factory defaults command.
+        env = ROOT / "environment"
+        provision = (env / "production/provision.sh").read_text()
+        acceptance = (env / "production/production-acceptance.sh").read_text()
+        prefix = "/etc/systemd/user/$unit.service.d/"
+        selection = provision.split(prefix, 1)[1].split('"', 1)[0]
+        self.assertIn(prefix + selection, acceptance)
+        spec = (ROOT / "packaging/greyward-session/greyward-session.spec").read_text()
+        seed = spec.split("greyward-desktop-icons.service.d/", 1)[1].splitlines()[0]
+        self.assertLess(selection, seed)
+        self.assertIn("ExecStartPre=/usr/local/libexec/greyward-desktop-defaults",
+                      (env / "session/greyward-desktop-defaults.conf").read_text())
+
     @unittest.skipUnless(os.name != 'nt' and os.environ.get('GREYWARD_SESSION_RPM') and shutil.which('cpio'),
                          'Explicit built Session RPM visual closure')
     def test_built_session_visual_contract_rejects_stale_theme_and_overview(self):
@@ -662,7 +676,13 @@ rpm_query() {
         candidate = json.loads((ROOT / "environment/production/dms-fedora45-release.json").read_text())
         # Keep the pre-recovery floor independent of the current candidate.
         self.assertGreater(release(spec), 126)
-        self.assertEqual(candidate["candidatePackages"]["enrollment"], f"0.1.0-{release(spec)}")
+        packages = candidate["candidatePackages"]
+        self.assertEqual(packages["dms"], f"greyward-dms-{candidate['releaseId'][1:]}.fc45.x86_64")
+        self.assertEqual(packages["enrollment"], f"0.1.0-{release(spec)}")
+        self.assertEqual(packages["applicationSecurity"], f"0.1.0-{release(appsec_spec)}")
+        for key, name in (("securityCenter", "center"), ("securityContext", "context")):
+            rpm_spec = ROOT / f"security-center/packaging/greyward-security-{name}.spec"
+            self.assertEqual(packages[key], f"0.1.0-{release(rpm_spec.read_text())}")
         self.assertIn(f"Requires: greyward-application-security-experimental = 0.1.0-{release(appsec_spec)}%{{?dist}}", spec)
 
     def test_files_is_a_first_party_offline_package_and_desktop_default(self):

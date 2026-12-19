@@ -50,12 +50,20 @@ done
 
 for package in greyward-intelligence swappy greyward-security-center greyward-security-context greyward-branding greyward-dms greyward-session greyward-files greyward-application-security-experimental greyward-application-enrollment greyward-writer greyward-sheets greyward-pdf greyward-slides; do
   shopt -s nullglob
-  matches=("$stage/rpms/$package-"*.rpm)
+  matches=("$stage/rpms/$package-"[0-9]*.rpm)
   shopt -u nullglob
   if [[ "${#matches[@]}" -ne 1 ]]; then
     missing+=("rpms/$package-*.rpm (expected exactly one, found ${#matches[@]})")
   fi
 done
+
+if [[ -f "$stage/external-rpms.txt" ]]; then
+  while IFS='|' read -r filename source digest; do
+    [[ "$filename" == greyward-dms-cards-*.rpm ]] || continue
+    require_file "rpms/$filename"
+    printf '%s  %s\n' "$digest" "$stage/rpms/$filename" | sha256sum --quiet -c - || missing+=("incorrect desktop RPM digest")
+  done < "$stage/external-rpms.txt"
+fi
 
 require_file office-source/packaging/greyward-office/source.json
 if [[ -r "$stage/office-source/packaging/greyward-office/verify-inputs.py" ]]; then

@@ -83,7 +83,9 @@ class NotificationRouter:
                 if owner != self.owner:
                     self.live.clear()
                     self._closing.clear()
-                    for record in self.records.values(): record['notification_id'] = 0
+                    for record in self.records.values():
+                        record['notification_id'] = 0
+                        record.pop('retry_at', None)
                 self.owner = owner
                 self.proxy = dbus.Interface(self.bus.get_object(owner, '/org/freedesktop/Notifications'), 'org.freedesktop.Notifications')
             return True
@@ -126,7 +128,14 @@ class NotificationRouter:
             if record.get('notification_id') == notification_id:
                 self.live.pop(key, None)
                 record['notification_id'] = 0
-                if int(reason) in (1, 2): record['acknowledged'] = True
+                # Expiry, programmatic closure and server loss are not a decision.
+                if int(reason) == 2:
+                    record['acknowledged'] = True
+                elif record['item'].get('severity') in ('CRITICAL', 'ACTION') or record['item'].get('time_sensitive'):
+                    record['retry_at'] = time.monotonic() + 30
+                    self.pending = True
+                else:
+                    record['expired'] = record.get('signature')
         self._save()
 
     def bindings(self, items):
@@ -164,6 +173,7 @@ class NotificationRouter:
         import dbus
         self.pending = False
         if not self._connect():
+            self.pending = bool(items)
             return
         observed = {x['id']: x for x in items}
         for key in set(self.records) - set(observed):
@@ -194,18 +204,32 @@ class NotificationRouter:
             if reminder and isinstance(delivered, (int, float)) and time.time() - delivered < 86400:
                 continue
             escalated = current.get('severity') == 'CRITICAL' and old.get('severity') != 'CRITICAL'
+            if (current.get("severity") in {"ACTION", "CRITICAL"} and old.get("stale")
+                    and not current.get("stale") and (current.get("actions") or current.get("responses"))):
+                escalated = True
             actionable = (current.get('kind') == 'malware' and current.get('responses')
                           and not old.get('responses') and not current.get('stale'))
             if not reminder and record.get('acknowledged') and not (escalated or actionable): continue
             signature = json.dumps(current, sort_keys=True)
-            if not reminder and record.get('signature') == signature and record.get('notification_id'): continue
+            if not (escalated or actionable or reminder):
+                if record.get('expired') == signature:
+                    continue
+                if record.get('signature') == signature:
+                    if record.get('notification_id'):
+                        continue
+                    deadline = record.get('retry_at')
+                    if type(deadline) in (int, float) and now < deadline <= now + 30:
+                        self.pending = True
+                        continue
             if sent >= 4:
                 self.pending = True
                 break
             sent += 1
             start, count = self._bursts.get(family, (now, 0))
+            urgent = current['severity'] == 'CRITICAL' or current.get('time_sensitive') is True
+            retry = urgent and not record.get('notification_id')
             quiet = bool(current.get('stale') or count >= 2 or
-                         (record.get('signature') and not (escalated or actionable or reminder)))
+                         (record.get('signature') and not (escalated or actionable or reminder or retry)))
             actions = []
             for action in current.get('actions', []):
                 if action.get('id') in {'open', 'dismiss'}:
@@ -213,10 +237,13 @@ class NotificationRouter:
             if not actions:
                 actions = ['open', 'Review']
             ticket = secrets.token_hex(16)
-            hints = {'desktop-entry': dbus.String(APP_ID), 'urgency': dbus.Byte(2 if current['severity'] == 'CRITICAL' else 1),
+            hints = {'desktop-entry': dbus.String(APP_ID), 'urgency': dbus.Byte(2 if urgent else 1),
                      'category': dbus.String('device' if current['kind'] == 'usb' else 'system'),
                      'suppress-sound': dbus.Boolean(quiet), 'x-greyward-quiet': dbus.Boolean(quiet),
                      'x-greyward-severity': dbus.String(current['severity'])}
+            # This hint can only lower the visibility of the sender's own popup.
+            # No actions or identities are ever imported from notification hints.
+            hints['x-greyward-routine'] = dbus.Boolean(not urgent)
             hints['x-greyward-ticket'] = dbus.String(ticket)
             if not quiet and (current['severity'] in {'CRITICAL', 'ACTION', 'WARNING'} or
                               current['kind'] in {'sensor-start', 'network', 'application-security'}):
@@ -236,12 +263,16 @@ class NotificationRouter:
                 returned = self.proxy.Notify(APP_NAME, dbus.UInt32(record.get('notification_id', 0)),
                     scan_icon if styled_scan else ICON,
                     current.get('notification_title', current['title']), body, dbus.Array(actions, signature='s'),
-                    dbus.Dictionary(hints, signature='sv'), dbus.Int32(current.get('timeout_ms', 10000)), timeout=4)
+                    dbus.Dictionary(hints, signature='sv'), dbus.Int32(0 if current['severity'] in {'ACTION', 'CRITICAL'}
+                        else max(20000, current.get('timeout_ms', 20000))), timeout=4)
                 if not int(returned):
+                    self.pending = True
                     self.live.pop(key, None)
                     break
                 if not quiet:
                     self._bursts[family] = (start, count + 1)
+                record.pop('expired', None)
+                record.pop('retry_at', None)
                 self.records[key] = record
                 self.live[key] = (int(returned), ticket, signature)
                 record.update(notification_id=int(returned), signature=signature, acknowledged=False)
@@ -253,6 +284,7 @@ class NotificationRouter:
                     self._save_reminders()
             except dbus.DBusException:
                 self.proxy = None
+                self.pending = True
                 self.live.pop(key, None)
                 break
         self._save()

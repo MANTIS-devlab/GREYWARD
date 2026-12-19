@@ -31,8 +31,9 @@ wlr-randr --output HEADLESS-1 --custom-mode 800x640
 qs -p "$HOME/shell/FileResponse.qml" >client.log 2>&1 &
 for i in {1..80};do grep -q LIVE client.log && break; sleep .1;done
 python3 -B "$here/provider.py" >provider.log &
-for i in {1..150};do grep -q 'RESULT' client.log && break; sleep .1;done
+for i in {1..225};do grep -q 'RESULT' client.log && break; sleep .1;done
 cat provider.log
 grep -E 'CLICK|MISSING|RESULT' client.log
-diff -u <(printf '%s\n' 'READBACK DETECTED True True' 'READBACK DETECTED False True' 'READBACK QUARANTINED False False') <(grep '^READBACK' provider.log)
-grep -q 'RESULT File quarantined' client.log
+diff -u <(printf '%s\n' 'READBACK DETECTED True True' 'READBACK DETECTED False True' 'READBACK QUARANTINED False False' 'READBACK RESTORED False False') <(grep '^READBACK' provider.log)
+! grep -q 'MISSING' client.log || exit 1
+grep -q 'RESULT Copy restored for review' client.log

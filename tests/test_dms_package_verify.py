@@ -46,6 +46,25 @@ class PackageVerificationTests(unittest.TestCase):
         return verifier.verify(self.selector, self.base, full=full, approval_helper=self.approval_helper,
                                auth_approval_helper=self.auth_approval_helper)
 
+    def test_dux_has_no_legacy_activation_or_partial_constraint_fallback(self):
+        target = self.base/'v2.2.1-1'
+        self.root.rename(target)
+        self.root = target
+        self.selector.write_text(target.name)
+        self.receipt.update(releaseId=target.name, dms=dict(tag='v2.2.1', apiVersion=47, settingsConfigVersion=52))
+        self.save()
+        with self.assertRaisesRegex(ValueError, 'activation'):
+            self.verify(full=False)
+        self.receipt.update(activation=dict(eligible=True, pending=[]))
+        self.save()
+        with self.assertRaisesRegex(ValueError, 'tuple'):
+            verifier.verify(self.selector, self.base, constraints=True)
+        self.receipt['compatibility'].update({k:'test-1' for k in
+            verifier.QT_RUNTIME | {'greeter', 'labwc', 'uwsm'}})
+        self.save()
+        self.assertEqual(set(verifier.verify(self.selector, self.base, constraints=True)),
+                         verifier.QT_RUNTIME | {'dms-greeter', 'labwc', 'uwsm', 'quickshell'})
+
     def test_valid_pair_and_changed_shell_refusal_at_startup(self):
         self.assertEqual(self.verify(), self.root)
         (self.root/'shell/sample.qml').write_text('changed')

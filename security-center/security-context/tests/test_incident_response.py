@@ -95,6 +95,20 @@ class Response(unittest.TestCase):
         self.assertEqual(result['file_review']['state'],'UNKNOWN')
         self.assertEqual(intelligence_client.review_file(query,lambda _: '{"state":"THREAT","validity":"VALID"}')['file_review']['state'],'THREAT')
 
+    def test_island_offers_only_current_scoped_socket_reviews(self):
+        from greyward_security_context.intelligence_notices import incident_notices
+        snapshot = self.sensor.snapshot(1000, {'channel':'NETWORK','limit':16})
+        event = snapshot['events'][0]
+        self.assertTrue(event['review_available'])
+        snapshot['incidents'] = [dict(id=event['incident_id'], state='ACTIVE', score=45, classification='SUSPICIOUS')]
+        self.assertEqual(incident_notices(snapshot)[0]['network_event_ref'],event['event_id'])
+        for changes in (dict(review_available=False), dict(destination=None), dict(incident_id="different")):
+            snapshot['events'] = [{**event, **changes}]
+            self.assertNotIn('network_event_ref', incident_notices(snapshot)[0])
+        snapshot['events'] = [event]
+        snapshot['sensor']['state'] = 'DEGRADED'
+        self.assertNotIn('network_event_ref', incident_notices(snapshot)[0])
+
     def test_owner_enforcement_expiry_and_undo(self):
         with self.assertRaises(PolicyError):
             self.manager.prepare(1001, self.request)
@@ -188,6 +202,13 @@ import time
 @unittest.skipUnless(os.getenv('GREYWARD_RESPONSE_BUS_TEST') == '1', 'isolated Fedora bus only')
 class IncidentBus(unittest.TestCase):
     def test_bus_and_policy(self):
+        # libdbus caches its first system address for the process. A prior
+        # test can otherwise send this fixture to a different bus regardless
+        # of DBUS_SYSTEM_BUS_ADDRESS. Give the fixture a fresh interpreter.
+        subprocess.run([sys.executable, __file__, '--private-bus-case'],
+                       check=True, timeout=30)
+
+    def private_bus_case(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             root.chmod(0o755)
@@ -237,4 +258,7 @@ assert not snapshot({'response_event':sys.argv[1],'owner_uid':1000}).get('respon
 
 
 if __name__ == '__main__':
-    serve(sys.argv[1])
+    if sys.argv[1:] == ['--private-bus-case'] and os.getenv('GREYWARD_RESPONSE_BUS_TEST') == '1':
+        unittest.main(argv=[sys.argv[0], 'IncidentBus.private_bus_case'])
+    else:
+        serve(sys.argv[1])

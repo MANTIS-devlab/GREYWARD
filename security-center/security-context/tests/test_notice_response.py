@@ -60,6 +60,18 @@ class NoticeFixture:
         SecurityContext._remove_quarantine_source(self, pending)
         return json.dumps(self.manager.complete_quarantine(key, actor_uid=self.uid))
 
+    def RestoreDetection(self, payload):
+        request = json.loads(payload)
+        if request != {"detection_id": self.key}:
+            raise ValueError("A notice must never choose a path")
+        target = self.base / "review"
+        with patch("greyward_security_context.file_security.TRANSFER_ROOT", self.base / "transfer"), \
+                patch.object(self.manager, "_restore_target", return_value=target):
+            pending = self.manager.prepare_restore(self.key, actor_uid=self.uid)
+            with target.open("xb") as output:
+                output.write(Path(pending["transfer_path"]).read_bytes())
+            return json.dumps(self.manager.complete_restore(self.key, str(target), actor_uid=self.uid))
+
     def request(self, action):
         row = next(e for e in self.read()["items"] if e.get("review_ref"))
         return json.dumps({"ref": row["review_ref"], "action": action})
@@ -84,6 +96,45 @@ class TestResponses(unittest.TestCase):
         self.assertEqual(next((api.base / "vault").glob("*.object")).read_bytes(), b"harmless scanner fixture")
         fresh = TelemetryStore(api.store.path)
         self.assertEqual(fresh.get_file_detection(api.key)["state"], "QUARANTINED")
+        followup = api.request("restore")
+        self.assertEqual(respond(api, allow), "STALE")
+        self.assertEqual(respond(api, followup), "RESTORED")
+        self.assertFalse(api.source.exists())
+        self.assertEqual((api.base / "review").read_bytes(), b"harmless scanner fixture")
+        self.assertEqual(respond(api, followup), "STALE")
+        self.assertTrue(any(row["title"] == "Copy restored for review" for row in api.read()["items"]))
+        self.assertFalse(any(row.get("responses") for row in api.read()["items"]))
+
+    def test_missing_eligibility_cannot_authorize_an_exception(self):
+        api = self.api
+        command = api.request("allow_day")
+        summary = json.loads(api.GetFileSecuritySummary())
+        del summary["detections"][0]["exception_eligible"]
+        api.GetFileSecuritySummary = lambda: json.dumps(summary)
+        self.assertEqual(respond(api, command), "STALE")
+        self.assertFalse(api.store.get_file_detection(api.key).get("allowed_until"))
+
+    def test_isolation_followup_is_bounded_and_scan_requires_matching_readback(self):
+        api = self.api
+        self.assertEqual(respond(api, api.request("quarantine")), "QUARANTINED")
+        summary = json.loads(api.GetFileSecuritySummary())
+        summary["clamav"] = {"status": "CURRENT"}
+        api.GetFileSecuritySummary = lambda: json.dumps(summary)
+        op = "scan-" + "7"*32
+        calls = []
+        def start(payload):
+            calls.append(json.loads(payload))
+            return json.dumps({"operation_id":op})
+        api.StartScan = start
+        api.GetScanStatus = lambda key: json.dumps({"operation_id":key,"mode":"SYSTEM","state":"QUEUED"})
+        command = api.request("scan_system")
+        self.assertEqual(respond(api, command), "SCAN_STARTED")
+        self.assertEqual(calls, [{"mode":"SYSTEM","paths":[]}])
+        api.GetScanStatus = lambda key: "{}"
+        self.assertEqual(respond(api, command), "UNCONFIRMED")
+        summary["active_scan"] = {"operation_id":op}
+        self.assertEqual(respond(api, command), "STALE")
+        summary["detections"][0]["updated_at"] = "2021-01-01T00:00:00Z"
         self.assertFalse(any(row.get("responses") for row in api.read()["items"]))
 
     def test_confirmation_expired_or_provider_permissions_changed(self):

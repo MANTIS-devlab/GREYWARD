@@ -6,6 +6,7 @@
 
 | I want to… | Start here |
 | --- | --- |
+| Explore the current source | [0.6.2 Cicada](patch-notes/0.6.2-cicada.md) and [DMS 2.2.1](../packaging/greyward-dms/evolution/). |
 | Download and verify an image | [0.6.0 Cicada](patch-notes/0.6.0-cicada.md) or [legacy releases](../README.md#legacy-downloads). Match the digest to the file you have. |
 | Understand what protection covers | [Threat model](security/THREAT_MODEL.md) and [Generation 2 acceptance](security-center/GENERATION_2_ACCEPTANCE.md) |
 | Check a display, laptop or dock | [Hardware testing](contributing/HARDWARE_TESTING.md) |

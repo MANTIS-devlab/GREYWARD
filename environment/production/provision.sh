@@ -235,9 +235,20 @@ if [[ "$target_install" == 1 || "${GREYWARD_LOCAL_FINALIZE:-0}" != 1 ]]; then
   shopt -u nullglob
   test "${#security_rpms[@]}" -eq 2
   shopt -s nullglob
-  dms_rpms=("$stage/rpms/greyward-dms-"*.rpm)
+  dms_rpms=("$stage/rpms/greyward-dms-"[0-9]*.rpm)
   shopt -u nullglob
   test "${#dms_rpms[@]}" -eq 1
+  # The enrolled runtime continues to provide protected authentication.
+  # Install the ordinary Dux shell with its dependencies in the same transaction.
+  desktop_rpms=()
+  if [[ "${dms_rpms[0]}" == *.fc45.* ]]; then
+    desktop_rpms=("$stage/rpms/greyward-dms-cards-"[0-9]*.rpm)
+    test "${#desktop_rpms[@]}" -eq 1
+    desktop_file=${desktop_rpms[0]##*/}
+    desktop_digest=$(awk -F'|' -v file="$desktop_file" '$1 == file { print $3 }' "$stage/external-rpms.txt")
+    [[ "$desktop_digest" =~ ^[0-9a-f]{64}$ ]]
+    printf '%s  %s\n' "$desktop_digest" "${desktop_rpms[0]}" | sha256sum -c -
+  fi
   session_rpms=("$stage/rpms/greyward-session-"*.rpm)
   test "${#session_rpms[@]}" -eq 1
   intelligence_rpms=("$stage/rpms/greyward-intelligence-"*.rpm)
@@ -257,7 +268,18 @@ if [[ "$target_install" == 1 || "${GREYWARD_LOCAL_FINALIZE:-0}" != 1 ]]; then
   done
   python3 "$stage/office-source/packaging/greyward-office/verify-inputs.py" \
     --repo "$stage/office-source" --stage "$stage"
-  dnf -y install "${branding_rpms[0]}" "${security_rpms[@]}" "${dms_rpms[0]}" "${session_rpms[0]}" "${files_rpms[0]}" "${swappy_rpms[0]}" "${intelligence_rpms[0]}" "${enrollment_rpms[@]}" "${office_rpms[@]}"
+  dnf -y install "${branding_rpms[0]}" "${security_rpms[@]}" "${dms_rpms[0]}" "${desktop_rpms[@]}" "${session_rpms[0]}" "${files_rpms[0]}" "${swappy_rpms[0]}" "${intelligence_rpms[0]}" "${enrollment_rpms[@]}" "${office_rpms[@]}"
+  if (( ${#desktop_rpms[@]} )); then
+    test "$(rpm -q --qf '%{NEVRA}' greyward-dms-cards).rpm" = "$desktop_file"
+    # The card templates reset ExecStartPre. Load them before the session
+    # package appends its one-time desktop seeder in 10-default-shortcuts.conf.
+    for unit in greyward-dms greyward-desktop-icons greyward-security-context-user; do
+      template="/usr/share/greyward/dms-cards/$unit.conf"
+      test -s "$template"
+      install -d -m0755 "/etc/systemd/user/$unit.service.d"
+      ln -sfnT "$template" "/etc/systemd/user/$unit.service.d/05-greyward-desktop.conf"
+    done
+  fi
   if [[ -d "$stage/mailcraft-repository" ]]; then
     phase 'Installing MailCraft from its signed repository'
     key_digest=$(cat "$stage/artifacts/mailcraft-key.sha256")

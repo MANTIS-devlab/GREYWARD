@@ -1162,6 +1162,8 @@ test("labels restore candidates and clears the picker after success", () => {
   assert.match(source, /backup\.restore\.directory/);
   assert.match(source, /backup\.restore\.file/);
   assert.match(source, /function resetRestorePicker\(\)/);
+  assert.match(source, /list\.after\(feedback\)/);
+  assert.match(source, /panel\.before\(feedback\)/);
   assert.match(source, /resetRestorePicker\(\);\s+setStatus\("#backup-action-status", copy\("backup\.restore\.staged"/);
   assert.match(source, /replaceChildren\(\)/);
 });
@@ -1431,10 +1433,12 @@ test("file review keeps missing sources unresolved and allows review copies to b
   assert.ok(html.indexOf("Unresolved") < html.indexOf("Old deleted"));
   assert.match(html, /<details><summary>design.files.resolved<\/summary>[\s\S]*Old deleted/);
   assert.match(html, /data-file-quarantine="pending"/);
-  const candidate = {state:"DETECTED", detection_id:"det-1", file_hash:"a".repeat(64), source_status:"PRESENT", detection_name:"Test"};
+  const candidate = {state:"DETECTED", detection_id:"det-1", file_hash:"a".repeat(64), source_status:"PRESENT", detection_name:"Test", exception_eligible:true};
   const draw = (administrator, changes) => context.filesMarkup({...data,administrator,detections:[{...candidate,...changes}]});
   assert.doesNotMatch(draw(false, {}), /data-file-review/);
   assert.doesNotMatch(draw(true, {file_hash:null}), /data-file-review/);
+  assert.doesNotMatch(draw(true, {exception_eligible:undefined}), /data-file-review/);
+  assert.doesNotMatch(draw(true, {exception_eligible:false}), /data-file-review/);
   assert.match(draw(true, {}), /data-decision="ALLOW_24H"/);
   assert.match(draw(true, {allowed_until:"2099-01-01T00:00:00Z",source_status:"MISSING"}), /data-decision="REVOKE"/);
   assert.doesNotMatch(draw(true, {allowed_until:"2000-01-01T00:00:00Z"}), /data-decision="REVOKE"/);
@@ -1521,7 +1525,7 @@ test("disclosure continuity distinguishes identical labels in different applicat
 test("modal decisions default to cancel and survive application rerenders", async () => {
   let dialog, closeHandler, focused = false;
   const trigger = {isConnected: true, focus: () => {focused = true;}};
-  const context = {copy: String, esc: String, icon: () => "", document: {activeElement: trigger, querySelector: () => null, createElement: () => (dialog = {setAttribute() {}, addEventListener: (event, handler) => {closeHandler = handler;}, showModal() {}, remove() {}}), body: {append() {}}}};
+  const context = {requestSequence: 11, copy: String, esc: String, icon: () => "", document: {activeElement: trigger, querySelector: () => null, createElement: () => (dialog = {setAttribute() {}, addEventListener: (event, handler) => {closeHandler = handler;}, showModal() {}, remove() {}}), body: {append() {}}}};
   vm.runInNewContext(source.slice(source.indexOf("function confirmAction("), source.indexOf("function viewControlKey(")), context);
   const canceled = context.confirmAction("Clear", "Cannot undo", "Clear", true);
   assert.match(dialog.innerHTML, /value="cancel" autofocus/);
@@ -1531,6 +1535,10 @@ test("modal decisions default to cancel and survive application rerenders", asyn
   const confirmed = context.confirmAction("Scan", "Scan files", "Scan");
   dialog.returnValue = "confirm"; closeHandler();
   assert.equal(await confirmed, true);
+  const leaving = context.confirmAction("Delete", "Cannot undo", "Delete", true);
+  context.requestSequence++;
+  dialog.returnValue = "confirm"; closeHandler();
+  assert.equal(await leaving, false, "late confirmation cannot follow a new page request");
 });
 
 test("privacy IPC dispatch runs off the window thread without changing the typed boundary", () => {

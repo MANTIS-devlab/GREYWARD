@@ -33,7 +33,17 @@
       ],
       "showOnLastDisplay": true,
       "leftWidgets": [
-        "launcherButton",
+        {
+          "id": "launcherButton",
+          "enabled": true,
+          "launcherLogoMode": "custom",
+          "launcherLogoCustomPath": "/usr/share/greyward/dms/greyward-symbol.svg",
+          "launcherLogoBrightness": 0.72,
+          "launcherLogoContrast": 1.14,
+          "launcherLogoSizeOffset": 36,
+          "background": false,
+          "launcherLogoColorOverride": ""
+        },
         {
           "id": "spacer",
           "size": 12

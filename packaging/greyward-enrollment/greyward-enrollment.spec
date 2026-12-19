@@ -1,6 +1,6 @@
 Name: greyward-application-enrollment
 Version: 0.1.0
-Release: 132%{?dist}
+Release: 134%{?dist}
 Summary: GREYWARD protected-session installation inputs
 License: GPL-2.0-only AND GPL-3.0-only AND MIT
 Source0: %{name}-%{version}.tar.gz
@@ -24,7 +24,7 @@ BuildRequires: meson
 BuildRequires: ninja-build
 %if 0%{?fedora} == 45
 %global greyward_selinux_version 45.28-1.fc45
-%{!?greyward_dms_dependency:%global greyward_dms_dependency 2.0.0-12}
+%{!?greyward_dms_dependency:%global greyward_dms_dependency 2.0.0-14}
 %else
 %global greyward_selinux_version 44.11-1.fc44
 %endif
@@ -48,7 +48,7 @@ BuildRequires: pkgconfig(libsfdo-desktop)
 BuildRequires: pkgconfig(libsfdo-icon)
 BuildRequires: gettext
 BuildRequires: pkgconfig(cmocka)
-Requires: greyward-application-security-experimental = 0.1.0-104%{?dist}
+Requires: greyward-application-security-experimental = 0.1.0-106%{?dist}
 %{!?greyward_dms_dependency:%global greyward_dms_dependency 1.6.2-26}
 Requires: greyward-dms = %{greyward_dms_dependency}%{?dist}
 Requires: greyward-session >= 0.1.0-51
@@ -234,6 +234,12 @@ fi
 %{_unitdir}/greyward-maintenance-console.service
 
 %changelog
+* Fri Dec 18 2026 MANTIS SYSTEMS - 0.1.0-134
+- Pair DMS 14 incident actions with protected desktop assembly 106.
+
+* Fri Dec 18 2026 MANTIS SYSTEMS - 0.1.0-133
+- Pin DMS 13 and the matching protected desktop assembler.
+
 * Thu Dec 17 2026 MANTIS SYSTEMS - 0.1.0-132
 - Pair protected login with Application Security 104.
 

@@ -14,11 +14,13 @@ Context 198 uses the DNS service's leased observation for desktop notifications.
 
 ## Security cards
 
+[Center 189 and Context 206](CENTER_REVIEW_189.md) extend the shared DMS surface with confirmed review copies, verified system scan requests and explicit exception eligibility. The 2.0.0-13 shell pauses expiry on interaction. AppSec 105 and Enrollment 133 cover the protected migration. A replacement page request cancels an outstanding Center confirmation.
+
 Context 195 joins its current projection to the desktop's native notification ID using a per-delivery random ticket. DMS 10 renders the same Fedora 45 SecurityNotice component in the popup and the panel. Generic notifications and privacy mode retain the upstream renderer. Tickets are transient correlation data, never credentials. The native action signal can navigate or dismiss. No second bus owner, decision database or notification daemon is required.
 
 The shared client rechecks freshness and the target before submitting a choice. USB actions retain the existing authenticated helper. The file shortcut binds the active finding, signature, content and lease to the owner-scoped File Security API. Allow for 24 hours and quarantine require confirmation. Undo revokes an exception. Only matching provider readback counts as success. Clipboard clearance stays scoped to its event. Network observations link to review and are never treated as outstanding permission requests. The taskbar uses live provider state even when desktop delivery fails. History and long-lived revocation remain in Security Center.
 
-The RPM transition uses the verified 9.3 precursor, the exact popup patch and the F45 plugin overlay. Run the existing quiescent seat migration with AppSec 101 and enrollment 125. Keep the historical Fedora 44 client and settings artwork pinned independently.
+The original RPM transition used the verified 9.3 precursor, the exact popup patch and the F45 plugin overlay. That release paired AppSec 101 with enrollment 125. Keep the historical Fedora 44 client and settings artwork pinned independently.
 
 **Installed trial 177/193/51/100/123 + DMS 9.2** · December 15.
 Reference greeter verified. The VM completed the forward migration,

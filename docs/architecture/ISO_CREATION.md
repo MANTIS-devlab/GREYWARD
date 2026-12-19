@@ -1,6 +1,6 @@
 # Building the offline installer
 
-[Build checklist](ISO_REBUILD_QUICKSTART.md) · [Version sources](../STATUS.md#where-the-version-comes-from) · [Candidate evidence](../patch-notes/0.6.0-cicada.md)
+[Build checklist](ISO_REBUILD_QUICKSTART.md) · [Version sources](../STATUS.md#where-the-version-comes-from) · [Candidate evidence](../patch-notes/0.6.2-cicada.md)
 
 ## Inputs
 

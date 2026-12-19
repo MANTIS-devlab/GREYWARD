@@ -44,6 +44,11 @@ api='systems.mantis.greyward.SecurityContext1'
 class Facade:
     GetFileSecuritySummary=SecurityContext.GetFileSecuritySummary
     ReviewDetection=SecurityContext.ReviewDetection
+    RestoreDetection=SecurityContext.RestoreDetection
+    _create_restore_copy=SecurityContext._create_restore_copy
+    _create_restore_temp=staticmethod(SecurityContext._create_restore_temp)
+    _open_restore_parent=SecurityContext._open_restore_parent
+    _user_home=SecurityContext._user_home
     QuarantineDetection=SecurityContext.QuarantineDetection
     _remove_quarantine_source=SecurityContext._remove_quarantine_source
     ListFileDetections=SecurityContext.ListFileDetections
@@ -88,6 +93,9 @@ set -euo pipefail
 export DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/test-bus PYTHONPATH=/usr/lib/greyward-security-context
 mkdir -p /var/lib/greyward /home/fixture
 chown 1000:1000 /home/fixture
+home=$(getent passwd 1000 | cut -d: -f6)
+[[ $home == /home/* && $home != *..* ]]
+install -d -m700 -o1000 -g1000 "$home"
 cp /tests/security-notices/{FileResponse.qml,check.sh} /tmp
 sed -i 's|unix:path=/nonexistent|unix:path=/run/test-bus|' /tmp/check.sh
 cat >/tmp/config <<'EOF'
@@ -101,6 +109,9 @@ for i in {1..50};do test -e /run/ready && break; sleep .1;done
 test -e /run/ready
 setpriv --reuid=1000 --regid=1000 --init-groups --no-new-privs bash /tmp/check.sh
 test ! -f /home/fixture/invoice.pdf
+copy="$home/.local/share/greyward/restore-staging/invoice.pdf"
+test "$(stat -c '%u:%a' "$copy")" = 1000:600
+grep -Fqx 'harmless graphical authorization test' "$copy"
 find /var/lib/greyward/quarantine/1000 -type f -exec grep -Flx 'harmless graphical authorization test' {} + |grep -q .
 
 GATE

@@ -236,6 +236,11 @@ history explains missing observations rather than claiming no unknown devices.
 
 ## Security Center interaction contract
 
+The graphite sidebar and its divider extend to the top edge at every width.
+Paint them outside the scrolling area so WebKit clipping cannot expose a
+strip above the logo. Check the full and compact layouts with
+`clip-path: inset(0)` on `#app`, both at the top and after scrolling.
+
 The native title bar, page heading and sidebar brand move the window.
 Keep controls independent and limit text selection to fields and copyable
 evidence. Test both a missed drag on a label and a drag across diagnostics.
@@ -256,7 +261,16 @@ the same order as the labelled rows. The rows remain the keyboard targets.
 Show one next action for a finding, or one link to the system checks when
 settled. Reserve amber for findings and keep routine actions silver.
 
-Keep scan actions with definition status. Keep available packages ahead of
+Behavioral cards offer Review, Scan… and Dismiss even while status refreshes.
+Review opens the incident and puts the contributing event first when retained.
+Scan… opens the file and folder choices. Dismiss removes only the matching
+alert from the desktop queue. The desktop remembers up to 64 dismissals
+for this session. A new incident, changed evidence text or a higher score
+can alert again. Dismissal never grants access or deletes observations.
+
+Show arrival scanning and pending work beside readiness. Keep definitions,
+publication time and updater state aligned. Put age and engine information
+under Scanner details. Keep scan actions with definition status. Keep available packages ahead of
 compatibility holds and firmware review separate. A missing notification
 preference must be distinguishable from a confirmed off setting.
 

@@ -53,10 +53,9 @@ if jq -e '(.barPinnedApps // null) == ["brave-browser", "tabby", "org.gnome.Naut
   exit 0
 fi
 
-# The presence of the DMS-owned key is the durable distinction between an
-# initial seed and an established user's choices. Do not maintain a second
-# GREYWARD favorites database or marker file.
-if jq -e 'has("barPinnedApps")' "$state_file" >/dev/null 2>&1; then
+# Session format 8 omits defaults, including an explicitly emptied pin list.
+# A saved compact session already owns its layout even without the key.
+if jq -e 'has("barPinnedApps") or (.configVersion | type == "number" and . >= 8)' "$state_file" >/dev/null 2>&1; then
   exit 0
 fi
 

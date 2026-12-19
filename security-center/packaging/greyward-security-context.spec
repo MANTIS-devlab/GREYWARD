@@ -1,6 +1,6 @@
 Name:           greyward-security-context
 Version:        0.1.0
-Release:        205%{?dist}
+Release:        206%{?dist}
 Summary:        GREYWARD OpenSnitch control plane and Security Context session bus
 License:        GPL-3.0-only
 Source0:        %{name}-%{version}.tar.gz
@@ -310,6 +310,9 @@ fi
 
 
 %changelog
+* Fri Dec 18 2026 MANTIS SYSTEMS - 0.1.0-206
+- Hold decisions open, verify quarantine follow-up scans and restore to review only.
+
 * Thu Dec 17 2026 MANTIS SYSTEMS - 0.1.0-205
 - Bound receipt eviction without temporary filesystem access in the confined scanner.
 

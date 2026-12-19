@@ -403,7 +403,7 @@ def build_sources(stage, offline):
     release = json.loads((stage / "dms-release.json").read_text())
     if release["schema"] != "greyward.dms-release/v1":
         raise ValueError("Invalid DMS release manifest")
-    runtimes = list((stage / "rpms").glob("greyward-dms-*.rpm"))
+    runtimes = list((stage / "rpms").glob("greyward-dms-[0-9]*.rpm"))
     if len(runtimes) != 1:
         raise ValueError("Exactly one packaged DMS runtime is required")
     sources = (stage / "zsh/sources.env").read_text()

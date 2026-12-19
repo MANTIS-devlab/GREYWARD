@@ -132,6 +132,32 @@ Scope {
         root.attentionId = "";
         root.previousIds = [];
     }
+    // Only the alert queue is dismissible. The posture, raw findings, history
+    // and decision leases stay intact. Never silence an application or PID.
+    property var dismissedIncidents: []
+    function incidentKey(item) {
+        if (item?.kind !== "behavioral" || !/^incident-[a-f0-9]{24}$/.test(item.incident_ref)
+                || item.id !== "behavioral:" + item.incident_ref) return "";
+        return JSON.stringify([item.id, item.behavioral_score, item.behavioral_class,
+                               item.severity, item.application, item.title, item.detail]);
+    }
+    function visibleNotices(items) {
+        return items.filter(row => !dismissedIncidents.includes(incidentKey(row)));
+    }
+    function dismissIncident(item) {
+        const key = incidentKey(item);
+        const items = presentation.notification_items || [];
+        if (!key || !items.some(row => incidentKey(row) === key)) return;
+        // Retire only the matching, ticket-bound desktop delivery. Leaving it
+        // live lets the notification daemon quietly replace it on escalation.
+        const delivery = NotificationService.notifications.find(wrapper =>
+            incidentKey(noticeFor(wrapper)) === key);
+        if (delivery) NotificationService.dismissNotification(delivery);
+        dismissedIncidents = dismissedIncidents.slice(-63).concat(key);
+        if (attentionId === item.id) attentionId = "";
+        previousIds = previousIds.filter(id => id !== item.id);
+        presentation = Object.assign({}, presentation, {notification_items:visibleNotices(items)});
+    }
     function refreshSummary() {
         if (requestPending) { refreshAgain = true; return; }
         requestPending = true;
@@ -150,7 +176,8 @@ Scope {
             }
             requestTimeout.stop(); root.requestPending = false; root.clockNow = Date.now();
             const nextFreshUntil = Date.parse(next.fresh_until || "");
-            const eligibleItems = next.notification_items || [];
+            const eligibleItems = visibleNotices(next.notification_items || []);
+            next.notification_items = eligibleItems;
             const ids = eligibleItems.filter(item => item.severity !== "INFO").map(item => item.id);
             const newItem = ids.find(id => root.previousIds.indexOf(id) < 0);
             if (root.initialized && newItem && (!root.primaryItem || eligibleItems[0]?.id === newItem)) {
@@ -257,6 +284,9 @@ Scope {
 
     function runAction(item, action) {
         if (!item?.id || typeof item.id !== "string" || !action?.id) return;
+        // Presentation and navigation remain safe during an evidence refresh.
+        if (action.id === "dismiss_incident") { dismissIncident(item); return; }
+        if (action.id === "scan_options" && incidentKey(item)) { openRoute("files"); return; }
         if (action.id === "open") {
             openRoute(item.route, item.incident_ref || item.resource_ref);
             return;
@@ -304,9 +334,9 @@ Scope {
             call("ClearClipboard", [variantString(item.id)], function(result) {
                 finish(result?.ok === true && result.state === "CLEARED" ? qsTr("Clipboard cleared") : unknown);
             });
-        } else if (live.review_ref && ["quarantine", "allow_day", "revoke"].includes(action.id)) {
-            const expected = {quarantine:"QUARANTINED", allow_day:"ALLOWED", revoke:"DETECTED"}[action.id];
-            const message = {quarantine:qsTr("File quarantined"), allow_day:qsTr("Temporary exception verified"), revoke:qsTr("Exception removed")}[action.id];
+        } else if (live.review_ref && ["quarantine", "allow_day", "revoke", "restore", "scan_system"].includes(action.id)) {
+            const expected = {quarantine:"QUARANTINED", allow_day:"ALLOWED", revoke:"DETECTED", restore:"RESTORED", scan_system:"SCAN_STARTED"}[action.id];
+            const message = {quarantine:qsTr("File quarantined"), allow_day:qsTr("Temporary exception verified"), revoke:qsTr("Exception removed"), restore:qsTr("Copy restored for review"), scan_system:qsTr("System scan started")}[action.id];
             call("RespondFileNotice", [variantString(JSON.stringify({ref:live.review_ref, action:action.id}))], function(result) {
                 finish(result?.state === expected ? message :
                        result?.state === "STALE" ? qsTr("This finding changed. Review it in File Security.") :

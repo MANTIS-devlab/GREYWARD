@@ -108,3 +108,29 @@ test('explicitly disabled filtering is inactive even while a VPN is active', () 
     assert.equal(result.value,'Protection inactive'); assert.equal(result.tone,'critical');
     assert.match(result.detail,/VPN active/);
 });
+
+test('incident dismissal only retires the indicated alert and its bound delivery', () => {
+    const source = fs.readFileSync(new URL('../environment/session/dms-fedora45-plugins/greywardSecure/SecurityClient.qml', import.meta.url), 'utf8');
+    const incident_ref = 'incident-' + 'a'.repeat(24);
+    const warning = {kind:'behavioral', incident_ref, id:'behavioral:'+incident_ref, severity:'WARNING', behavioral_score:35, detail:'Launch'};
+    const other = {id:'usb:pending', kind:'usb', severity:'ACTION'};
+    const changes = [{...warning,behavioral_score:60}, {...warning,severity:'CRITICAL'}, {...warning,detail:'New evidence'}];
+    const dismissed = [];
+    const scope = vm.createContext({
+        dismissedIncidents:[], attentionId:warning.id, previousIds:[warning.id, other.id],
+        presentation:{notification_items:[warning, other], notices:[warning], fresh_until:'expired'},
+        NotificationService:{notifications:[other, warning], dismissNotification:item=>dismissed.push(item)},
+        noticeFor:item=>item,
+    });
+    vm.runInContext(source.slice(source.indexOf('function incidentKey('),source.indexOf('function refreshSummary(')), scope);
+    scope.dismissIncident(other);
+    scope.dismissIncident(changes[0]);
+    assert.equal(dismissed.length,0);
+    scope.dismissIncident(warning);
+    assert.deepEqual(dismissed,[warning]);
+    assert.deepEqual(scope.presentation.notification_items,[other]);
+    assert.deepEqual(scope.presentation.notices,[warning]);
+    assert.equal(scope.presentation.fresh_until,'expired');
+    assert.equal(scope.attentionId,'');
+    assert.deepEqual(scope.visibleNotices([warning,other,...changes]),[other,...changes]);
+});

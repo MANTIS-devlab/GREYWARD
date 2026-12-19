@@ -202,8 +202,18 @@ def admin_inputs(manifest):
 
 
 def selected_dms():
-    result = subprocess.run([str(VERIFY)], check=True, capture_output=True, text=True, timeout=30)
-    root = Path(result.stdout.strip())
+    # Mixed-version upgrades can still have the v2.0 verifier installed.
+    # Never retry a failed verification with weaker flags.
+    def verified(*options):
+        result = subprocess.run([str(VERIFY), *options], check=True,
+                                capture_output=True, text=True, timeout=30)
+        return Path(result.stdout.strip())
+
+    root = verified()
+    if root.name.startswith('v2.2.1-'):
+        root = verified('--authentication')
+        if root.name != 'v2.0.0-14':
+            raise RuntimeError('Unexpected protected authentication release')
     if (root.parent != Path('/usr/lib/greyward/dms')
             or not re.fullmatch(r'v\d+\.\d+\.\d+-\d+', root.name)):
         raise RuntimeError('Invalid verified DMS selection')

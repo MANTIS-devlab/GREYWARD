@@ -44,8 +44,12 @@ ShellRoot {
     TestCase { id:testCase; when:false }
     Timer { interval:4300; running:true; onTriggered:root.click("Allow for 24 h") }
     Timer { interval:5400; running:true; onTriggered:root.click("Confirm") }
-    Timer { interval:14200; running:true; onTriggered:console.warn("RESULT",client.actionMessage) }
+    Timer { interval:20000; running:true; onTriggered:console.warn("RESULT",client.actionMessage) }
     Timer { interval:8300; running:true; onTriggered:root.click("Undo exception") }
     Timer { interval:11000; running:true; onTriggered:root.click("Quarantine") }
     Timer { interval:12300; running:true; onTriggered:root.click("Confirm") }
+    Timer { interval:14600; running:true; onTriggered:root.click("Restore for review") }
+    Timer { interval:15700; running:true; onTriggered:root.click("Cancel") }
+    Timer { interval:16800; running:true; onTriggered:root.click("Restore for review") }
+    Timer { interval:18000; running:true; onTriggered:root.click("Confirm") }
 }

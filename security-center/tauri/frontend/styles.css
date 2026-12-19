@@ -1699,10 +1699,18 @@ body { background-image: radial-gradient(1000px circle at 100% 0, rgba(159, 190,
 .network-activity-health h2 { font-size: 22px; }
 .network-summary-card strong { font-size: 26px; }
 .file-security-hero h2 { font-size: 26px; }
-.file-security-definitions .fact-line { grid-template-columns: 1fr 1fr; gap: 16px; }
-.file-security-definitions .fact-line > div { min-width: 0; padding: 0; }
-.file-security-definitions .fact-line strong { font-size: 12px; overflow-wrap: normal; }
-.file-security-hero .technical-disclosure { margin-top: 12px; }
+.scanner-facts { margin: 0; font-size: 13px; line-height: 1.45; }
+.scanner-facts > div, .arrival-status { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; }
+.scanner-facts > div { justify-content: space-between; padding: 9px 0; }
+.scanner-facts > div:first-child { padding-top: 0; }
+.scanner-facts > div + div { border-top: 1px solid var(--line); }
+.scanner-facts dt, .arrival-status span { color: var(--muted); }
+.scanner-facts dd { margin: 0; font-weight: 560; font-variant-numeric: tabular-nums; }
+.scanner-facts dd, .scanner-facts dt, .arrival-status > * { overflow-wrap: anywhere; }
+.arrival-status { margin-top: 18px; font-size: 13px; line-height: 1.5; }
+.arrival-status strong { font-weight: 560; }
+.file-security-hero .arrival-status p { flex-basis: 100%; font-size: inherit; }
+.file-security-hero .technical-disclosure { margin-top: 8px; }
 .file-detection-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px 24px; min-height: 0; padding: 16px 0; }
 .file-detection-row > div:first-child { grid-column: 1; grid-row: 1 / span 2; min-width: 0; overflow-wrap: anywhere; }
 .file-detection-row > .status { grid-column: 2; grid-row: 1; justify-self: end; }

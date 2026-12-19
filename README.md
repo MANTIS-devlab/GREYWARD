@@ -17,11 +17,13 @@ GREYWARD is an independent Linux distribution built on Fedora 45. It brings appl
 
 **GREYWARD Security Center** brings an application’s permissions and observed behavior together. You can trace network connections back to the processes that made them, review related file detections and restrict access from the same interface.
 
+**[GREYWARD 0.6.2 Cicada](docs/patch-notes/0.6.2-cicada.md)** is now on `main`. It brings DMS 2.2.1 to the desktop, keeps protected sign-in separate and puts more file and incident controls in reach from the taskbar.
+
 <p align="center">
   <a href="https://drive.proton.me/urls/VTQMS62K7G#uAR0SyiJuZwe"><img alt="Download GREYWARD 0.6.0 Cicada" src="https://img.shields.io/badge/Download-0.6.0%20Cicada-C9CCD1?style=for-the-badge&labelColor=24262A"></a>
 </p>
 
-<p align="center"><sub>Generation 2 · x86_64 offline installer · 5.53 GiB · Proton Drive</sub><br>
+<p align="center"><sub>Available download · 0.6.0 Cicada · x86_64 offline installer · 5.53 GiB · Proton Drive</sub><br>
   <sub><a href="docs/patch-notes/0.6.0-cicada.md">SHA-256 and release notes</a> · <a href="#legacy-downloads">Legacy versions on SourceForge</a></sub></p>
 
 <p align="center">
@@ -36,7 +38,9 @@ GREYWARD is an independent Linux distribution built on Fedora 45. It brings appl
 
 ## The GREYWARD desktop
 
-The desktop runs on **Labwc** and **DankMaterialShell**. Alongside workspaces and system controls, the panel shows live network activity and device access. Camera and microphone notifications are on by default.
+The desktop pairs **Labwc** with **DankMaterialShell**. The bottom bar keeps the clock, workspaces and security controls where you expect them. Camera and microphone notifications are on by default.
+
+In 0.6.2, GREYWARD gives you time to read a warning. A card that needs a decision stays open until you dismiss it or the event clears. You can review a suspicious process or confirm a file action from the card. Dismissing an alert leaves the event in Security History and grants no permission.
 
 In **Strata Files**, malware scan results appear alongside file properties. The file manager can also create copies of supported images and PDFs with metadata removed, leaving the originals intact.
 
@@ -66,7 +70,7 @@ Office is powered by [WordCraft](https://github.com/storytold/wordcraft), [GridC
 
 ## Generation 2
 
-**[0.6.0 Cicada](docs/patch-notes/0.6.0-cicada.md)** introduces a common set of protection checks across the desktop. The panel, terminal and Security Center draw on the same evidence. If a service stops reporting or its data expires, GREYWARD shows the gap in coverage.
+The panel, terminal and Security Center draw on the same evidence. If a service stops reporting or its data expires, GREYWARD shows the gap in coverage.
 
 Each protection service enforces its own policy. Closing Security Center leaves the firewall active and protected folders locked.
 
@@ -129,7 +133,7 @@ Security Center runs without root privileges. Its Rust backend evaluates local o
 
 ## Try it in a VM
 
-[Download GREYWARD 0.6.0 Cicada and its checksum from Proton Drive](https://drive.proton.me/urls/VTQMS62K7G#uAR0SyiJuZwe). The x86_64 installer works offline.
+[Download GREYWARD 0.6.0 Cicada and its checksum from Proton Drive](https://drive.proton.me/urls/VTQMS62K7G#uAR0SyiJuZwe). This offline installer predates the [0.6.2 source update](docs/patch-notes/0.6.2-cicada.md).
 
 **Tested VM configuration** · QEMU/KVM · UEFI · 6 vCPUs · 4.5 GiB RAM · 40 GiB blank disk
 
@@ -184,11 +188,11 @@ c0e3b341bf828ba6da120e3e9bba4eb591d8efe586a0b7c7fd2a92a7b2ccefd7
 
 ## Project status
 
-**Cicada is a prerelease.** The encrypted installation test in QEMU/KVM reached the protected desktop with SELinux enforcing and passed all eight runtime security domain checks. Full Secure Boot, physical hardware and in-place upgrade testing remain open for this image.
+**Cicada is a prerelease.** The first 0.6.2 image reached the protected desktop after an offline encrypted installation and a cold boot in QEMU/KVM. The revised image reached the keyboard chooser in Hyper-V with Secure Boot enabled. See the [0.6.2 test record](docs/patch-notes/0.6.2-cicada.md#validation-and-limits) for the remaining checks.
 
 Application isolation is opt-in. Screen sharing is restricted in the protected session, and managed DNS cannot cover every encrypted resolver. GREYWARD has not undergone an independent security audit.
 
-[Release validation](docs/patch-notes/0.6.0-cicada.md#validation-and-limits) · [Hardware testing guide](docs/contributing/HARDWARE_TESTING.md) · [Threat model](docs/security/THREAT_MODEL.md)
+[0.6.0 installer validation](docs/patch-notes/0.6.0-cicada.md#validation-and-limits) · [Hardware testing guide](docs/contributing/HARDWARE_TESTING.md) · [Threat model](docs/security/THREAT_MODEL.md)
 
 ## Contributing
 

@@ -1,7 +1,7 @@
 {
   "schema": "greyward.dms-release/v1",
   "status": "physical-migration-test-not-release-accepted",
-  "releaseId": "v2.0.0-12",
+  "releaseId": "v2.0.0-14",
   "dms": {
     "tag": "v2.0.0",
     "commit": "9b413296b16721f7679fb62e624cb1ed2433fa58",
@@ -167,7 +167,7 @@
     },
     {
       "file": "greyward-security-cards.patch",
-      "sha256": "e3d3a691c2ffc6a5a8b80327907c5d8838086dce4c9876bddcd6abc1bc9c44e9",
+      "sha256": "691d7c0d77161df9bb9f49ed17020af24c356b8b5afe2f7e8a1e7e0504b5ccdf",
       "reason": "Render matched Security Context events through the existing DMS popup manager.",
       "preimages": {
         "Modules/Notifications/Popup/NotificationPopup.qml": "9992d6c4c918b053e991d0b5189c25802f248100e468d57149e49178f25072c4"
@@ -188,7 +188,7 @@
     }
   ],
   "shell": {
-    "sha256": "93ec57fd1850a07c3e834d8c9b64f6e565435f1d02b4c457b05cc03c2c3039a6",
+    "sha256": "6441778de4ad3ca25539616a2d399a38d2e47d38b743f897a999d2486182fffa",
     "patchedFiles": 19,
     "qmlFiles": 987,
     "commonQmlFiles": 160,
@@ -247,9 +247,9 @@
     "greywardPublicIp/PublicIpWidget.qml": "9901ac814bf0dfa341b3f9dc3718c2742eac48616cfa2845ec21c95dd70819b8",
     "greywardPublicIp/plugin.json": "864ce1accdb547094c22fe488557a88338cf61b74c5e53a4b6ec7b60df428f33",
     "greywardSecure/SecureWidget.qml": "13f44315d586eb48d5eb36f041f3412d11e89b55daf43f014f8141861e8e817d",
-    "greywardSecure/SecurityClient.qml": "4584ec7640caecb0d49a1fe27996a4c33c2dd4fb971eba48c538827ddf8e9254",
+    "greywardSecure/SecurityClient.qml": "2339a01a160c7120a4157f0b7e56f80a902db996ab49f4f7da1fff70b4b05813",
     "greywardSecure/SecurityLauncher.qml": "a58f1d655b21191cf0f309326f4005ca700907a9117a8c0342f34d901b3266f7",
-    "greywardSecure/SecurityNotice.qml": "8f5f093da26b83591bca4b1c6c5b4a7b4b1d04970b10f526934580c99ce142e3",
+    "greywardSecure/SecurityNotice.qml": "df9ffc87bafe142f1b3a7aef78130b4b724033c6153d2f727c7fb3ccd1faaef0",
     "greywardSecure/SecuritySeal.qml": "cdf2e5be9e18c6be8d807acc497b38a7e91636ab2e31ee314be13efce5c22e75",
     "greywardSecure/SecurityTab.qml": "e20cf87bf8447f19636208214b61bb5cf03eb31fe21bccb0bd70fbbaecb73e50",
     "greywardSecure/SecurityViewport.qml": "1b5110666c39429012fe6e9968d40542f2aecea11b9f4d76cd5a38ef7f477557",
@@ -291,13 +291,13 @@
     "greywardPublicIp/CountryFlags.js": "19e5e788c065a61f5e90561eb8d1532413f09058ebfb39f22203d7a5c5c2331c"
   },
   "candidatePackages": {
-    "dms": "greyward-dms-2.0.0-12.fc45.x86_64",
+    "dms": "greyward-dms-2.0.0-14.fc45.x86_64",
     "session": "0.1.0-55",
     "files": "1.3.1-14",
-    "securityCenter": "0.1.0-188",
-    "applicationSecurity": "0.1.0-104",
-    "enrollment": "0.1.0-132",
-    "securityContext": "0.1.0-205"
+    "securityCenter": "0.1.0-191",
+    "applicationSecurity": "0.1.0-106",
+    "enrollment": "0.1.0-134",
+    "securityContext": "0.1.0-206"
   },
   "acceptance": {
     "releaseAccepted": false,

@@ -2,7 +2,7 @@
 
 [System architecture](../../docs/architecture/ARCHITECTURE.md) · [Release inputs](../../docs/STATUS.md#where-the-version-comes-from) · [Installer](../../docs/architecture/ISO_CREATION.md)
 
-The [manifest](manifest.json) identifies the release. [Provisioning](provision.sh) and [first boot](provision-firstboot.sh) configure the target. [Enrollment](../../packaging/greyward-enrollment/) prepares the protected session. See the [Cicada tests](../../docs/patch-notes/0.6.0-cicada.md#validation-and-limits) for what has been exercised on an installed system.
+The [manifest](manifest.json) identifies the release. [Provisioning](provision.sh) and [first boot](provision-firstboot.sh) configure the target. [Enrollment](../../packaging/greyward-enrollment/) prepares the protected session. See the [the 0.6.2 tests](../../docs/patch-notes/0.6.2-cicada.md#validation-and-limits) for what has been exercised on an installed system.
 
 The builder supplies matched Security Center and Context packages. [Staging](../image/build.sh) selects the [Fedora 45 DMS receipt](dms-fedora45-release.json) and corresponding plugins. Keep development tools and credentials outside the installed payload.
 
