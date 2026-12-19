@@ -165,7 +165,8 @@ class PublicationBoundaryTests(unittest.TestCase):
         captures = re.findall(r'<img[^>]+src="(docs/assets/[^"]+)"', result)
         captures += re.findall(r'!\[[^]]*\]\((docs/assets/[^)]+)\)', result)
         expected = [
-            'docs/assets/gen2/terminal-files-full-2048x1152.webp',
+            'docs/assets/gen2/terminal-files.png',
+            'docs/assets/gen2/network-activity.png',
             'docs/assets/screenshots/0.5.8/greyward-desktop-overview.gif',
             'docs/assets/gen2/greyward.svg',
             'docs/assets/gen2/network.webp',

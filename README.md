@@ -32,7 +32,7 @@ GREYWARD is an independent Linux distribution built on Fedora 45. It brings appl
   <a href="docs/REPOSITORY_MAP.md">Source guide</a>
 </p>
 
-![Full GREYWARD 0.5.7 Sophon desktop with Terminal and Files open](docs/assets/gen2/terminal-files-full-2048x1152.webp)
+![GREYWARD Terminal showing protection status beside Strata Files](docs/assets/gen2/terminal-files.png)
 
 ## The GREYWARD desktop
 
@@ -41,6 +41,8 @@ The desktop runs on **Labwc** and **DankMaterialShell**. Alongside workspaces an
 In **Strata Files**, malware scan results appear alongside file properties. The file manager can also create copies of supported images and PDFs with metadata removed, leaving the originals intact.
 
 **GREYWARD Office** includes Writer, Sheets, Slides and PDF. All four work offline and receive updates through a signed package channel. The desktop also ships with Brave, MailCraft, VLC and Proton VPN, with additional Flatpak applications available through Bazaar.
+
+![Security Center showing live network connections by application alongside Strata Files](docs/assets/gen2/network-activity.png)
 
 ### Protected Administration
 
