@@ -55,7 +55,7 @@ test("English and French empty, unavailable, populated and detail views have com
     const app={record:{identity:{installation_ref:ref("installation"),display_name:"Test application",provider:"RPM",provenance:{state:"VERIFIED"}}},protection:{...snapshot(),health:"UNKNOWN",effective_profile:null}};
     const resource={resource_ref:ref("resource"),label:"SSH keys",category:"CREDENTIALS",coverage:"UNKNOWN"};
     for(const html of [renderer.inventory({},"applications"),renderer.inventory({envelope:{projection:{applications:[app]}}},"applications"),
-      renderer.inventory({envelope:{projection:{resources:[resource]}},grants:{grants:[]}},"resources"),
+      renderer.inventory({envelope:{projection:{resources:[resource]}},grants:{policy_revision:1,grants:[]}},"resources"),
       renderer.detail(resource,"resources",[],true),renderer.detail(app,"applications",[],false),renderer.events({events:[{event_type:"SENSITIVE_ACCESS_BLOCKED",outcome:"DENIED"}]})]) {
       assert.doesNotMatch(html,/guard\.[a-zA-Z]|route\.apps|ui\.close/);
     }
@@ -63,7 +63,7 @@ test("English and French empty, unavailable, populated and detail views have com
 });
 test("unavailable read exposes no mutation; stored grants are not presented as current enforcement",()=>{
   const renderer=view();
-  const html=renderer.inventory({grants:{grants:[]}},"resources");
+  const html=renderer.inventory({grants:{policy_revision:1,grants:[]}},"resources");
   assert.doesNotMatch(html,/guard-register-form|data-guard-grant|is-verified/);
   const detail=renderer.detail({resource_ref:ref("resource"),category:"CREDENTIALS",label:'<img src=x onerror="run()">',coverage:"UNKNOWN"},"resources",[{grant_ref:ref("grant"),resources:[ref("resource")]}],false);
   assert.match(detail,/&lt;img/);assert.doesNotMatch(detail,/<img|is-verified|data-guard-grant/);
@@ -80,11 +80,11 @@ test("sensitive denial has no Allow action; unknown outcomes remain unconfirmed"
 });
 test("managed isolation can be offered without enabling unenrolled resource or grant changes",()=>{
   const renderer=view();
-  const data={envelope:{projection:{applications:[],resources:[]}},grants:{grants:[],capabilities:{isolation:true,policy_changes:false}}};
+  const data={envelope:{projection:{applications:[],resources:[]}},grants:{policy_revision:1,grants:[],capabilities:{isolation:true,policy_changes:false}}};
   assert.match(renderer.inventory(data,"applications"),/data-guard-run/);
   assert.doesNotMatch(renderer.inventory(data,"resources"),/guard-register-form|data-guard-grant/);
   for(const capabilities of [undefined,{isolation:"true",policy_changes:"true"},{isolation:false,policy_changes:false}]) {
-    const unavailable={...data,grants:{grants:[],capabilities}};
+    const unavailable={...data,grants:{policy_revision:1,grants:[],capabilities}};
     assert.doesNotMatch(renderer.inventory(unavailable,"applications"),/data-guard-run/);
     assert.doesNotMatch(renderer.inventory(unavailable,"resources"),/guard-register-form/);
   }
@@ -94,7 +94,7 @@ test("connected UNKNOWN state explains unavailable enrollment controls without p
   for(const language of ['en','fr']) {
     const renderer=view(language);
     const data={coverage:{projection:{protection:{health:'UNKNOWN',effective_profile:null}}},
-      envelope:{projection:{resources:[]}},grants:{grants:[],capabilities:{isolation:true,policy_changes:false}}};
+      envelope:{projection:{resources:[]}},grants:{policy_revision:1,grants:[],capabilities:{isolation:true,policy_changes:false}}};
     const html=renderer.inventory(data,'resources');
     assert.match(html,/data-guard-connection="connected"/);
     assert.match(html,/guard-setup/); assert.match(html,/data-page="applications"/);
@@ -140,9 +140,9 @@ test("optional portal coverage is explicitly unverified without erasing baseline
 
 test("folder setup distinguishes empty, read-only and incomplete evidence", () => {
   const renderer = view();
-  const data = {envelope:{projection:{resources:[]}}, grants:{capabilities:{policy_changes:true}}};
+  const data = {envelope:{projection:{resources:[]}}, grants:{grants:[],policy_revision:1,capabilities:{policy_changes:true}}};
   assert.match(renderer.inventory(data, "resources"), /Choose Protect a folder/);
-  assert.match(renderer.inventory({...data, grants:null}, "resources"), /Adding folders is unavailable/);
+  assert.match(renderer.inventory({...data, grants:null}, "resources"), /permissions could not be verified/);
   const missing = renderer.inventory({...data, envelope:{projection:{}}}, "resources");
   assert.doesNotMatch(missing, /No protected folders|guard-register-form/);
   assert.match(missing, /Protection provider unavailable/);
@@ -151,9 +151,34 @@ test("folder setup distinguishes empty, read-only and incomplete evidence", () =
 test("an isolated session with no registered folders claims no folder coverage", () => {
   for (const language of ["en", "fr"]) {
     const data = {coverage:{projection:{protection:snapshot()}}, envelope:{projection:{resources:[]}},
-      grants:{grants:[], capabilities:{isolation:true, policy_changes:false}}};
+      grants:{policy_revision:1,grants:[], capabilities:{isolation:true, policy_changes:false}}};
     const html = view(language).inventory(data, "resources");
     assert.match(html, language === "en" ? /Session isolation is active/ : /La session est isolée/);
     assert.doesNotMatch(html, /guard-register-form|guard\.verified|labels on registered folders|étiquettes des dossiers enregistrés/);
+  }
+});
+
+test("locking a private folder is distinct from granting access, including on an empty desktop", () => {
+  for (const language of ["en", "fr"]) {
+    const renderer = view(language);
+    const data = {envelope:{projection:{resources:[],policy_revision:7}}, locks:{current:true,count:1},
+      grants:{policy_revision:7, grants:[], capabilities:{policy_changes:false}}};
+    const scope = language === "en" ? /all desktop apps/ : /toutes les applications du bureau/;
+    const unknown = language === "en" ? /permissions could not be verified/ : /Impossible de vérifier les autorisations/;
+    const visible = renderer.inventory(data, "resources");
+    assert.match(visible, scope);
+    assert.doesNotMatch(visible, /guard-register-form|data-guard-grant|SSH|guard\.lockScope/);
+    const item = {resource_ref:ref("resource"), category:"CREDENTIALS", label:"Keys", coverage:"UNKNOWN"};
+    const existing = [{grant_ref:ref("grant"), resources:[item.resource_ref]}];
+    const recorded = renderer.detail(item, "resources", existing, false);
+    assert.match(recorded, /data-guard-revoke/);
+    assert.doesNotMatch(recorded, /SSH|data-guard-grant/);
+    assert.match(renderer.detail(item, "resources", undefined, false), unknown);
+    for (const grants of [null, {}, {...data.grants, policy_revision:8}, {...data.grants, grants:null}]) {
+      const missing = renderer.inventory({...data, grants}, "resources");
+      assert.match(missing, unknown);
+      assert.doesNotMatch(missing, scope);
+      assert.doesNotMatch(missing, /data-guard-revoke|guard-register-form|data-guard-grant/);
+    }
   }
 });

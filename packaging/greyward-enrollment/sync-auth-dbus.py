@@ -151,6 +151,7 @@ def main():
         require(not pending.exists() and not pending.is_symlink(),
                 'The protected desktop upgrade is incomplete')
         migration['finish_receipt']()
+        migration['check_private_quickshell'](desktop)
         sync()
 
 

@@ -127,6 +127,7 @@ class IntelligenceQuality(TestCase):
    self.assertEqual(value['decision'],'ALLOWED');self.assertEqual(value['behavioral']['score'],10)
    self.assertEqual(value['behavioral']['scope'],'PROCESS_INSTANCE')
    n.decorate([event]);query.assert_called_once()
+   self.assertEqual(query.call_args.args[0]['view'],'process_assessments')
   n._cache.clear()
   with mock.patch.object(n.feodo,'load_snapshot',return_value=feed),mock.patch.object(n.intelligence_client,'snapshot',return_value={'sensor':{'state':'UNAVAILABLE'}}):
    value=n.decorate([{**event,'destination':{'ip':'2.2.2.2','port':443}}])[0]

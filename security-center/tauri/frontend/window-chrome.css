@@ -27,6 +27,12 @@ body { overflow: hidden; background: radial-gradient(ellipse at 90% 0, #30333538
 #app { position: fixed; inset: var(--window-chrome-height) 0 0; box-sizing: border-box; overflow: auto; }
 .app-shell { min-height: 100%; background: transparent; }
 .security-index { padding-top: calc(20px + var(--window-chrome-height)); }
+@media (min-width: 721px) and (max-height: 690px) {
+  /* Keep the drag area and touch targets intact even with wrapped labels. */
+  .security-index { padding-block: calc(10px + var(--window-chrome-height)) 8px; }
+  .security-index .nav-list { gap: 1px; }
+  .security-index .index-brand { padding-bottom: 6px; }
+}
 .workspace .content-frame { padding-top: 20px; }
 #window-titlebar { position: fixed; z-index: 30; inset: 0 0 auto; height: var(--window-chrome-height); display: flex; align-items: center; background: transparent; border: 0; box-shadow: none; }
 .window-drag-area { flex: 1; height: 100%; min-width: 40px; }

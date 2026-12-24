@@ -16,6 +16,7 @@ import time
 import uuid
 from pathlib import Path
 from greyward_security_context.process_identity import event_time
+from greyward_security_context.network_merge import current_engine, current_projection
 from greyward_security_context.history_evidence import (BUS as HISTORY_BUS, OBJECT as HISTORY_OBJECT,
  LIMIT as HISTORY_LIMIT, REFERENCE as HISTORY_REFERENCE, SCHEMA as HISTORY_SCHEMA)
 try:
@@ -213,19 +214,16 @@ def _opensnitch_control_connected():
    return False
   for line in result.stdout.splitlines():
    fields=line.split()
-   if len(fields) >= 3 and fields[0] == "u_str" and fields[1] == "ESTAB" and str(NETWORK_CONTROL_SOCKET) in line:
+   if len(fields) >= 3 and fields[0] == "u_str" and fields[1] == "ESTAB" and str(NETWORK_CONTROL_SOCKET) in fields[2:]:
     return True
  except (OSError,subprocess.SubprocessError):
   return False
  return False
-def _probe_network_link():
- """Confirm both services and OpenSnitch's established local control connection."""
- return all(_network_service_health())
 def _network_service_health():
  global _NETWORK_HEALTH_CACHE
  with _NETWORK_HEALTH_CACHE_LOCK:
-  current=time.monotonic()
-  if _NETWORK_HEALTH_CACHE and current-_NETWORK_HEALTH_CACHE[0] < NETWORK_HEALTH_CACHE_SECONDS:
+  current=time.clock_gettime(time.CLOCK_BOOTTIME)
+  if _NETWORK_HEALTH_CACHE and 0 <= current-_NETWORK_HEALTH_CACHE[0] < NETWORK_HEALTH_CACHE_SECONDS:
    return _NETWORK_HEALTH_CACHE[1]
   daemon_active=_service_active("opensnitch.service")
   control_active=_service_active("greyward-opensnitch-control-plane.service")
@@ -235,7 +233,8 @@ def _network_service_health():
   return value
 def _network_activity_recent(value,current):
  events=value.get("activity") if isinstance(value.get("activity"),list) else []
- for event in reversed(events[-NETWORK_ACTIVITY_LIMIT:]):
+ # The publisher serializes the newest decisions first.
+ for event in events[:NETWORK_ACTIVITY_LIMIT]:
   if not isinstance(event,dict):
    continue
   occurred_at=event.get("occurred_at")
@@ -251,76 +250,85 @@ def _network_activity_recent(value,current):
   except (TypeError,ValueError,OverflowError):
    continue
  return False
-def _apply_idle_health(value):
- opensnitch=value.get("opensnitch") or {}
- if opensnitch.get("last_seen") or str(opensnitch.get("state") or "").upper() not in {"","UNAVAILABLE","DEGRADED"}:
-  return value
- daemon_active,control_active,connection_active=_network_service_health()
- ready=daemon_active and control_active and connection_active
- detail=("OpenSnitch is connected to GREYWARD; no recent application connections were observed."
-         if ready else "OpenSnitch is running but is not connected to the GREYWARD control plane."
-         if daemon_active and control_active else "OpenSnitch health could not be confirmed.")
- opensnitch["health"]={"state":"IDLE" if ready else "UNAVAILABLE","daemon":"ACTIVE" if daemon_active else "INACTIVE","control_plane":"ACTIVE" if control_active else "INACTIVE","event_stream":"IDLE" if ready else "UNKNOWN","freshness":"FRESH" if ready else "STALE","healthy":ready,"detail":detail}
- if ready:
-  opensnitch["state"]="OPERATING"
-  opensnitch["detail"]=detail
-  capabilities=opensnitch.setdefault("capabilities",{})
-  capabilities.update({"activity":True,"rules":True,"rule_mutation":"TYPED_POLICY"})
- value["opensnitch"]=opensnitch
- return value
-def _normalize_network_capabilities(value):
- opensnitch=value.setdefault("opensnitch",{})
- state=str(opensnitch.get("state") or "UNAVAILABLE").upper()
- health=opensnitch.setdefault("health",{})
- capabilities=opensnitch.setdefault("capabilities",{})
- capabilities["installed"]=bool(capabilities.get("installed", opensnitch.get("version")) or shutil.which("opensnitchd"))
- if state == "OPERATING":
-  capabilities.update({"installed":True,"activity":True,"rules":True,"rule_mutation":"TYPED_POLICY"})
-  health.setdefault("healthy", True)
-  health.setdefault("freshness", "FRESH")
- elif state != "OPERATING":
-  capabilities.update({"activity":False,"rules":False,"rule_mutation":"UNAVAILABLE"})
- health.setdefault("healthy", state == "OPERATING")
- health.setdefault("freshness", "FRESH" if state == "OPERATING" else "STALE")
- if state == "UNAVAILABLE":
-  health.update({"healthy":False,"freshness":"STALE"})
- return value
-def network_summary():
+def _network_snapshot():
  try:
   value=json.loads(NETWORK_STATE_PATH.read_text(encoding="utf-8"))
- except (OSError,json.JSONDecodeError):
-  return _with_policy_summary(_apply_idle_health(unavailable_network_summary()))
- if not isinstance(value,dict) or value.get("schema") != NETWORK_SCHEMA or not isinstance(value.get("opensnitch"),dict):
-  return _with_policy_summary(_apply_idle_health(unavailable_network_summary("GREYWARD received an unsupported OpenSnitch network state.")))
- value=_apply_idle_health(value)
- last_seen=((value.get("opensnitch") or {}).get("last_seen"))
- if last_seen:
-  try:
-   age=(now()-dt.datetime.fromisoformat(str(last_seen).replace("Z","+00:00"))).total_seconds()
-   if age > NETWORK_ACTIVITY_FRESH_SECONDS:
-    if _probe_network_link():
-     recent_activity=_network_activity_recent(value,now())
-     detail=("OpenSnitch is connected to GREYWARD and recent application connections are visible."
-             if recent_activity else "OpenSnitch is connected to GREYWARD; no recent application connections were observed.")
-     value["opensnitch"]["state"]="OPERATING"; value["opensnitch"]["detail"]=detail
-     value["opensnitch"].setdefault("health",{}).update({"state":"ACTIVE" if recent_activity else "IDLE","daemon":"ACTIVE","control_plane":"ACTIVE","event_stream":"OBSERVED" if recent_activity else "IDLE","freshness":"FRESH","healthy":True,"detail":detail})
-    elif age > 120:
-     value["opensnitch"]["state"]="UNAVAILABLE"; value["opensnitch"]["detail"]="The OpenSnitch control connection is unavailable; application protection state cannot be confirmed."
-     value["opensnitch"].setdefault("health",{}).update({"state":"UNAVAILABLE","daemon":"INACTIVE","control_plane":"INACTIVE","event_stream":"STALE","freshness":"STALE","healthy":False,"detail":"The OpenSnitch daemon is not connected to the GREYWARD control plane."})
-    else:
-     value["opensnitch"]["state"]="DEGRADED"; value["opensnitch"]["detail"]="The OpenSnitch control connection could not be confirmed. Recent application activity may be delayed."
-     value["opensnitch"].setdefault("health",{}).update({"state":"DEGRADED","event_stream":"STALE","freshness":"STALE","healthy":False,"detail":"The OpenSnitch daemon is not connected to the GREYWARD control plane; recent application activity may be delayed."})
-  except (TypeError,ValueError):
-   if _probe_network_link():
-    recent_activity=_network_activity_recent(value,now())
-    detail=("OpenSnitch is connected to GREYWARD; recent application connections are visible."
-            if recent_activity else "OpenSnitch is connected to GREYWARD; no recent application connections were observed.")
-    value["opensnitch"]["state"]="OPERATING"; value["opensnitch"]["detail"]=detail
-    value["opensnitch"].setdefault("health",{}).update({"state":"ACTIVE" if recent_activity else "IDLE","daemon":"ACTIVE","control_plane":"ACTIVE","event_stream":"OBSERVED" if recent_activity else "IDLE","freshness":"FRESH","healthy":True,"detail":detail})
-   else:
-    value["opensnitch"]["state"]="UNAVAILABLE"; value["opensnitch"]["detail"]="OpenSnitch freshness could not be verified and its liveness probe failed."
-    value["opensnitch"].setdefault("health",{}).update({"state":"UNAVAILABLE","daemon":"INACTIVE","control_plane":"INACTIVE","event_stream":"STALE","freshness":"STALE","healthy":False})
+ except PermissionError:
+  # Ordinary accounts can request a scoped status but not read wheel's activity.
+  return None
+ except (OSError,ValueError,RecursionError):
+  return unavailable_network_summary()
+ if (not isinstance(value,dict) or value.get("schema")!=NETWORK_SCHEMA
+     or not isinstance(value.get("opensnitch"),dict)
+     or any(not isinstance(value["opensnitch"].get(k,{}),dict) for k in ("health","capabilities","stats"))
+     or any(not isinstance(value.get(k,[]),list) for k in ("activity","rules","applications","port_requests"))
+     or any(not isinstance(row,dict) or not isinstance(row.get("destination",{}),dict) for row in value.get("activity",[]))
+     or not isinstance(value.get("threat_intel",{}),dict)
+     or type(value.get("activity_next_sequence",0)) is not int):
+  return unavailable_network_summary("GREYWARD received an unsupported OpenSnitch network state.")
+ return value
+
+def _normalize_network_capabilities(value, *, restricted=False):
+ op=value["opensnitch"]
+ health=op.setdefault("health",{})
+ caps=op.setdefault("capabilities",{})
+ caps["installed"]=bool(caps.get("installed",op.get("version")) or shutil.which("opensnitchd"))
+ current=now()
+ policy=value["policy"].get("state")
+ if restricted:
+  # LOADED is scoped to the current engine, digest and deadline by the broker.
+  ready=(policy=="LOADED" and current_projection(value["policy"],current)
+         and value["policy"].get("recovery_degraded") is False)
+  if ready:
+   for field in ("generated_at","fresh_until"):
+    value[field]=value["policy"][field]
+   op.update(state="OPERATING",detail="Current application policy loaded. Activity details are restricted.")
+   health.update(state="ACTIVE",event_stream="UNKNOWN",detail=op["detail"])
+ elif value.get("policy_error"):
+  ready=False
+  op.update(state="UNAVAILABLE",detail="Cannot confirm current application policy.")
+ elif op.get("state") not in ("OPERATING","DEGRADED"):
+  ready=False
+  op.update(state="UNAVAILABLE",detail=op.get("detail") or "OpenSnitch is unavailable.")
+ elif not current_engine(value,current):
+  # A live socket diagnoses a quiet link but cannot prove policy or event freshness.
+  ready=False
+  daemon,control,connected=_network_service_health()
+  detail=("OpenSnitch is connected but its latest status could not be verified." if connected
+          else "The OpenSnitch control connection could not be confirmed.")
+  seen=event_time(op.get("last_seen"))
+  age=current.timestamp()-seen if seen is not None else -1
+  state="DEGRADED" if connected or 0 <= age < 120 else "UNAVAILABLE"
+  op.update(state=state,detail=detail)
+  health.update(daemon="ACTIVE" if daemon else "INACTIVE",control_plane="ACTIVE" if control else "INACTIVE")
+ elif policy in ("STALE","DEGRADED") or (policy=="UNAVAILABLE" and value["policy"].get("ok") is True):
+  ready=False
+  op.update(state="DEGRADED",detail="The current application policy or its recovery copy could not be verified.")
+ else:
+  ready=True
+  active=_network_activity_recent(value,current)
+  detail=op.get("detail") if active else "OpenSnitch is connected. No recent application connections were observed."
+  health.update(state="ACTIVE" if active else "IDLE",event_stream="OBSERVED" if active else "IDLE",detail=detail)
+ if not ready:
+  health.update(state=op["state"],event_stream="STALE",detail=op["detail"])
+  # A valid feed and a verified network engine are separate requirements.
+  # Keep the history, but never offer actions from a stale threat snapshot.
+  threat=value.get("threat_intel")
+  if isinstance(threat,dict):
+   threat.update(state="ERROR",last_error=op["detail"],exceptions=[])
+  value["port_requests"]=[]
+ else:
+  caps["installed"]=True
+ health.update(healthy=ready,freshness="FRESH" if ready else "STALE")
+ caps.update(activity=ready and not restricted,rules=ready,rule_mutation="TYPED_POLICY" if ready else "UNAVAILABLE")
+ return value
+
+def network_summary():
+ value=_network_snapshot()
+ if value is None:
+  return _normalize_network_capabilities(_with_policy_summary(unavailable_network_summary()),restricted=True)
  return _normalize_network_capabilities(_with_policy_summary(value))
+
 def _with_network_location(value):
  event=dict(value)
  destination=dict(event.get("destination") or {})
@@ -357,6 +365,8 @@ def network_activity(since_sequence=0,limit=256):
  value=network_summary()
  if not isinstance(value,dict) or value.get("schema") != NETWORK_SCHEMA or not isinstance(value.get("opensnitch"),dict):
   return unavailable_network_activity("GREYWARD received an unsupported OpenSnitch network state.")
+ if value["opensnitch"].get("state")=="OPERATING" and (value["opensnitch"].get("capabilities") or {}).get("activity") is False:
+  return unavailable_network_activity("Activity details are restricted for this account.")
  from greyward_security_context.network_merge import activity_page
  events,selected,next_sequence,reset,gap,has_more=activity_page(value,since_sequence,limit)
  selected=assess_network([_with_network_location(event) for event in selected],observations=events,context_partial=len(events)>=4096)
@@ -547,6 +557,9 @@ def _network_rules_call(member, payload, timeout=8):
   bus.close()
 
 def _with_policy_summary(value):
+ from greyward_security_context.port_events import recent
+ if "port_requests" in value:
+  value["port_requests"]=recent(value["port_requests"],os.getuid())
  # This cached dashboard view exposes aggregates. The Rules manager uses the
  # peer-scoped GetRules API for its paginated, detailed listing.
  rules = [item for item in value.get("rules", []) if isinstance(item, dict) and item.get("source") != "GREYWARD"]
@@ -557,20 +570,34 @@ def _with_policy_summary(value):
    "systems.mantis.greyward.OpenSnitchPolicy1", "/systems/mantis/greyward/OpenSnitchPolicy1",
    "systems.mantis.greyward.OpenSnitchPolicy1", "GetPolicySummary", "", (), timeout=DBUS_CALL_TIMEOUT)))
   if isinstance(result, dict) and result.get("ok") is True:
+   requests = result.pop("port_requests", [])
+   if "port_requests" not in value and isinstance(requests,list):
+    value["port_requests"] = recent(requests,os.getuid())
    value["policy"] = result
- except (dbus.DBusException, AttributeError, TypeError, json.JSONDecodeError):
+ except (dbus.DBusException, AttributeError, TypeError, ValueError, RecursionError):
   pass
  return value
 
 
 class UsbContext:
  def __init__(self): self.adapter=UsbGuardAdapter(); self.events=[]; self.blocked=set(); self.telemetry=user_store(); import_root_spool(self.telemetry)
- def devices(self):
+ def invalidate_devices(self):
+  # A signal can arrive while a collector is waiting on the provider.
+  self._device_generation=object()
+  self._device_cache=None
+ def devices(self,*,background=False):
+  generation=getattr(self,"_device_generation",None)
   cached=getattr(self,"_device_cache",None)
-  if cached and time.monotonic()-cached[0]<2: return cached[1]
+  if cached and cached[2] is generation:
+   # Only the signal-subscribed shell may reuse a successful inventory
+   # between full refreshes. Reviews and errors retain the shorter bound.
+   ttl=10 if background and cached[1][1] is None else 2
+   if time.monotonic()-cached[0]<ttl: return cached[1]
   try: result=(self.adapter.list_devices(),None)
   except UsbGuardError as error: result=([],str(error))
-  self._device_cache=(time.monotonic(),result)
+  if generation is not getattr(self,"_device_generation",None):
+   return [],"USB inventory changed during collection."
+  self._device_cache=(time.monotonic(),result,generation)
   return result
  def device_overview(self,raw_devices=None,devices_error=None):
   raw,error=(self.devices() if raw_devices is None else (raw_devices,devices_error))
@@ -622,7 +649,15 @@ class UsbContext:
   self.events=(self.events+[event])[-64:]
  def summary(self):
   try: value=json.loads(STATE_PATH.read_text(encoding="utf-8"))
-  except (OSError,json.JSONDecodeError): value=unavailable_summary()
+  except (OSError,ValueError,RecursionError): value=None
+  # Refreshing USB information must never make expired network evidence current.
+  if (not isinstance(value,dict) or value.get("schema")!=SCHEMA
+      or not current_projection(value,now(),lifetime=120)
+      or type(value.get("review_count")) is not int
+      or value.get("state") not in ("SECURE","REVIEW NEEDED","UNAVAILABLE")
+      or any(not isinstance(value.get(k),list) or not all(isinstance(row,dict) for row in value[k])
+             for k in ("live_states","recent_events"))):
+   value=unavailable_summary()
   devices,error=self.devices(); blocked=[item for item in devices if item["state"] in ("BLOCK","REJECT")]; current=now()
   device_state=self.device_overview(raw_devices=devices,devices_error=error)
   if error: value["live_states"].append({"kind":"REVIEW NEEDED","state":"UNAVAILABLE","detail":"USBGuard state is unavailable.","observed_at":stamp(current)})
@@ -633,7 +668,7 @@ class UsbContext:
    if event.get("kind")=="USB_SCAN_RESULT" and not event.get("scan_context"):
     event["scan_context"]="REMOVABLE_MEDIA" if "removable" in str(event.get("title","")).lower() else "FILE"
     event["notification"]="HISTORY_ONLY"
-  value["recent_events"]=(value.get("recent_events",[])+self.events)[-64:]; value["generated_at"]=stamp(current); value["fresh_until"]=stamp(current+dt.timedelta(minutes=2));
+  value["recent_events"]=(value.get("recent_events",[])+self.events)[-64:]
   if any(item.get("state") == "UNAVAILABLE" for item in value.get("live_states", [])): value["state"]="UNAVAILABLE"
   value["usb"]={"state":"UNAVAILABLE" if error else ("BLOCKED" if blocked else "CLEAR"),"blocked_count":len(blocked),"device_state":device_state}
   return value
@@ -698,37 +733,19 @@ class SecurityContext(dbus.service.Object):
 
  def __init__(self,bus,usb,sensors,persistence=None):
   self._application_bus=bus; self.application_workflows=ApplicationSecurityWorkflows()
-  super().__init__(bus,OBJECT_PATH); self.usb=usb; self.sensors=sensors; self.persistence=persistence or PersistenceMonitor(); self.safe_open_processes={}; self.privacy_capsule=PrivacyCapsule(); self._capsule_lock=threading.Lock(); self._summary_cache=None; self._summary_cache_at=0.0; self._summary_cache_lock=threading.Lock(); self.clipboard_category=None; self.clipboard_observed_at=None; self._network_notification_seen=set(); self._network_notification_initialized=False; self._network_notification_deadlines={}; self.clipboard_observer=ClipboardObserver(lambda category: GLib.idle_add(self._on_clipboard_category,category)); self.portal=PortalContext(bus,lambda: GLib.idle_add(self._on_privacy_source_changed))
+  super().__init__(bus,OBJECT_PATH); self.usb=usb; self.sensors=sensors; self.persistence=persistence or PersistenceMonitor(); self.safe_open_processes={}; self.privacy_capsule=PrivacyCapsule(); self._capsule_lock=threading.Lock(); self._summary_cache=None; self._summary_cache_at=0.0; self._summary_cache_lock=threading.Lock(); self.clipboard_category=None; self.clipboard_observed_at=None; self.clipboard_observer=ClipboardObserver(lambda category: GLib.idle_add(self._on_clipboard_category,category)); self.portal=PortalContext(bus,lambda: GLib.idle_add(self._on_privacy_source_changed))
   if graphical_session_available():
    self.sensors.start(lambda: GLib.idle_add(self._on_privacy_source_changed))
    self.clipboard_observer.start()
 
  def _invalidate_caches(self):
-  if hasattr(self,"usb"): self.usb._device_cache=None
+  if hasattr(self,"usb"): self.usb.invalidate_devices()
   with self._summary_cache_lock:
    self._summary_cache=None; self._summary_cache_at=0.0
   _invalidate_shared_caches()
 
  def _on_clipboard_category(self,category):
   self.clipboard_category=str(category)[:48] if category else None; self.clipboard_observed_at=now(); self.refresh_privacy_capsule(); return False
-
- def poll_network_threats(self):
-  try: events=network_summary().get("activity",[])
-  except Exception: return True
-  threat_events=[item for item in events if isinstance(item,dict) and item.get("decision")=="BLOCKED" and isinstance(item.get("threat"),dict)]
-  if not self._network_notification_initialized:
-   self._network_notification_seen={str(item.get("event_id")) for item in threat_events if item.get("event_id")}; self._network_notification_initialized=True; return True
-  current=time.monotonic()
-  for event in reversed(threat_events):
-   event_id=str(event.get("event_id") or "")
-   if not event_id or event_id in self._network_notification_seen: continue
-   self._network_notification_seen.add(event_id); threat=event.get("threat") or {}; destination=event.get("destination") or {}
-   key="|".join((str(event.get("application") or ""),str(threat.get("ip") or destination.get("ip") or ""),str(threat.get("port") or destination.get("port") or "")))
-   if current < self._network_notification_deadlines.get(key,0.0): continue
-   if notify_network_threat(event): self._network_notification_deadlines[key]=current+300
-  if len(self._network_notification_seen)>256: self._network_notification_seen=set(list(self._network_notification_seen)[-128:])
-  self._network_notification_deadlines={key:value for key,value in self._network_notification_deadlines.items() if value>current-300}
-  return True
 
  def _on_privacy_source_changed(self):
   self.refresh_privacy_capsule()
@@ -772,7 +789,7 @@ class SecurityContext(dbus.service.Object):
     reason=item.get("reason"), fresh_seconds=fresh_seconds))
   return signals,now()
 
- def _capsule_inputs(self):
+ def _capsule_inputs(self,usb_sample=None):
   fixture=self._capsule_fixture_inputs()
   if fixture is not None: return fixture
   current=now(); signals=[]
@@ -809,7 +826,7 @@ class SecurityContext(dbus.service.Object):
   else:
    signals.append(self._capsule_signal("clipboard","SENSITIVE_DATA","DEFERRED","DEFERRED","Sensitive clipboard unavailable",reason="REQUIRES_TEXT_ONLY_CLIPBOARD_OBSERVER"))
 
-  try: devices,device_error=self.usb.devices()
+  try: devices,device_error=usb_sample if usb_sample is not None else self.usb.devices()
   except Exception as error: devices,device_error=[],str(error)
   if device_error:
    signals.append(self._capsule_signal("usb","USB_DEVICE","SUPPORTED","UNAVAILABLE","USB activity unavailable",reason=str(device_error)))
@@ -829,10 +846,10 @@ class SecurityContext(dbus.service.Object):
   signals.append(self._capsule_signal("network-load","UNUSUAL_ACTIVITY","DEFERRED","DEFERRED","Network load unavailable",reason="REQUIRES_DEDICATED_NETWORK_ACCOUNTING"))
   return signals, current
 
- def refresh_privacy_capsule(self):
+ def refresh_privacy_capsule(self,usb_sample=None):
   try:
    self.sensors.observe()
-   signals,current=self._capsule_inputs()
+   signals,current=self._capsule_inputs(usb_sample)
    with self._capsule_lock:
     changed=self.privacy_capsule.update(signals,current)
    if changed: self.PrivacyCapsuleChanged(self.privacy_capsule.revision)
@@ -1067,12 +1084,16 @@ class SecurityContext(dbus.service.Object):
    encoded=json.dumps(value,sort_keys=True,separators=(",",":")); runtime=Path(os.environ.get("XDG_RUNTIME_DIR","/tmp")); (runtime/"greyward-security-context-summary.json").write_text(encoded,encoding="utf-8"); self._summary_cache=encoded; self._summary_cache_at=current; return encoded
  @dbus.service.method(BUS_NAME,in_signature="",out_signature="s")
  def GetShellSummary(self):
+  return SecurityContext.shell_sample(self)[0]
+ def shell_sample(self):
+  # One observation for both projections. The D-Bus method still exports
+  # only the bounded shell summary, never the detailed network snapshot.
+  try: summary=json.loads(self.GetSummary())
+  except Exception: summary=unavailable_summary()
+  summary_observed_at=now()
+  try: network=network_summary()
+  except Exception: network=unavailable_network_summary()
   try:
-   try: summary=json.loads(self.GetSummary())
-   except (TypeError,json.JSONDecodeError): summary=unavailable_summary()
-   summary_observed_at=now()
-   try: network=network_summary()
-   except Exception: network=unavailable_network_summary()
    clamav=summary.get("clamav") if isinstance(summary,dict) else None
    profile=_profile_call("--read")
    store=user_store()
@@ -1090,7 +1111,7 @@ class SecurityContext(dbus.service.Object):
    value=build_shell_summary(unavailable_summary(),unavailable_network_summary(),{"status":"UNAVAILABLE"},{"available":False,"profile":None},{},now_value=now(),secure_dns={})
   encoded=json.dumps(value,sort_keys=True,separators=(",",":"))
   _write_shell_summary_cache(encoded)
-  return encoded
+  return encoded,network
  @dbus.service.signal(BUS_NAME,signature="t")
  def ShellSummaryChanged(self,revision): pass
  @dbus.service.method(BUS_NAME,in_signature="",out_signature="s")
@@ -1128,18 +1149,12 @@ class SecurityContext(dbus.service.Object):
   # Background ingestion owns root import and bounded legacy finding migration.
   # Historical projections never create/migrate storage or derive findings.
   try:
-   store=user_store(); imported=import_root_spool(store); migration=store.reconcile_findings()
-   versions=getattr(self,"_network_spool_versions",{})
+   store=user_store()
+   if not hasattr(self,"_spool_checkpoints"): self._spool_checkpoints={}
+   imported=import_root_spool(store,checkpoints=self._spool_checkpoints)
+   migration=store.reconcile_findings()
    for path in (INBOUND_SPOOL_PATH,FLOW_SPOOL_PATH):
-    try:
-     info=path.stat()
-    except (FileNotFoundError,PermissionError):
-     continue
-    version=(info.st_ino,info.st_size,info.st_mtime_ns)
-    if versions.get(path)==version: continue
-    result=import_root_spool(store,path)
-    if result["state"]=="AVAILABLE" and result["invalid"]==0: versions[path]=version
-   self._network_spool_versions=versions
+    import_root_spool(store,path,checkpoints=self._spool_checkpoints)
    store.reconcile_network_verdicts()
    if time.monotonic()-getattr(self,"_network_deduplicated_at",0) >= 10:
     store.reconcile_network_duplicates(running_opensnitch_activity(),match_opensnitch)
@@ -1169,9 +1184,11 @@ class SecurityContext(dbus.service.Object):
  def PrivacyCapsuleChanged(self,revision): pass
  @dbus.service.method(BUS_NAME,in_signature="",out_signature="s")
  def GetPrivacyCapsule(self):
-  self.refresh_privacy_capsule()
+  return json.dumps(self.privacy_snapshot(),sort_keys=True,separators=(",",":"))
+ def privacy_snapshot(self,usb_sample=None):
+  self.refresh_privacy_capsule(usb_sample)
   with self._capsule_lock:
-   return json.dumps(self.privacy_capsule.snapshot(),sort_keys=True,separators=(",",":"))
+   return self.privacy_capsule.snapshot()
  @dbus.service.method(BUS_NAME,in_signature="s",out_signature="s")
  def ClearClipboard(self,event_id):
   with self._capsule_lock: snapshot=self.privacy_capsule.snapshot()
@@ -1267,7 +1284,7 @@ class SecurityContext(dbus.service.Object):
  @dbus.service.method(BUS_NAME,in_signature="",out_signature="s")
  def GetDeviceOverview(self):
   # Explicit reviews must not reuse a pre-unplug snapshot.
-  self.usb._device_cache=None
+  self.usb.invalidate_devices()
   state=self.usb.device_overview()
   state["summary"]=device_summary(state,now())
   return json.dumps(state,sort_keys=True,separators=(",",":"))
@@ -1394,6 +1411,19 @@ class SecurityContext(dbus.service.Object):
   except (OSError,ValueError,PermissionError,TelemetryError,dbus.DBusException) as error:
    return json.dumps({"state":"DELETE_FAILED","detail":str(error)[:320]},separators=(",",":"))
  @dbus.service.method(BUS_NAME,in_signature="",out_signature="s")
+ def GetPrivacyConnections(self):
+  from greyward_security_context.privacy_connections import activity, temporary_address
+  dns=secure_dns_state()
+  summary=activity(network_summary(),now())
+  summary["country"]=_secure_dns_call("GetCountryRefresh")
+  summary["temporary"]=temporary_address(dns.get("link"))
+  summary["resolver"]=dns.get("provider")
+  summary["transport"]=dns.get("effective_transport")
+  return json.dumps(summary,separators=(",",":"))
+ @dbus.service.method(BUS_NAME,in_signature="s",out_signature="s",async_callbacks=("reply","error"))
+ def SetCountryRefresh(self,selection,reply,error):
+  self._network_policy_async("SetCountryRefresh",selection,reply)
+ @dbus.service.method(BUS_NAME,in_signature="",out_signature="s")
  def GetSecureDnsState(self): return json.dumps(secure_dns_state(),sort_keys=True,separators=(",",":"))
  @dbus.service.method(BUS_NAME,in_signature="s",out_signature="s",async_callbacks=("reply","error"))
  def SetSecureDnsMode(self,mode,reply,error):
@@ -1430,7 +1460,7 @@ class SecurityContext(dbus.service.Object):
    return
   def work():
    try:
-    if member in ("SetMode","SetProvider"):
+    if member in ("SetMode","SetProvider","SetCountryRefresh"):
      bus=dbus.SystemBus(private=True,mainloop=dbus.mainloop.NULL_MAIN_LOOP)
      bus.set_exit_on_disconnect(False)
      try:

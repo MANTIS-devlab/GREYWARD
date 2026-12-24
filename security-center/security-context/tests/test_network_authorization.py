@@ -157,6 +157,41 @@ class NetworkAuthorizationTests(unittest.TestCase):
         with self.assertRaises(service.PolicyError):
             self.auth(changed=True)
 
+    def test_summary_and_rule_state_require_the_same_current_engine(self):
+        manager = self.subject.manager = Mock()
+        policy = {"revision": 7, "default_action": "allow", "rules": []}
+        manager.store.read.return_value = policy
+        manager.store.error = manager.store.backup_error = None
+        digest = service.policy_digest(policy)
+        manager.listing.side_effect = lambda *a, **kw: {
+            "_digest": digest, "revision": 7, "capabilities": {"edit": True},
+            "rules": [{"provider":"application", "state":"SAVED", "id":"a", "updated_at": "v1"}]}
+        self.subject.peer = Mock(return_value=1001)
+        self.subject.engine_ready = Mock()
+        for offset, seen_offset, expected in ((0, 0, "LOADED"), (-60, 0, "STALE"),
+                                               (90, 0, "STALE"), (0, 90, "STALE"),
+                                               (0, -180, "STALE"), (0, 0, "LOADED")):
+            now = datetime.now(timezone.utc)
+            issued = now + timedelta(seconds=offset)
+            self.subject.engine_ready.return_value = {
+                "policy_revision":7, "policy_digest":digest,
+                "generated_at":issued.isoformat(), "fresh_until":(issued+timedelta(seconds=30)).isoformat(),
+                "opensnitch":{"state":"OPERATING", "last_seen":(now+timedelta(seconds=seen_offset)).isoformat()},
+                "policy_matches":{"a":{"version":"v1", "decisions":1}}}
+            with self.subTest(issued=offset, seen=seen_offset):
+                summary = json.loads(self.subject.GetPolicySummary(sender=":1.55"))
+                listing = json.loads(self.subject.GetRules("{}", sender=":1.55"))
+                self.assertEqual(summary["state"], expected)
+                if expected == "LOADED":
+                    self.assertEqual(summary["fresh_until"], self.subject.engine_ready.return_value["fresh_until"])
+                    self.assertEqual(summary["generated_at"], issued.isoformat())
+                else:
+                    self.assertNotIn("fresh_until", summary)
+                self.assertEqual(listing["rules"][0]["state"], "OBSERVED" if expected=="LOADED" else "SAVED")
+        manager.store.backup_error = "unavailable"
+        self.assertEqual(json.loads(self.subject.GetPolicySummary(sender=":1.55"))["state"], "DEGRADED")
+        self.assertEqual(json.loads(self.subject.GetRules("{}", sender=":1.55"))["rules"][0]["state"], "SAVED")
+
     def test_unmatched_or_stale_engine_cannot_enable_mutations(self):
         current = {'rules_schema': 'greyward.network.rules/v2', 'opensnitch': {'state': 'OPERATING'},
                    'fresh_until': (datetime.now(timezone.utc) + timedelta(minutes=1)).isoformat()}

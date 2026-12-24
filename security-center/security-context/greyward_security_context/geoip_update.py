@@ -30,7 +30,7 @@ class FixedOriginRedirect(urllib.request.HTTPRedirectHandler):
 
 def fetch(month):
     url = f'https://download.db-ip.com/free/dbip-country-lite-{month}.mmdb.gz'
-    request = urllib.request.Request(url, headers={'User-Agent': 'GREYWARD-GeoIP/1'})
+    request = urllib.request.Request(url, headers={'User-Agent': 'Country-Database-Client/1'})
     with urllib.request.build_opener(FixedOriginRedirect()).open(request, timeout=30) as response:
         payload = response.read(MAX_DOWNLOAD + 1)
     if len(payload) > MAX_DOWNLOAD:

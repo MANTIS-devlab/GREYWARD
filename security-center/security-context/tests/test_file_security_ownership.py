@@ -99,7 +99,7 @@ class ScanOwnershipTests(unittest.TestCase):
             connection.execute("UPDATE file_scan_operations SET state='COMPLETED', ended_at='2020-01-01T00:00:00Z'")
             connection.execute("UPDATE file_detections SET state='DETECTED', updated_at='2020-01-01T00:00:00Z' WHERE detection_id='det-mine'")
         with patch('greyward_security_context.telemetry.MAX_FILE_DETECTIONS', 0), \
-             patch.object(self.store, '_size_bytes', side_effect=[10**9, 0]):
+             patch.object(self.store, 'max_bytes', 1):
             self.store.prune(now='2026-11-07T00:00:00Z')
         self.assertIsNone(self.store.get_file_scan('mine'))
         result = self.store.upsert_file_detection({'detection_id': 'det-mine',

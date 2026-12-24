@@ -1,6 +1,7 @@
 [Unit]
 Description=GREYWARD local DB-IP Lite Country database refresh
 After=network-online.target
+ConditionPathExists=!/var/lib/greyward/secure-dns/pause-country-downloads
 
 [Service]
 Type=oneshot

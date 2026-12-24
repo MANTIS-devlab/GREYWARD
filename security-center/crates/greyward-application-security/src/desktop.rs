@@ -16,10 +16,11 @@ pub(crate) fn unlocked(uid: u32) -> bool {
     verified_mode(uid, "unlocked")
 }
 
-fn verified_mode(uid: u32, mode: &str) -> bool {
-    // PID 1 starts the fixed readback with its own sandbox. The workflow
-    // broker needs no read access to authentication files or input state.
-    Command::new("/usr/bin/timeout")
+// PID 1 starts the fixed readback with its own sandbox. The workflow
+// broker needs no read access to authentication files or input state.
+pub(crate) fn readback() -> Command {
+    let mut command = Command::new("/usr/bin/timeout");
+    command
         .env_clear()
         .args([
             "--kill-after=1",
@@ -51,6 +52,15 @@ fn verified_mode(uid: u32, mode: &str) -> bool {
             "CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_SYS_PTRACE",
             "-p",
             "SystemCallFilter=~ptrace process_vm_readv process_vm_writev pidfd_getfd",
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null());
+    command
+}
+
+fn verified_mode(uid: u32, mode: &str) -> bool {
+    readback()
+        .args([
             "--",
             "/usr/bin/python3",
             "-I",
@@ -58,9 +68,7 @@ fn verified_mode(uid: u32, mode: &str) -> bool {
             "--systemd-check",
         ])
         .arg(format!("{uid}-{mode}"))
-        .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
         .status()
         .is_ok_and(|status| status.success())
 }

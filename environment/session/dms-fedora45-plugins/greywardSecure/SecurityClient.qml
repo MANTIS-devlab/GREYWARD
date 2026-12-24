@@ -136,6 +136,8 @@ Scope {
     // and decision leases stay intact. Never silence an application or PID.
     property var dismissedIncidents: []
     function incidentKey(item) {
+        if (item?.kind === "port-request" && /^port-[0-9a-f]{32}$/.test(item.id)
+                && item.id === item.review_ref) return item.id;
         if (item?.kind !== "behavioral" || !/^incident-[a-f0-9]{24}$/.test(item.incident_ref)
                 || item.id !== "behavioral:" + item.incident_ref) return "";
         return JSON.stringify([item.id, item.behavioral_score, item.behavioral_class,
@@ -288,6 +290,11 @@ Scope {
         if (action.id === "dismiss_incident") { dismissIncident(item); return; }
         if (action.id === "scan_options" && incidentKey(item)) { openRoute("files"); return; }
         if (action.id === "open") {
+            if (item.kind === "port-request" && incidentKey(item) &&
+                    presentation.notification_items?.some(row => incidentKey(row) === item.id)) {
+                Quickshell.execDetached(["/usr/libexec/greyward-port-review", item.id]);
+                return;
+            }
             openRoute(item.route, item.incident_ref || item.resource_ref);
             return;
         }

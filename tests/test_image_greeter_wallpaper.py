@@ -52,7 +52,7 @@ class GreeterWallpaperTests(unittest.TestCase):
         self.assertIn('command = "$greeter_command"', production)
         wrapper = (ROOT/'environment/production/greyward-start-dms-greeter').read_text()
         keys = ('WLR_RENDERER', 'LIBGL_ALWAYS_SOFTWARE', 'QT_QUICK_BACKEND',
-                'QSG_RHI_BACKEND', 'QT_OPENGL')
+                'QSG_RHI_BACKEND', 'QT_OPENGL', 'QS_DISABLE_FILE_WATCHER')
         for virtual, render_node in ((False, True), (True, True), (False, False)):
             with self.subTest(virtual=virtual, render_node=render_node), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
@@ -72,9 +72,9 @@ class GreeterWallpaperTests(unittest.TestCase):
                                         text=True, env={**os.environ, **{key: 'old-override' for key in keys}})
                 observed = json.loads(result.stdout)
                 if virtual or not render_node:
-                    self.assertEqual(observed, dict(zip(keys, ('pixman', '1', 'rhi', 'opengl', 'software'))))
+                    self.assertEqual(observed, dict(zip(keys, ('pixman', '1', 'rhi', 'opengl', 'software', '1'))))
                 else:
-                    self.assertEqual(observed, dict(zip(keys, ('gles2', None, None, None, None))))
+                    self.assertEqual(observed, dict(zip(keys, ('gles2', None, None, None, None, '1'))))
 
     def test_malformed_cache_and_symlink_are_preserved(self):
         with tempfile.TemporaryDirectory() as temporary:

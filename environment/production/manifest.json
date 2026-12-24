@@ -2,7 +2,7 @@
   "schema": "greyward.production-system/v1",
   "status": "active-development",
   "release": {
-    "version": "0.6.2",
+    "version": "0.6.3",
     "codename": "Cicada"
   },
   "runtime": {

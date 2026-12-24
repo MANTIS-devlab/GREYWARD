@@ -1,6 +1,6 @@
 Name: greyward-application-enrollment
 Version: 0.1.0
-Release: 134%{?dist}
+Release: 140%{?dist}
 Summary: GREYWARD protected-session installation inputs
 License: GPL-2.0-only AND GPL-3.0-only AND MIT
 Source0: %{name}-%{version}.tar.gz
@@ -23,8 +23,8 @@ BuildRequires: gcc
 BuildRequires: meson
 BuildRequires: ninja-build
 %if 0%{?fedora} == 45
-%global greyward_selinux_version 45.28-1.fc45
-%{!?greyward_dms_dependency:%global greyward_dms_dependency 2.0.0-14}
+%global greyward_selinux_version 45.34-1.fc45
+%{!?greyward_dms_dependency:%global greyward_dms_dependency 2.0.0-14.2}
 %else
 %global greyward_selinux_version 44.11-1.fc44
 %endif
@@ -32,6 +32,8 @@ BuildRequires: selinux-policy-devel = %{greyward_selinux_version}
 BuildRequires: python3
 %if 0%{?fedora} == 45
 Requires(pre): python3-rpm
+# The greeter launches its own qs subcommand. Require the private loader path.
+Requires: /usr/lib/dms-greeter/libdux-qt-runtime.so.0
 %endif
 BuildRequires: pkgconfig(wlroots-%{greyward_wlroots_abi})
 BuildRequires: pkgconfig(wayland-server)
@@ -48,7 +50,7 @@ BuildRequires: pkgconfig(libsfdo-desktop)
 BuildRequires: pkgconfig(libsfdo-icon)
 BuildRequires: gettext
 BuildRequires: pkgconfig(cmocka)
-Requires: greyward-application-security-experimental = 0.1.0-106%{?dist}
+Requires: greyward-application-security-experimental = 0.1.0-109%{?dist}
 %{!?greyward_dms_dependency:%global greyward_dms_dependency 1.6.2-26}
 Requires: greyward-dms = %{greyward_dms_dependency}%{?dist}
 Requires: greyward-session >= 0.1.0-51
@@ -234,6 +236,24 @@ fi
 %{_unitdir}/greyward-maintenance-console.service
 
 %changelog
+* Tue Dec 22 2026 MANTIS SYSTEMS - 0.1.0-140
+- Pair the protected folder service with the matching session inputs.
+
+* Tue Dec 22 2026 MANTIS SYSTEMS - 0.1.0-139
+- Require the workflow broker with protected Administration readback.
+
+* Mon Dec 21 2026 MANTIS SYSTEMS - 0.1.0-138
+- Pair protected desktop enrollment with the bounded folder service.
+
+* Mon Dec 21 2026 MANTIS SYSTEMS - 0.1.0-137
+- Pair the Fedora 45 policy headers and targeted policy at 45.34.
+
+* Mon Dec 21 2026 MANTIS SYSTEMS - 0.1.0-136
+- Require the private Dux runtime for dms-greeter 2.2.1.
+
+* Mon Dec 21 2026 MANTIS SYSTEMS - 0.1.0-135
+- Publish the RPM-verified Quickshell with the protected desktop and check its Qt loader.
+
 * Fri Dec 18 2026 MANTIS SYSTEMS - 0.1.0-134
 - Pair DMS 14 incident actions with protected desktop assembly 106.
 

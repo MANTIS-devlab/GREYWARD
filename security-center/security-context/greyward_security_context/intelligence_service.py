@@ -12,6 +12,7 @@ import dbus
 import dbus.service
 import dbus.mainloop.glib
 from gi.repository import GLib
+from .port_events import read_listeners, recent
 from .sensor_health import ProbeTracker
 from .intelligence import Intelligence, SCHEMA, retained_sensor_file, rotation_successor, elapsed, attested_policy_links
 
@@ -87,6 +88,7 @@ class Provider(dbus.service.Object):
     def __init__(self,bus):
         super().__init__(bus,OBJECT)
         self.buckets={}
+        self.listeners=[]
         self.engine=Intelligence(STATE/'evidence.sqlite3')
         self.engine.db.execute('PRAGMA max_page_count=8192')
         threading.Thread(target=self.collect,name='behavioral-evidence',daemon=True).start()
@@ -108,15 +110,28 @@ class Provider(dbus.service.Object):
                     raise PermissionError
                 event = self.engine.response_event(options['owner_uid'], options['response_event'])
                 return json.dumps({'schema': SCHEMA, 'response_event': event})
-            return json.dumps(self.engine.snapshot(uid,options),separators=(',',':'))
+            if options == {'view':'port_requests'}:
+                return json.dumps({'schema':SCHEMA,'listeners':recent(self.listeners,uid)})
+            snapshot = self.engine.snapshot(uid,options)
+            if options.get('channel') == 'NETWORK':
+                snapshot['listeners'] = recent(self.listeners,uid)
+            return json.dumps(snapshot,separators=(',',':'))
         except (OSError,ValueError,TypeError,PermissionError,dbus.DBusException):
             return json.dumps({'schema':SCHEMA,'sensor':{'state':'UNAVAILABLE'},'events':[],'incidents':[]})
 
     def collect(self):
         stream=None;inode=None;position=0;next_health=0;probes=ProbeTracker();sensor_pid=None;caught_up=False
+        next_ports = 0
         while True:
             try:
                 now=time.monotonic()
+                if now >= next_ports:
+                    next_ports = now + 3
+                    try:
+                        self.listeners = read_listeners()
+                    except Exception:
+                        next_ports = now + 30
+                        logging.exception("Cannot read local port denials")
                 if now>=next_health:
                     active, pid = sensor_unit()
                     journal_ok = check_losses(self.engine)

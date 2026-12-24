@@ -479,16 +479,10 @@ class Intelligence:
         ordering="json_extract(body,'$.score') DESC,occurred DESC" if request.get('sort')=='severity' else 'occurred DESC'
         if selected in allowed:
             where+=" AND json_extract(body,'$.classification')=?";params.append(selected)
+        # Network Activity only needs exact-instance evidence and current
+        # sensor health. Never include a history page in that response.
+        narrow = request.get('view') == 'process_assessments'
         with self.lock:
-            events=[json.loads(r[0]) for r in self.db.execute('SELECT body FROM evidence WHERE '+where+' ORDER BY '+ordering+',rowid DESC LIMIT ? OFFSET ?',(*params,limit,offset))]
-            incidents=[json.loads(r[0]) for r in self.db.execute('SELECT body FROM incidents WHERE uid=? ORDER BY updated DESC LIMIT ?',(int(uid),MAX_INCIDENTS))]
-            for i in incidents:
-                age = time.time() - i.pop('_updated', 0)
-                current = i.pop('observation_boot', None) == self.boot
-                i['state'] = 'ACTIVE' if current and 0 <= age <= WINDOW else 'QUIET'
-                i.pop('owner_uid',None);i.pop('_connections',None)
-            wanted=request.get('incident_id')
-            if wanted:incidents=[i for i in incidents if i['id']==wanted]
             assessments={}
             keys=request.get('process_keys',[])
             if isinstance(keys,list):
@@ -496,34 +490,65 @@ class Intelligence:
                     rows=self.db.execute("SELECT body FROM evidence WHERE uid=? AND json_extract(body,'$.process_key')=? ORDER BY occurred DESC LIMIT 8",(int(uid),key))
                     assessments[key]=[json.loads(r[0]) for r in rows]
             health=self._current_health()
+            if narrow:
+                ids = {row['incident_id'] for group in assessments.values() for row in group
+                       if isinstance(row.get('incident_id'), str)}
+                cases = {}
+                if ids:
+                    rows = self.db.execute(
+                        "SELECT id,body FROM incidents WHERE uid=? AND id IN (SELECT value FROM json_each(?))",
+                        (int(uid), json.dumps(sorted(ids))))
+                    cases = {key: json.loads(body) for key, body in rows}
+                self._explain(uid, health, cases, assessments.values())
+                return {'schema': SCHEMA, 'view': 'process_assessments', 'generated_at': stamp(),
+                        'sensor': health, 'process_assessments': assessments}
+
+            rows = self.db.execute('SELECT body FROM evidence WHERE '+where+' ORDER BY '+ordering+
+                                   ',rowid DESC LIMIT ? OFFSET ?', (*params, limit+1, offset)).fetchall()
+            events = [json.loads(row[0]) for row in rows[:limit]]
+            more = offset + limit if len(rows) > limit and offset + limit <= MAX_EVENTS else None
+            if wanted:
+                rows = self.db.execute('SELECT body FROM incidents WHERE uid=? AND id=?', (int(uid), str(wanted)))
+            else:
+                rows = self.db.execute('SELECT body FROM incidents WHERE uid=? ORDER BY updated DESC LIMIT ?',
+                                       (int(uid), MAX_INCIDENTS))
+            incidents = [json.loads(row[0]) for row in rows]
+            for i in incidents:
+                age = time.time() - i.pop('_updated', 0)
+                current = i.pop('observation_boot', None) == self.boot
+                i['state'] = 'ACTIVE' if current and 0 <= age <= WINDOW else 'QUIET'
+                i.pop('owner_uid',None);i.pop('_connections',None)
             span=self.db.execute('SELECT count(*),min(occurred),max(occurred) FROM evidence WHERE uid=?',(int(uid),)).fetchone()
             retention={'records':span[0], 'oldest_observed_at':span[1], 'newest_observed_at':span[2],
                 'maximum_age_days':7, 'global_record_target':MAX_EVENTS,
                 'policy':'Bounded, incident-first and fair per owner; seven days is an upper bound, not guaranteed coverage.'}
             cases = {i['id']: i for i in incidents}
-            for group in (events, *assessments.values()):
-                for row in group:
-                    # History and network evidence must explain the same score.
-                    # Never use later behavior to explain an earlier event.
-                    case = cases.get(row.get('incident_id'))
-                    if case:
-                        at = event_time(row.get('occurred_at'))
-                        factors = []
-                        for factor in case.get('factors', []):
-                            proof = factor.get('evidence') or {}
-                            when = event_time(proof.get('occurred_at'))
-                            if at is not None and when is not None and (when < at or (
-                                    when == at and proof.get('event_id') == row.get('event_id'))):
-                                factors.append(factor)
-                        row['factors'] = factors or row.get('factors', [])
-                    if health['state'] == 'ACTIVE' and reviewable(row, uid, self.boot):
-                        row['review_available'] = True
-                    for field in ('review_version', 'host_generation', 'observation_boot', 'observed_uptime'):
-                        row.pop(field, None)
+            self._explain(uid, health, cases, (events, *assessments.values()))
             return {'schema':SCHEMA,'generated_at':stamp(),'sensor':health,'retention':retention,'incidents':incidents[:60],
-                'process_assessments':assessments,'events':events,'next_offset':offset+limit if len(events)==limit else None,
+                'process_assessments':assessments,'events':events,'next_offset':more,
                 'evaluated_since':self.since,'score_meaning':'Severity index, not probability of compromise.',
                 'response_policy':'No heuristic-score blocking or process termination.'}
+
+    def _explain(self, uid, health, cases, groups):
+        for group in groups:
+            for row in group:
+                # History and network evidence must explain the same score.
+                # Never use later behavior to explain an earlier event.
+                case = cases.get(row.get('incident_id'))
+                if case:
+                    at = event_time(row.get('occurred_at'))
+                    factors = []
+                    for factor in case.get('factors', []):
+                        proof = factor.get('evidence') or {}
+                        when = event_time(proof.get('occurred_at'))
+                        if at is not None and when is not None and (when < at or (
+                                when == at and proof.get('event_id') == row.get('event_id'))):
+                            factors.append(factor)
+                    row['factors'] = factors or row.get('factors', [])
+                if health['state'] == 'ACTIVE' and reviewable(row, uid, self.boot):
+                    row['review_available'] = True
+                for field in ('review_version', 'host_generation', 'observation_boot', 'observed_uptime'):
+                    row.pop(field, None)
 
 def network_risk_priority(score):
     """Six inspection levels, not a probability or a firewall decision."""

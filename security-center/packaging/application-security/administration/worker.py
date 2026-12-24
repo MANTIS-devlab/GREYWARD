@@ -345,8 +345,16 @@ def status(uid):
     return result
 
 if __name__ == '__main__':
-    if len(sys.argv) == 3 and sys.argv[1] == '--status' and os.getuid() == os.geteuid() == 0:
-        print(json.dumps(status(int(sys.argv[2]))))
+    if len(sys.argv) == 3 and sys.argv[1] in ('--status', '--systemd-status') and os.getuid() == os.geteuid() == 0:
+        uid = int(sys.argv[2])
+        if not 0 < uid < 2**32 - 1:
+            raise SystemExit(2)
+        result = status(uid)
+        if sys.argv[1] == '--systemd-status':
+            # Only a verified, idle session returns success to the broker.
+            codes = {(True, False): 0, (False, False): 20, (False, True): 21, (True, True): 22}
+            raise SystemExit(codes[result['available'], result['active']])
+        print(json.dumps(result))
         sys.exit(0)
     if len(sys.argv) != 5:
         raise RuntimeError('Fixed root entry only')

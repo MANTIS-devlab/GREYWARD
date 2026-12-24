@@ -784,6 +784,27 @@ fn portal_status(name: &str) -> bool {
         .unwrap_or(false)
 }
 
+// Bus errors, transient unit states and access denials are not evidence of a stop.
+fn usb_service_policy(code: Option<i32>, stdout: &[u8]) -> UsbGuardPolicy {
+    match (code, stdout.trim_ascii()) {
+        (Some(0), b"active") => UsbGuardPolicy::Running,
+        (Some(3), b"inactive" | b"failed") => UsbGuardPolicy::Stopped,
+        _ => UsbGuardPolicy::Unknown,
+    }
+}
+
+#[test]
+fn usbguard_needs_an_explicit_service_state() {
+    use UsbGuardPolicy::{Running, Stopped, Unknown};
+    assert_eq!(usb_service_policy(Some(0), b"active\n"), Running);
+    assert_eq!(usb_service_policy(Some(3), b"failed"), Stopped);
+    assert_eq!(usb_service_policy(Some(3), b"inactive"), Stopped);
+    assert_eq!(usb_service_policy(Some(1), b""), Unknown);
+    assert_eq!(usb_service_policy(Some(3), b"activating"), Unknown);
+    assert_eq!(usb_service_policy(Some(0), b""), Unknown);
+    assert_eq!(usb_service_policy(None, b"active"), Unknown);
+}
+
 pub fn collect_usb_facts() -> UsbFacts {
     let package = bounded_output("rpm", &["-q", "usbguard"]);
     let availability = match package {
@@ -804,8 +825,7 @@ pub fn collect_usb_facts() -> UsbFacts {
         };
     }
     let policy = match bounded_output("systemctl", &["is-active", "usbguard"]) {
-        Ok(output) if output.status.success() => UsbGuardPolicy::Running,
-        Ok(_) => UsbGuardPolicy::Stopped,
+        Ok(output) => usb_service_policy(output.status.code(), &output.stdout),
         Err(_) => UsbGuardPolicy::Unknown,
     };
     let mut connected_devices = 0_u32;

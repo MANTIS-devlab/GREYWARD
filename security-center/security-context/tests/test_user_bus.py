@@ -17,6 +17,27 @@ except ModuleNotFoundError as error:
 
 @unittest.skipIf(user_bus is None, "Security Context runtime dependencies are unavailable on this host")
 class UsbSummaryTests(unittest.TestCase):
+    def test_inventory_reuse_is_limited_to_shell_and_invalidated_on_change(self):
+        usb = object.__new__(user_bus.UsbContext)
+        usb.adapter = Mock()
+        usb.adapter.list_devices.return_value = [{"name": "A"}]
+        with patch.object(user_bus.time, "monotonic") as clock:
+            for tick in range(0, 60, 2):
+                clock.return_value = tick
+                self.assertIsNone(usb.devices(background=True)[1])
+            self.assertEqual(usb.adapter.list_devices.call_count, 6)
+            usb.devices()
+            self.assertEqual(usb.adapter.list_devices.call_count, 7)
+            usb.invalidate_devices()
+            usb.adapter.list_devices.side_effect = user_bus.UsbGuardError("offline")
+            self.assertEqual(usb.devices(background=True), ([], "offline"))
+            clock.return_value = 60
+            usb.adapter.list_devices.side_effect = lambda: usb.invalidate_devices() or [{"name": "old"}]
+            self.assertEqual(usb.devices(background=True)[0], [])
+            usb.adapter.list_devices.side_effect = None
+            usb.adapter.list_devices.return_value = []
+            self.assertEqual(usb.devices(background=True), ([], None))
+
     def test_shell_never_confirms_install_on_boot_or_timeout(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'transaction.json'
@@ -96,6 +117,18 @@ class UsbSummaryTests(unittest.TestCase):
             value = json.loads(user_bus.SecurityContext.GetShellSummary(context))
         self.assertEqual(value['vpn']['state'], 'ACTIVE')
         self.assertEqual(value['fresh_until'], '2026-08-24T12:00:30Z')
+
+    def test_other_provider_failure_preserves_private_network_sample(self):
+        context = Mock()
+        context.GetSummary.side_effect = OSError("down")
+        private = {"port_requests": [{"ref": "sample-only"}]}
+        with patch.object(user_bus, "network_summary", return_value=private) as read, \
+                patch.object(user_bus, "_profile_call", side_effect=OSError("profile unavailable")), \
+                patch.object(user_bus, "_write_shell_summary_cache"):
+            summary, network = user_bus.SecurityContext.shell_sample(context)
+            read.assert_called_once()
+            self.assertIs(network, private)
+            self.assertNotIn("sample-only", summary)
 
     def test_dbus_thread_support_precedes_service_observer_construction(self):
         import greyward_security_context.session10_bus as session10
@@ -258,11 +291,11 @@ class BoundedProbeCacheTests(unittest.TestCase):
         with patch.object(user_bus, "user_store", return_value=store), \
                 patch.object(user_bus, "INBOUND_SPOOL_PATH", Mock(stat=Mock(side_effect=FileNotFoundError))), \
                 patch.object(user_bus, "FLOW_SPOOL_PATH", Mock(stat=Mock(side_effect=FileNotFoundError))), \
-                patch.object(user_bus, "import_root_spool", side_effect=lambda selected: calls.append("import") or {}), \
+                patch.object(user_bus, "import_root_spool", side_effect=lambda selected,*args,**kwargs: calls.append("import") or {}), \
                 patch.object(user_bus.local_activity, "migrate", return_value={"complete": True, "processed": 0}):
             context = object.__new__(user_bus.SecurityContext)
             self.assertEqual(context.reconcile_history()["state"], "AVAILABLE")
-        self.assertEqual(calls, ["import", "migrate"])
+        self.assertEqual(calls, ["import", "migrate", "import", "import"])
 
     def test_explicit_invalidation_clears_all_mutable_state_caches(self):
         context = object.__new__(user_bus.SecurityContext)

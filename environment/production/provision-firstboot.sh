@@ -38,11 +38,12 @@ report() {
   plymouth display-message --text="GREYWARD setup: $1" 2>/dev/null || true
 }
 greeter_is_running() {
-  # dms-greeter 1.6.2 execs Labwc; its launcher name no longer exists after
-  # startup. Check both the compositor and its Quickshell UI as the greeter.
+  # The legacy launcher execs Labwc and spawns qs. Greeter 2.2 runs
+  # its own qs subcommand. A launcher alone is never evidence of a UI.
   # This is startup evidence only, never protected-session coverage.
-  pgrep -u greeter -x labwc >/dev/null 2>&1 &&
-    pgrep -u greeter -x 'qs|quickshell' >/dev/null 2>&1
+  pgrep -u greeter -x labwc >/dev/null 2>&1 || return 1
+  pgrep -u greeter -x 'qs|quickshell' >/dev/null 2>&1 ||
+    pgrep -u greeter -fx '/usr/bin/dms-greeter qs -p /usr/share/greyward/dms-greeter-ui' >/dev/null 2>&1
 }
 protected_session_is_ready() {
   local session_id account_uid account_name seat remainder result sessions

@@ -64,7 +64,8 @@ def decorate(events, observations=None, context_partial=False):
     cached=_cache.get(keys)
     if cached and now-cached[0]<5: value=cached[1]
     else:
-        value=intelligence_client.snapshot({'process_keys':list(keys),'limit':1})
+        # A pre-upgrade provider ignores the view and still honors limit.
+        value=intelligence_client.snapshot({'view':'process_assessments','process_keys':list(keys),'limit':1})
         _cache.clear();_cache[keys]=(now,value)
     reputation=feodo.load_snapshot()
     # Build once per page. The decision provider still evaluates its own feed.

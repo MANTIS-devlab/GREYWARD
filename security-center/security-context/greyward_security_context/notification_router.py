@@ -102,7 +102,7 @@ class NotificationRouter:
             if self.live.get(key, (0,))[0] != int(notification_id):
                 continue
             current = record.get('item', {})
-            if str(action_id) == 'dismiss' and current.get('kind') == 'application-security':
+            if str(action_id) == 'dismiss' and current.get('kind') in {'application-security', 'port-request'}:
                 record['acknowledged'] = True
                 if self.proxy is not None:
                     try: self.proxy.CloseNotification(notification_id, timeout=3)
@@ -291,6 +291,11 @@ class NotificationRouter:
 
 
 def open_route(route, resource_ref=None):
+    if route == 'port-review':
+        if re.fullmatch(r'port-[0-9a-f]{32}', str(resource_ref)):
+            subprocess.Popen(['/usr/libexec/greyward-port-review', resource_ref],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        return
     if route == 'intelligence':route='history' # old saved notices remain navigable
     if route not in {'overview', 'devices', 'privacy', 'network', 'threats', 'files', 'updates', 'evidence', 'activity', 'history', 'protected-data', 'intelligence'}: return
     command = ['/usr/bin/greyward-security-center-route', route]

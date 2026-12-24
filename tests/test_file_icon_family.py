@@ -128,6 +128,7 @@ class FileIconFamily(unittest.TestCase):
             'strata-preview-mode.patch',
             'strata-scan-properties.patch',
             'strata-window-controls.patch',
+            'strata-protected-folders.patch',
         })
         for name,digest in source['sourcePatches'].items():
             patch=(ROOT/'packaging/greyward-files'/name).read_bytes().replace(b'\r\n',b'\n')

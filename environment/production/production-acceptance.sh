@@ -129,6 +129,13 @@ if [[ "$(rpm -q --qf '%{RELEASE}' greyward-dms)" == *.fc45 ]]; then
   grep -Fxq 'ExecStartPre=/usr/local/libexec/greyward-desktop-defaults' \
     /usr/lib/systemd/user/greyward-desktop-icons.service.d/10-default-shortcuts.conf || fail 'Desktop shortcut initialization is missing'
   rpm -q greyward-dms-cards >/dev/null || fail 'Ordinary desktop package is missing'
+  # The greeter can report its own version without loading its UI library.
+  # Exercise the actual subcommand as the same unprivileged user, with no GUI.
+  test /usr/lib/dms-greeter/libdux-qt-runtime.so.0 -ef /usr/lib/greyward/dms/v2.2.1-4/bin/libdux-qt-runtime.so.0 ||
+    fail 'The login screen does not use the packaged desktop runtime'
+  timeout 10 setpriv --reuid=greeter --regid=greeter --clear-groups --no-new-privs \
+    env -i HOME=/var/lib/greeter PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/dms-greeter qs --version >/dev/null ||
+    fail 'DMS Greeter could not load its Qt runtime'
   /usr/libexec/greyward-dms-cards-verify >/dev/null || fail 'Dux desktop verification failed'
   auth_source=$(/usr/libexec/greyward-dms-cards-verify --authentication) || fail 'Protected source verification failed'
   test "$auth_source" = "$(/usr/libexec/greyward-dms-verify)" || fail 'Mismatched authentication runtime'

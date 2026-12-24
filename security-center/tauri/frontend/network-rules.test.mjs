@@ -33,8 +33,9 @@ const page = (rules = [rule], extra = {}) => ({ok: true, revision: 1, rules, tot
 test("the complete bundled script order boots with network rules enabled", async () => {
   const index = readFileSync(new URL("./index.html", import.meta.url), "utf8");
   const scripts = [...index.matchAll(/<script src="([^"]+)"/g)].map(match => match[1]);
-  for (const route of ["overview", "network-rules"]) {
+  for (const route of ["overview", "network-rules", "shell", "stalled"]) {
     const calls = [], errors = [];
+    let fallback;
     const element = () => ({innerHTML: "", dataset: {}, style: {},
       classList: {add() {}, remove() {}, toggle() {}},
       querySelector: () => null, querySelectorAll: () => [],
@@ -42,20 +43,31 @@ test("the complete bundled script order boots with network rules enabled", async
     const app = element(), control = element(), bar = element(), edges = element();
     bar.querySelector = () => control;
     const context = {URLSearchParams, performance, navigator: {language: "en"},
-      location: {search: `?page=${route}`}, localStorage: {getItem: () => null},
+      location: {search: route === "network-rules" ? "?page=network-rules" : ""}, localStorage: {getItem: () => null},
       console: {error: (...args) => errors.push(args), warn() {}, log() {}},
-      setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
+      setTimeout(fn, delay) { if (delay === 120) fallback = fn; return 1; }, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
       requestAnimationFrame: callback => callback(), addEventListener() {},
       document: {hidden: false, documentElement: element(), addEventListener() {},
         querySelector: selector => ({"#app": app, "#window-titlebar": bar, "#window-resize-edges": edges}[selector] || null)},
       // Keep real provider reads pending: this checks bootstrap, not fake security state.
-      __TAURI_INTERNALS__: {invoke: command => { calls.push(command); return new Promise(() => {}); }}};
+      __TAURI_INTERNALS__: {invoke: command => {
+        calls.push(command);
+        if (command === "consume_navigation_request" && route !== "stalled")
+          return Promise.resolve(route === "shell" ? "recovery" : null);
+        return new Promise(() => {});
+      }}};
     context.window = context;
     vm.createContext(context);
     for (const script of scripts) {
       vm.runInContext(readFileSync(new URL(script, import.meta.url), "utf8"), context, {filename: script});
     }
-    await Promise.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    if (route === "stalled") fallback();
+    if (route === "shell") {
+      fallback();
+      assert.equal(calls.filter(name => name === "get_recovery_workspace").length, 1);
+      assert.ok(!calls.includes("get_overview"));
+    }
     assert.ok(context.__greywardStartupMarks.some(mark => mark.name === "frontend_bootstrap_complete"), route);
     assert.match(app.innerHTML, /app-shell/, route);
     assert.doesNotMatch(app.innerHTML, /Security Center could not start/);

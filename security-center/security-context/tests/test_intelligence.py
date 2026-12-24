@@ -17,6 +17,56 @@ class IntelligenceTests(unittest.TestCase):
         self.directory=tempfile.TemporaryDirectory();self.addCleanup(self.directory.cleanup)
         self.engine=Intelligence(Path(self.directory.name)/'evidence.sqlite3',boot='test-boot')
         self.addCleanup(self.engine.db.close)
+    def test_exact_page_does_not_offer_an_empty_next_page(self):
+        for i in range(61):
+            self.engine.ingest(event('page-' + str(i), '/usr/bin/sleep', uid=1000 if i < 60 else 1001))
+        query = {'channel':'SYSTEM', 'limit':60}
+        first = self.engine.snapshot(1000, query)
+        self.assertEqual(len(first['events']), 60)
+        self.assertIsNone(first['next_offset'])
+        self.engine.ingest(event('one-more', '/usr/bin/sleep'))
+        first = self.engine.snapshot(1000, query)
+        self.assertEqual(first['next_offset'], 60)
+        last = self.engine.snapshot(1000, dict(query, offset=first['next_offset']))
+        self.assertEqual(len(last['events']), 1)
+        self.assertIsNone(last['next_offset'])
+        self.assertNotIn(last['events'][0]['event_id'], {e['event_id'] for e in first['events']})
+
+    def test_process_projection_preserves_evidence_but_never_returns_history(self):
+        key = 'b' * 40
+        stamp = '2026-12-21T12:00:00Z'
+        for uid in (1000, 1001):
+            case = 'incident-' + str(uid)
+            factor = {'code':'matching', 'evidence':{'occurred_at':stamp, 'event_id':str(uid)}}
+            later = {'code':'later', 'evidence':{'occurred_at':'2026-12-21T12:00:01Z'}}
+            body = {'id':case, 'owner_uid':uid, 'factors':[factor, later], '_updated':time.time()}
+            self.engine.db.execute('INSERT INTO incidents VALUES(?,?,?,?)', (case, uid, time.time(), json.dumps(body)))
+            row = {'process_key':key, 'uid':uid, 'event_id':str(uid), 'incident_id':case, 'occurred_at':stamp,
+                   'host_generation':'internal', 'review_version':'internal'}
+            self.engine.db.execute('INSERT INTO evidence VALUES(?,?,?,?,?)', (str(uid), uid, time.time(), case, json.dumps(row)))
+        request = {'process_keys':[key], 'limit':1}
+        full = self.engine.snapshot(1000, request)
+        view = self.engine.snapshot(1000, dict(request, view='process_assessments', owner_uid=1001))
+        self.assertEqual(view['process_assessments'], full['process_assessments'])
+        self.assertEqual(set(view), {'view','sensor','generated_at','schema','process_assessments'})
+        rows = view['process_assessments'][key]
+        self.assertEqual([r['uid'] for r in rows], [1000])
+        self.assertEqual([f['code'] for f in rows[0]['factors']], ['matching'])
+        self.assertNotIn('internal', json.dumps(rows))
+        self.assertFalse(self.engine.snapshot(1000, {'incident_id':'incident-1001'})['incidents'])
+        self.assertEqual(self.engine.snapshot(1000, {'incident_id':'incident-1000'})['incidents'][0]['id'], 'incident-1000')
+
+    def test_empty_network_projection_reads_no_history_and_checks_heartbeat(self):
+        self.engine.set_health('ACTIVE')
+        self.engine.health_checked_at -= 60
+        queries = []
+        self.engine.db.set_trace_callback(queries.append)
+        view = self.engine.snapshot(1000, {'view':'process_assessments', 'process_keys':[]})
+        self.assertEqual(view['sensor']['state'], 'UNAVAILABLE')
+        self.assertEqual(view['process_assessments'], {})
+        self.assertFalse(queries)
+
+
     def test_policy_denial_and_unknown_are_distinct_from_behavior(self):
         self.assertEqual(classification(0,'BLOCKED'),'POLICY_BLOCKED')
         self.assertEqual(classification(0,'ALLOWED'),'NORMAL')

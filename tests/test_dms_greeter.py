@@ -11,6 +11,22 @@ UI = ROOT / "environment/production/dms-greeter-ui"
 
 
 class DmsGreeterSource(unittest.TestCase):
+    def test_dux_greeter_resolves_one_packaged_private_runtime(self):
+        import posixpath
+        alias = '/usr/lib/dms-greeter/libdux-qt-runtime.so.0'
+        enrollment = (ROOT / 'packaging/greyward-enrollment/greyward-enrollment.spec').read_text()
+        cards = (ROOT / 'packaging/greyward-dms/evolution/review.spec').read_text()
+        self.assertIn('Requires: ' + alias, enrollment.splitlines())
+        self.assertIn(posixpath.dirname(alias), cards.split('%files\n', 1)[1].splitlines())
+        link, = [line for line in cards.splitlines() if line.startswith('ln -s ') and line.endswith(alias)]
+        relative = link.split()[2]
+        self.assertFalse(posixpath.isabs(relative))
+        target = posixpath.normpath(posixpath.join(posixpath.dirname(alias), relative))
+        self.assertIn(posixpath.dirname(posixpath.dirname(target)), cards.split('%files\n', 1)[1].splitlines())
+        acceptance = (ROOT / 'environment/production/production-acceptance.sh').read_text()
+        self.assertIn(alias + ' -ef ' + target, acceptance)
+        self.assertIn('/usr/bin/dms-greeter qs --version', acceptance)
+
     def test_single_user_wrong_name_can_return_to_editable_username_entry(self):
         content = (UI / "Modules/Greetd/GreeterContent.qml").read_text()
         recovery = content.split("function returnToUserPicker() {", 1)[1].split("function selectUser", 1)[0]

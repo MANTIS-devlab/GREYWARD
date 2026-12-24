@@ -63,7 +63,7 @@ def fetch(url, limit, output):
 
 
 def _download(url, limit, output):
-    request = urllib.request.Request(url, headers={"User-Agent": "GREYWARD-MailCraft-Updates"})
+    request = urllib.request.Request(url, headers={"User-Agent": "MailCraft-Update-Client/1"})
     remaining = limit
     with urllib.request.build_opener(GithubRedirects()).open(request, timeout=30) as response:
         expected = response.length

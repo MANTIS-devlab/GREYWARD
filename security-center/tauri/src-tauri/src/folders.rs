@@ -70,7 +70,7 @@ fn valid_key(k: &str) -> bool {
 fn valid(folder: &str, n: u16) -> bool {
     (1..=256).contains(&n)
         && folder.len() <= 256
-        && folder.contains('/')
+        && (folder == PROTECTED || folder.contains('/'))
         && folder.split('/').all(|part| {
             !part.is_empty()
                 && !part.starts_with('.')
@@ -126,6 +126,7 @@ struct Pending {
 }
 static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
 
+const PROTECTED: &str = "Protected Folder";
 const PRIVATE: &str = "GREYWARD/Private";
 
 #[derive(Serialize)]
@@ -135,7 +136,10 @@ pub(crate) struct Folders {
     private_folder: Option<&'static str>,
 }
 
-fn private_dir(home: &std::path::Path) -> Option<File> {
+fn private_dir(home: &std::path::Path, relative: &str) -> Option<File> {
+    if !matches!(relative, PRIVATE | PROTECTED) {
+        return None;
+    }
     use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
     if !home.is_absolute() {
         return None;
@@ -148,7 +152,7 @@ fn private_dir(home: &std::path::Path) -> Option<File> {
         return None;
     }
     resolve |= ResolveFlags::BENEATH | ResolveFlags::NO_XDEV;
-    for name in PRIVATE.split('/') {
+    for name in relative.split('/') {
         dir = openat2(&dir, name, flags, Mode::empty(), resolve).ok()?;
         let attrs = rustix::fs::fstat(&dir).ok()?;
         if attrs.st_uid != uid || attrs.st_mode & 0o7777 != 0o700 {
@@ -158,8 +162,8 @@ fn private_dir(home: &std::path::Path) -> Option<File> {
     Some(dir.into())
 }
 
-fn default_target() -> Option<File> {
-    private_dir(std::path::Path::new(&std::env::var_os("HOME")?))
+fn default_target(relative: &str) -> Option<File> {
+    private_dir(std::path::Path::new(&std::env::var_os("HOME")?), relative)
 }
 
 #[tauri::command]
@@ -176,12 +180,14 @@ pub(crate) async fn list_locked_folders() -> Result<Folders, String> {
         {
             return Err(OFF.into());
         }
-        let known = inv
-            .folders
-            .iter()
-            .any(|row| std::path::Path::new(&row.folder).starts_with(PRIVATE));
-        let private_folder =
-            (!known && inv.folders.len() < 32 && default_target().is_some()).then_some(PRIVATE);
+        let private_folder = [PROTECTED, PRIVATE].into_iter().find(|candidate| {
+            inv.folders.len() < 32
+                && !inv.folders.iter().any(|row| {
+                    let path = std::path::Path::new(&row.folder);
+                    path.starts_with(candidate) || std::path::Path::new(candidate).starts_with(path)
+                })
+                && default_target(candidate).is_some()
+        });
         Ok(Folders {
             rows: inv.folders,
             private_folder,
@@ -199,10 +205,15 @@ pub(crate) async fn review_folder(
     tauri::async_runtime::spawn_blocking(move || {
         let mut slot = PENDING.try_lock().map_err(|_| "BUSY")?;
         *slot = None;
-        let shortcut = action == Action::Lock && id.as_deref() == Some("private");
+        let shortcut = match (action, id.as_deref()) {
+            (Action::Lock, Some("protected")) => Some(PROTECTED),
+            (Action::Lock, Some("private")) => Some(PRIVATE),
+            _ => None,
+        };
         let target = match (action, id) {
-            (Action::Lock, Some(_)) if shortcut => {
-                Target::Chosen(default_target().ok_or("CHANGED")?)
+            (Action::Lock, Some(_)) => {
+                let name = shortcut.ok_or("CHANGED")?;
+                Target::Chosen(default_target(name).ok_or("CHANGED")?)
             }
             (Action::Lock, None) => {
                 let Some(path) = super::choose_path(
@@ -236,7 +247,7 @@ pub(crate) async fn review_folder(
         })?;
         if ticket.schema != "greyward.folder-review/v1"
             || ticket.operation != action
-            || (shortcut && ticket.folder != PRIVATE)
+            || shortcut.is_some_and(|name| ticket.folder != name)
             || !valid_key(&ticket.token)
             || !valid(&ticket.folder, ticket.entries)
         {
@@ -284,29 +295,42 @@ mod tests {
         let mut builder = DirBuilder::new();
         builder.mode(0o700);
         builder.create(&home).unwrap();
+        assert!(valid(PROTECTED, 1));
+        assert!(!valid("Documents", 1));
+        assert!(private_dir(&home, "Documents").is_none());
+        let direct = home.join(PROTECTED);
+        builder.create(&direct).unwrap();
+        assert!(private_dir(&home, PROTECTED).is_some());
+        fs::remove_dir(&direct).unwrap();
+        symlink(&home, &direct).unwrap();
+        assert!(private_dir(&home, PROTECTED).is_none());
         let parent = home.join("GREYWARD");
         let target = home.join(PRIVATE);
-        assert!(private_dir(&home).is_none());
+        assert!(private_dir(&home, PRIVATE).is_none());
         builder.create(&parent).unwrap();
         builder.create(&target).unwrap();
-        let held = private_dir(&home).unwrap();
+        let held = private_dir(&home, PRIVATE).unwrap();
         let original = held.metadata().unwrap().ino();
         fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(private_dir(&home).is_none());
+        assert!(private_dir(&home, PRIVATE).is_none());
         fs::set_permissions(&target, fs::Permissions::from_mode(0o700)).unwrap();
         fs::rename(&target, home.join("old")).unwrap();
         symlink(home.join("old"), &target).unwrap();
-        assert!(private_dir(&home).is_none());
+        assert!(private_dir(&home, PRIVATE).is_none());
         fs::remove_file(&target).unwrap();
         builder.create(&target).unwrap();
         assert_ne!(
-            private_dir(&home).unwrap().metadata().unwrap().ino(),
+            private_dir(&home, PRIVATE)
+                .unwrap()
+                .metadata()
+                .unwrap()
+                .ino(),
             original
         );
         assert_eq!(held.metadata().unwrap().ino(), original);
         fs::rename(&parent, home.join("moved")).unwrap();
         symlink(home.join("moved"), &parent).unwrap();
-        assert!(private_dir(&home).is_none());
+        assert!(private_dir(&home, PRIVATE).is_none());
         fs::remove_dir_all(home).unwrap();
     }
 }

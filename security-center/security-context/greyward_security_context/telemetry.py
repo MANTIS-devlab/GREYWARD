@@ -306,12 +306,29 @@ def spool_event(value: Mapping[str, Any], path: Path | str | None = None) -> boo
         return False
 
 
-def import_root_spool(store: "TelemetryStore" | None = None, path: Path | str | None = None) -> dict[str, int | str]:
-    """Import valid, deduplicated root events into a user-owned history store."""
+def _store_identity(store):
+    try:
+        info = store.path.stat()
+        return info.st_dev, info.st_ino
+    except OSError:
+        return None
+
+
+def import_root_spool(store: "TelemetryStore" | None = None, path: Path | str | None = None,
+                      *, checkpoints=None) -> dict[str, int | str]:
+    """Reuse only an already committed, byte-identical prefix in this collector."""
     target = root_spool_path(path)
     telemetry = store or user_store()
+    db = _store_identity(telemetry) if checkpoints is not None else None
     try:
-        raw = target.read_bytes()[-MAX_ROOT_SPOOL_BYTES:] if target.exists() else b""
+        with target.open("rb") as stream:
+            info = os.fstat(stream.fileno())
+            stream.seek(max(0, info.st_size - MAX_ROOT_SPOOL_BYTES))
+            raw = stream.read(MAX_ROOT_SPOOL_BYTES)
+    except FileNotFoundError:
+        if checkpoints is not None:
+            checkpoints.pop(target, None)
+        return {"state": "AVAILABLE", "imported": 0, "invalid": 0}
     except OSError:
         return {"state": "UNAVAILABLE", "imported": 0, "invalid": 0}
     imported = 0
@@ -320,7 +337,15 @@ def import_root_spool(store: "TelemetryStore" | None = None, path: Path | str | 
     # A read concurrent with append may end on an incomplete record. Retry
     # that record on the next import instead of classifying it as malformed.
     complete = raw[:raw.rfind(b"\n") + 1]
-    for line in complete.decode("utf-8", "replace").splitlines()[-MAX_ROOT_SPOOL_EVENTS:]:
+    consumed = 0
+    if checkpoints is not None:
+        previous = checkpoints.pop(target, None)
+        identity = db, info.st_dev, info.st_ino
+        if db and info.st_size <= MAX_ROOT_SPOOL_BYTES and previous and previous[0] == identity:
+            _, length, digest = previous
+            if length <= len(complete) and hashlib.sha256(complete[:length]).digest() == digest:
+                consumed = length
+    for line in complete[consumed:].decode("utf-8", "replace").splitlines()[-MAX_ROOT_SPOOL_EVENTS:]:
         try:
             value = json.loads(line)
             if not isinstance(value, Mapping) or value.get("schema") != SCHEMA or not value.get("event_id"):
@@ -333,9 +358,16 @@ def import_root_spool(store: "TelemetryStore" | None = None, path: Path | str | 
         except (TypeError, ValueError, json.JSONDecodeError, TelemetryError, OSError, sqlite3.Error):
             invalid += 1
     try:
-        imported = telemetry.record_many(values)
+        if values:
+            imported = telemetry.record_many(values)
+        elif consumed and path is None:
+            # Keep the original root history retention/lease cleanup cadence.
+            telemetry.prune()
+        if (checkpoints is not None and db and not invalid and complete
+                and info.st_size <= MAX_ROOT_SPOOL_BYTES and db == _store_identity(telemetry)):
+            checkpoints[target] = identity, len(complete), hashlib.sha256(complete).digest()
     except (TypeError, ValueError, TelemetryError, OSError, sqlite3.Error):
-        invalid += len(values)
+        return {"state": "UNAVAILABLE", "imported": 0, "invalid": invalid + len(values)}
     return {"state": "AVAILABLE", "imported": imported, "invalid": invalid}
 
 
@@ -461,6 +493,8 @@ class TelemetryStore:
                 connection.execute("PRAGMA auto_vacuum=INCREMENTAL")
             connection.execute("PRAGMA journal_mode=WAL")
             connection.execute("PRAGMA synchronous=NORMAL")
+            # Scrub deleted cells even when a full compaction is unnecessary.
+            connection.execute("PRAGMA secure_delete=ON")
             connection.execute("PRAGMA busy_timeout=2000")
             self._schema(connection)
             self._schema_ready = True
@@ -640,8 +674,13 @@ class TelemetryStore:
             CREATE INDEX IF NOT EXISTS events_component_time ON events(component, category, occurred_at DESC);
             CREATE INDEX IF NOT EXISTS events_severity_time ON events(severity, assessment, occurred_at DESC);
             CREATE INDEX IF NOT EXISTS events_application_time ON events(application, occurred_at DESC);
-            CREATE INDEX IF NOT EXISTS events_expiry ON events(retention_class, expires_at);
+            CREATE INDEX IF NOT EXISTS events_expires_at ON events(expires_at);
+            DROP INDEX IF EXISTS events_expiry;
             CREATE INDEX IF NOT EXISTS relations_related ON event_relations(related_event_id, event_id);
+            CREATE TRIGGER IF NOT EXISTS remove_event_links AFTER DELETE ON events
+            BEGIN
+                DELETE FROM event_relations WHERE event_id=OLD.event_id OR related_event_id=OLD.event_id;
+            END;
             CREATE INDEX IF NOT EXISTS devices_connected ON devices(connected, last_seen DESC);
             CREATE INDEX IF NOT EXISTS devices_first_seen ON devices(first_seen DESC);
             CREATE INDEX IF NOT EXISTS devices_class ON devices(device_class, last_seen DESC);
@@ -939,9 +978,20 @@ class TelemetryStore:
                     (SELECT detection_id FROM file_detections WHERE state = 'DELETED' ORDER BY updated_at DESC LIMIT ?) AND state = 'DELETED'""",
                     (MAX_FILE_DETECTIONS,),
                 )
-            while self._size_bytes() > self.max_bytes:
+            # A DELETE releases pages for reuse but does not shrink the DB.
+            # A reader can also pin WAL frames. Neither is retained evidence.
+            # Charge only live pages, rechecking after each bounded batch.
+            page_size = connection.execute("PRAGMA page_size").fetchone()[0]
+            while True:
+                pages = connection.execute("PRAGMA page_count").fetchone()[0]
+                reusable = connection.execute("PRAGMA freelist_count").fetchone()[0]
+                excess = (pages - reusable) * page_size - self.max_bytes
+                if excess <= 0:
+                    break
+                batch = min(64, max(1, (excess + page_size - 1) // page_size))
                 row = connection.execute(
-                    "SELECT event_id FROM events ORDER BY CASE retention_class WHEN 'investigation' THEN 0 ELSE 1 END, occurred_at ASC, event_id ASC LIMIT 64"
+                    "SELECT event_id FROM events ORDER BY CASE retention_class WHEN 'investigation' THEN 0 ELSE 1 END, occurred_at ASC, event_id ASC LIMIT ?",
+                    (batch,),
                 ).fetchall()
                 if not row:
                     file_rows = connection.execute(
@@ -964,7 +1014,6 @@ class TelemetryStore:
                 with connection:
                     connection.executemany("DELETE FROM events WHERE event_id = ?", [(item["event_id"],) for item in row])
                 removed_for_size += len(row)
-                connection.execute("PRAGMA wal_checkpoint(PASSIVE)")
             with connection:
                 for key, value in {
                     "last_prune_at": now or stamp(),
@@ -972,10 +1021,12 @@ class TelemetryStore:
                     "last_size_evictions": str(removed_for_size),
                 }.items():
                     connection.execute("INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
-            if removed_expired or removed_for_size:
-                # Keep deleted pages and the WAL inside the same disk budget.
-                connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            # Compact once under physical pressure. Never evict more records
+            # just to force a checkpoint while another reader holds a snapshot.
+            if reusable and pages * page_size > self.max_bytes:
                 connection.execute("VACUUM")
+            if removed_expired or removed_for_size or self._size_bytes() > self.max_bytes:
+                connection.execute("PRAGMA wal_checkpoint(PASSIVE)")
             return {"expired": removed_expired, "size": removed_for_size}
         finally:
             if owned:

@@ -1,6 +1,6 @@
 Name:           greyward-application-security-experimental
 Version:        0.1.0
-Release:        106%{?dist}
+Release:        109%{?dist}
 Summary:        Experimental GREYWARD application-security runtime and Guard CLI
 License:        GPL-3.0-only AND MIT
 Source0:        %{name}-%{version}.tar.gz
@@ -30,6 +30,8 @@ Requires:       labwc
 Requires:       squashfs-tools
 Requires:       python3-setools
 Requires:       greyward-session
+# Earlier clients reject the entire inventory when a top-level lock is present.
+Conflicts:      greyward-security-center < 0.1.0-197
 Requires:       qt6-qtdeclarative
 
 %description
@@ -186,6 +188,15 @@ install -Dm0644 packaging/application-security/systems.mantis.greyward.Folders1.
 %{_datadir}/dbus-1/system.d/systems.mantis.greyward.ApplicationSecurityDevelopment1.conf
 
 %changelog
+* Tue Dec 22 2026 MANTIS SYSTEMS - 0.1.0-109
+- Permit the reserved Protected Folder root alongside personal subfolders.
+
+* Tue Dec 22 2026 MANTIS SYSTEMS - 0.1.0-108
+- Verify Administration availability through the isolated desktop readback.
+
+* Mon Dec 21 2026 MANTIS SYSTEMS - 0.1.0-107
+- Drain the folder queue before the systemd runtime limit.
+
 * Fri Dec 18 2026 MANTIS SYSTEMS - 0.1.0-106
 - Recognize DMS 14 for protected desktop assembly.
 

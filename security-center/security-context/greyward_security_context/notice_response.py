@@ -4,6 +4,8 @@ import hashlib
 import json
 import re
 
+from .notice_copy import local
+
 
 def intent(row, administrator, *, can_scan=False):
     """No paths, raw digests or unbounded provider strings in the notification."""
@@ -17,18 +19,18 @@ def intent(row, administrator, *, can_scan=False):
     allowed = row.get("allowed_until")
     commands = []
     if state == "QUARANTINED" and row.get("quarantine_id") and not allowed:
-        commands.append({"id": "restore", "label": "Restore for review"})
+        commands.append({"id": "restore", "label": local("Restore for review", "Restaurer pour examen")})
         if can_scan:
-            commands.append({"id": "scan_system", "label": "Scan system"})
+            commands.append({"id": "scan_system", "label": local("Scan system", "Analyser le système")})
     elif state == "DETECTED" and allowed and not row.get("quarantine_id"):
-        commands.append({"id": "revoke", "label": "Undo exception"})
+        commands.append({"id": "revoke", "label": local("Undo exception", "Retirer l’exception")})
     elif not allowed and state in {"DETECTED", "QUARANTINE_FAILED"}:
         if row.get("source_status") != "MISSING":
-            commands.append({"id": "quarantine", "label": "Quarantine"})
+            commands.append({"id": "quarantine", "label": local("Quarantine", "Isoler")})
         if (state == "DETECTED" and not row.get("quarantine_id") and row.get("source_status") == "PRESENT"
                 and row.get("exception_eligible") is True
                 and signature and signature != "Known threat" and len(signature) < 160):
-            commands.append({"id": "allow_day", "label": "Allow for 24 h"})
+            commands.append({"id": "allow_day", "label": local("Allow for 24 h", "Autoriser 24 h")})
     if not commands:
         return {}
     target = [key, state, digest, signature, row.get("file_ref"), allowed, row.get("source_status"), row.get("quarantine_id"), row.get("updated_at")]

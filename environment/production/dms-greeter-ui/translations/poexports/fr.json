@@ -3,49 +3,58 @@
     "Authenticating...": "Authentification..."
   },
   "Authentication error - try again": {
-    "Authentication error - try again": "Erreur d'authentification - essayez à nouveau"
+    "Authentication error - try again": "Erreur d’authentification. Réessayez."
   },
   "Authentication failed - attempt %1 of %2": {
-    "Authentication failed - attempt %1 of %2": ""
+    "Authentication failed - attempt %1 of %2": "Échec de l’authentification · tentative %1 sur %2"
   },
   "Authentication failed - lockout can occur": {
-    "Authentication failed - lockout can occur": ""
+    "Authentication failed - lockout can occur": "Échec de l’authentification. Le compte risque d’être verrouillé."
   },
   "Authentication failed - try again": {
-    "Authentication failed - try again": ""
+    "Authentication failed - try again": "Échec de l’authentification. Réessayez."
   },
   "Auto-login": {
-    "Auto-login": ""
+    "Auto-login": "Connexion automatique"
+  },
+  "Awaiting face authentication": {
+    "Awaiting face authentication": "Regardez la caméra"
   },
   "Awaiting fingerprint authentication": {
-    "Awaiting fingerprint authentication": ""
+    "Awaiting fingerprint authentication": "Posez votre doigt sur le lecteur"
   },
   "Awaiting fingerprint or security key authentication": {
-    "Awaiting fingerprint or security key authentication": ""
+    "Awaiting fingerprint or security key authentication": "Utilisez le lecteur d’empreintes ou votre clé de sécurité"
   },
   "Awaiting security key authentication": {
-    "Awaiting security key authentication": ""
+    "Awaiting security key authentication": "Utilisez votre clé de sécurité"
   },
   "Back to user list": {
-    "Back to user list": ""
+    "Back to user list": "Retour aux comptes"
   },
   "Change username": {
     "Change username": "Modifier le nom d'utilisateur"
+  },
+  "Choose an available desktop session": {
+    "Choose an available desktop session": "Choisissez une session disponible"
   },
   "Logging in...": {
     "Logging in...": "Connexion..."
   },
   "Not listed?": {
-    "Not listed?": ""
+    "Not listed?": "Autre compte"
   },
   "Password...": {
     "Password...": "Mot de passe..."
   },
+  "Select a session": {
+    "Select a session": "Choisir une session"
+  },
   "Select user...": {
-    "Select user...": ""
+    "Select user...": "Choisir un compte…"
   },
   "Too many failed attempts - account may be locked": {
-    "Too many failed attempts - account may be locked": "Trop de tentatives échouées - le compte peut être verrouillé"
+    "Too many failed attempts - account may be locked": "Trop de tentatives. Le compte est peut-être verrouillé."
   },
   "Username...": {
     "Username...": "Nom d'utilisateur..."

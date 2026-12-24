@@ -23,7 +23,7 @@ import dbus.mainloop.glib
 import dbus.service
 from gi.repository import GLib
 from greyward_security_context.desktop_authority import DesktopAuthority, PolicyError
-from greyward_security_context.durable import publish_json as _write
+from greyward_security_context.durable import publish_json as _write, sync_directory
 
 BUS_NAME = "systems.mantis.greyward.SecureDns1"
 OBJECT_PATH = "/systems/mantis/greyward/SecureDns1"
@@ -467,6 +467,33 @@ def _unavailable(reason):
             "encryption": "Unknown", "validation": "Unknown", "degradation_reason": reason}
 
 
+COUNTRY_PAUSE = Path("/var/lib/greyward/secure-dns/pause-country-downloads")
+
+
+def _country_setting():
+    # Keep this independent marker in the existing confined policy directory.
+    # The systemd condition tests existence. A missing state directory means
+    # a mixed upgrade, not a verified preference.
+    COUNTRY_PAUSE.parent.stat()
+    try:
+        info = COUNTRY_PAUSE.lstat()
+        return False, info.st_ino, info.st_ctime_ns
+    except FileNotFoundError:
+        return True, 0, 0
+
+
+def _save_country_setting(before, enabled):
+    if _country_setting() != before or not _mutation_enabled():
+        raise OSError("Review the current preference again.")
+    if enabled:
+        COUNTRY_PAUSE.unlink()
+        sync_directory(COUNTRY_PAUSE.parent)
+    else:
+        _write(COUNTRY_PAUSE, {"paused": True})
+    if _country_setting()[0] != enabled:
+        raise OSError("Preference could not be verified.")
+
+
 class SecureDnsService(DesktopAuthority, dbus.service.Object):
     def __init__(self, bus):
         super().__init__(bus, OBJECT_PATH)
@@ -563,6 +590,71 @@ class SecureDnsService(DesktopAuthority, dbus.service.Object):
     def GetState(self):
         return json.dumps(self._cached_state(), sort_keys=True, separators=(",", ":"))
 
+    @dbus.service.method(BUS_NAME, in_signature="", out_signature="s", sender_keyword="sender")
+    def GetCountryRefresh(self, sender=None):
+        try:
+            self.peer(sender, True)
+            writable = _mutation_enabled()
+        except (PolicyError, dbus.DBusException, KeyError, OSError):
+            writable = False
+        try:
+            return json.dumps({"enabled": _country_setting()[0], "writable": writable})
+        except OSError:
+            return "{}"
+
+    @dbus.service.method(BUS_NAME, in_signature="s", out_signature="s",
+                         sender_keyword="sender", async_callbacks=("reply", "error"))
+    def SetCountryRefresh(self, selection, reply, error, sender=None):
+        def refused():
+            reply(json.dumps({"ok": False, "state": "REFUSED"}))
+
+        if self.reviewing or not _mutation_enabled() or selection not in ("pause", "resume"):
+            return refused()
+        try:
+            before = _country_setting()
+        except OSError:
+            return refused()
+        enabled = selection == "resume"
+        if enabled == before[0]:
+            return refused()
+        verb = "Resume" if enabled else "Pause"
+        prompt = f"{verb} automatic DB-IP country database downloads for all users?"
+        self.reviewing = True
+
+        def finish(approved):
+            self.reviewing = False
+            if not approved:
+                return refused()
+            try:
+                _save_country_setting(before, enabled)
+            except OSError:
+                return refused()
+            logging.info("Automatic country downloads enabled=%s", enabled)
+            reply(json.dumps({"ok": True, "enabled": enabled}))
+
+        self._challenge(sender, "org.greyward.NetworkRules1.country", prompt, finish)
+
+    def _challenge(self, sender, action, prompt, finish):
+        token = secrets.token_hex(16)
+
+        def work():
+            approved = False
+            try:
+                uid = self.peer(sender, True)
+                self.authenticate(sender, uid, token, action,
+                                  {"polkit.message": prompt, "greyward.transaction": token},
+                                  lambda: None)
+                approved = True
+            except (PolicyError, dbus.DBusException, KeyError, OSError):
+                pass
+            finally:
+                GLib.idle_add(finish, approved)
+
+        try:
+            threading.Thread(target=work, daemon=True).start()
+        except RuntimeError:
+            finish(False)
+
     def _change_policy(self, key, selection):
         if not _mutation_enabled():
             return json.dumps({"ok": False, "state": "READ_ONLY", "detail": "Secure DNS configuration is read-only in this runtime; no change was saved.", "result": self._cached_state()}, sort_keys=True, separators=(",", ":"))
@@ -602,7 +694,6 @@ class SecureDnsService(DesktopAuthority, dbus.service.Object):
             return refused("DNS policy is busy or unavailable. Refresh before retrying.")
         before = self._current_policy.copy()
         generation = self._policy_generation
-        token = secrets.token_hex(16)
         mode = selection if key == "desired_policy" else before["desired_policy"]
         provider = selection if key == "provider" else before["provider"]
         message = f"Change system DNS to {mode} (preferred resolver: {PROVIDERS[provider]['label']})?"
@@ -619,22 +710,7 @@ class SecureDnsService(DesktopAuthority, dbus.service.Object):
             reply(self._change_policy(key, selection))
             return False
 
-        def work():
-            approved = False
-            try:
-                uid = self.peer(sender, True)
-                self.authenticate(sender, uid, token, "org.greyward.NetworkRules1.dns",
-                                  {"polkit.message": message, "greyward.transaction": token}, lambda: None)
-                approved = True
-            except (PolicyError, dbus.DBusException, KeyError, OSError):
-                pass
-            finally:
-                GLib.idle_add(finish, approved)
-        try:
-            threading.Thread(target=work, daemon=True).start()
-        except RuntimeError:
-            self.reviewing = False
-            refused("DNS review unavailable.")
+        self._challenge(sender, "org.greyward.NetworkRules1.dns", message, finish)
 
     @dbus.service.method(BUS_NAME, in_signature="s", out_signature="s",
                          sender_keyword="sender", async_callbacks=("reply", "error"))

@@ -16,6 +16,29 @@ TRANSPORT_ALIASES = {
 }
 
 
+def current_projection(value, current, *, lifetime=30):
+    """The producer owns the lifetime. A socket or a UI refresh cannot extend it."""
+    try:
+        issued = dt.datetime.fromisoformat(value["generated_at"])
+        deadline = dt.datetime.fromisoformat(value["fresh_until"])
+        return issued <= current < deadline and (deadline - issued).total_seconds() <= lifetime
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return False
+
+
+def current_engine(value, current):
+    if not current_projection(value, current) or value.get("policy_error"):
+        return False
+    engine = value.get("opensnitch")
+    if not isinstance(engine, dict) or engine.get("state") != "OPERATING":
+        return False
+    try:
+        seen = dt.datetime.fromisoformat(engine["last_seen"])
+        return 0 <= (current - seen).total_seconds() < 30
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return False
+
+
 def activity_page(value, since_sequence, limit):
     """Advance over exactly the emitted delta, even during bursts."""
     try: since=max(0,int(since_sequence))

@@ -2,31 +2,31 @@
   {
     "term": "Authenticating...",
     "context": "Authenticating...",
-    "reference": "Modules/Greetd/GreeterContent.qml:1185",
+    "reference": "Modules/Greetd/GreeterContent.qml:1161",
     "comment": ""
   },
   {
     "term": "Authentication error - try again",
     "context": "Authentication error - try again",
-    "reference": "Modules/Greetd/GreeterContent.qml:253",
+    "reference": "Modules/Greetd/GreeterContent.qml:248",
     "comment": ""
   },
   {
     "term": "Authentication failed - attempt %1 of %2",
     "context": "Authentication failed - attempt %1 of %2",
-    "reference": "Modules/Greetd/GreeterContent.qml:261",
+    "reference": "Modules/Greetd/GreeterContent.qml:256",
     "comment": ""
   },
   {
     "term": "Authentication failed - lockout can occur",
     "context": "Authentication failed - lockout can occur",
-    "reference": "Modules/Greetd/GreeterContent.qml:263",
+    "reference": "Modules/Greetd/GreeterContent.qml:258",
     "comment": ""
   },
   {
     "term": "Authentication failed - try again",
     "context": "Authentication failed - try again",
-    "reference": "Modules/Greetd/GreeterContent.qml:265",
+    "reference": "Modules/Greetd/GreeterContent.qml:260",
     "comment": ""
   },
   {
@@ -36,39 +36,51 @@
     "comment": ""
   },
   {
+    "term": "Awaiting face authentication",
+    "context": "Awaiting face authentication",
+    "reference": "Modules/Greetd/GreeterContent.qml:71",
+    "comment": ""
+  },
+  {
     "term": "Awaiting fingerprint authentication",
     "context": "Awaiting fingerprint authentication",
-    "reference": "Modules/Greetd/GreeterContent.qml:78",
+    "reference": "Modules/Greetd/GreeterContent.qml:69",
     "comment": ""
   },
   {
     "term": "Awaiting fingerprint or security key authentication",
     "context": "Awaiting fingerprint or security key authentication",
-    "reference": "Modules/Greetd/GreeterContent.qml:76",
+    "reference": "Modules/Greetd/GreeterContent.qml:67",
     "comment": ""
   },
   {
     "term": "Awaiting security key authentication",
     "context": "Awaiting security key authentication",
-    "reference": "Modules/Greetd/GreeterContent.qml:79",
+    "reference": "Modules/Greetd/GreeterContent.qml:72",
     "comment": ""
   },
   {
     "term": "Back to user list",
     "context": "Back to user list",
-    "reference": "Modules/Greetd/GreeterContent.qml:1341",
+    "reference": "Modules/Greetd/GreeterContent.qml:1339",
     "comment": "greeter link to return from manual username entry to user picker"
   },
   {
     "term": "Change username",
     "context": "Change username",
-    "reference": "Modules/Greetd/GreeterContent.qml:1341",
-    "comment": "greeter action to correct a manually entered username"
+    "reference": "Modules/Greetd/GreeterContent.qml:1338",
+    "comment": ""
+  },
+  {
+    "term": "Choose an available desktop session",
+    "context": "Choose an available desktop session",
+    "reference": "Modules/Greetd/GreeterContent.qml:246",
+    "comment": ""
   },
   {
     "term": "Logging in...",
     "context": "Logging in...",
-    "reference": "Modules/Greetd/GreeterContent.qml:1182",
+    "reference": "Modules/Greetd/GreeterContent.qml:1158",
     "comment": ""
   },
   {
@@ -80,7 +92,13 @@
   {
     "term": "Password...",
     "context": "Password...",
-    "reference": "Modules/Greetd/GreeterContent.qml:1188",
+    "reference": "Modules/Greetd/GreeterContent.qml:1164",
+    "comment": ""
+  },
+  {
+    "term": "Select a session",
+    "context": "Select a session",
+    "reference": "Modules/Greetd/GreeterContent.qml:1757",
     "comment": ""
   },
   {
@@ -92,13 +110,13 @@
   {
     "term": "Too many failed attempts - account may be locked",
     "context": "Too many failed attempts - account may be locked",
-    "reference": "Modules/Greetd/GreeterContent.qml:255",
+    "reference": "Modules/Greetd/GreeterContent.qml:250",
     "comment": ""
   },
   {
     "term": "Username...",
     "context": "Username...",
-    "reference": "Modules/Greetd/GreeterContent.qml:1193",
+    "reference": "Modules/Greetd/GreeterContent.qml:1169",
     "comment": ""
   }
 ]

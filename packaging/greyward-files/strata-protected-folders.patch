@@ -1,0 +1,1055 @@
+--- a/crates/strata-fs/src/app/browser/activation.rs
++++ b/crates/strata-fs/src/app/browser/activation.rs
+@@ -114,6 +114,11 @@
+         let Some(entry) = self.entry_at(depth, position) else {
+             return;
+         };
++        // The native in-place route otherwise skips the rejection handler.
++        if self.greyward_home_folder(&entry) {
++            self.navigate_validated(entry.location, select_first);
++            return;
++        }
+         if self.open_locked_folder(&entry, select_first) {
+             return;
+         }
+@@ -155,12 +160,25 @@
+         location.as_administrator()
+     }
+
++    fn greyward_home_folder(&self, entry: &FileEntry) -> bool {
++        !self.is_chooser_mode() && entry.is_directory() &&
++            entry.location.native_path().is_some_and(|path| {
++                std::env::home_dir().is_some_and(|home| {
++                    path.strip_prefix(home).is_ok_and(|p| p == std::path::Path::new("Protected Folder") || p.components().count() >= 2)
++                })
++            })
++    }
++
+     /// Opening a folder the user can't read goes through `admin://`, as in GNOME Files.
+     pub(super) fn open_locked_folder(
+         self: &Rc<Self>,
+         entry: &FileEntry,
+         select_first: bool,
+     ) -> bool {
++        // Validate locally before offering admin:// for a genuine Unix permission error.
++        if self.greyward_home_folder(entry) {
++            return false;
++        }
+         let Some(administrator) = entry
+             .is_locked_folder()
+             .then(|| self.administrator_alternative(&entry.location))
+--- a/crates/strata-app/src/open_failed.rs
++++ b/crates/strata-app/src/open_failed.rs
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+
++pub(crate) mod greyward;
+ mod mounting;
+
+ use gio::prelude::CancellableExt;
+@@ -47,6 +48,7 @@
+     by_path: String,
+     reveal_failed: String,
+     administrator: String,
++    authorizing: bool,
+     connect_failed: String,
+     later: Later<App>,
+     pending_credentials: Option<(Location, MountCredentials)>,
+@@ -80,6 +82,7 @@
+ }
+
+ struct Rejection {
++    location: Location,
+     opened: Opened,
+     generation: u64,
+     error: LocationValidationError,
+@@ -378,6 +381,11 @@
+         return;
+     }
+     if let Some(admin) = reported {
++        if matches!(rejection.error, LocationValidationError::Inaccessible)
++            && greyward::check(app, &rejection, admin.clone())
++        {
++            return;
++        }
+         report(app, rejection.opened, &rejection.error, admin);
+     }
+     if restored && app.browser.active_location().is_none() {
+@@ -398,6 +406,7 @@
+             from_listing: tr("Unable to open directory"),
+             by_path: tr("Unable to open location"),
+             reveal_failed: tr("Unable to select file"),
++            authorizing: false,
+             administrator: tr("Open as Administrator"),
+             connect_failed: tr("Unable to connect"),
+             later: setup.later.clone(),
+@@ -429,6 +438,7 @@
+                 error,
+             } => {
+                 let rejection = Rejection {
++                    location: location.clone(),
+                     opened: Opened::FromListing {
+                         parent_depth: *parent_depth,
+                     },
+@@ -443,6 +453,7 @@
+             }
+             BrowserEvent::LocationNavigationRejected { location, error } => {
+                 let rejection = Rejection {
++                    location: location.clone(),
+                     opened: Opened::ByPath,
+                     generation: browser.navigation_generation(),
+                     reported: reported(browser, location, error),
+--- /dev/null
++++ b/crates/strata-app/src/open_failed/greyward.rs
+@@ -0,0 +1,247 @@
++// SPDX-License-Identifier: MIT
++//! Only a refused local activation can offer a folder release.
++//! Explicit locking sends a directory descriptor, never a pathname.
++pub(crate) mod lock;
++
++use super::{App, Error, IconName, Location, Offer, Opened, Rejection, Tx, error_dialog, shell};
++use crate::slots::TabKey;
++use gio::glib::variant::ToVariant;
++use serde_json::Value;
++
++const BUS: &str = "systems.mantis.greyward.Folders1";
++const OBJECT: &str = "/systems/mantis/greyward/Folders1";
++
++fn label(en: &'static str, fr: &'static str) -> &'static str {
++    if &*rust_i18n::locale() == "fr" { fr } else { en }
++}
++
++fn key(value: &Value) -> Option<&str> {
++    value.as_str().filter(|s| s.len() == 64 &&
++        s.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)))
++}
++
++fn eligible(path: &str) -> bool {
++    path.len() <= 256 && (path == "Protected Folder" || path.contains('/')) && path.split('/').all(|part|
++        !part.is_empty() && !part.starts_with('.') && part.trim() == part &&
++        part.chars().all(|c| c.is_alphanumeric() || " _-().".contains(c)))
++}
++
++fn local_target(path: &str) -> bool {
++    !path.is_empty() && path.len() <= 4096 &&
++        path.split('/').all(|part| !matches!(part, "" | "." | ".."))
++}
++
++fn lookup<'a>(list: &'a Value, path: &str) -> Option<&'a Value> {
++    if list["schema"] != "greyward.folders/v1" || !local_target(path) { return None; }
++    let rows = list["folders"].as_array()?;
++    if rows.len() > 32 { return None; }
++    let mut matches = rows.iter().filter(|row| row["folder"].as_str().is_some_and(|root|
++        eligible(root) && std::path::Path::new(path).starts_with(root)));
++    let row = matches.next()?;
++    (matches.next().is_none() && key(&row["id"]).is_some()).then_some(row)
++}
++
++fn proof<'a>(row: &Value, plan: &'a Value) -> Option<&'a str> {
++    if row["state"] != "LOCKED" || plan["schema"] != "greyward.folder-review/v1"
++        || plan["operation"] != "RELEASE" || plan["folder"] != row["folder"]
++        || !matches!(row["entries"].as_u64(), Some(1..=256))
++        || plan["entries"] != row["entries"] { return None; }
++    key(&plan["token"])
++}
++
++async fn call(bus: &gio::DBusConnection, member: &str, args: glib::Variant, ms: i32) -> Option<Value> {
++    let result = bus.call_future(Some(BUS), OBJECT, BUS, member, Some(&args),
++        None, gio::DBusCallFlags::NONE, ms).await.ok()?;
++    decode(result)
++}
++
++fn decode(result: glib::Variant) -> Option<Value> {
++    let (json,) = result.get::<(String,)>()?;
++    if json.len() > 32768 { return None; }
++    serde_json::from_str(&json).ok()
++}
++
++struct Release {
++    bus: gio::DBusConnection,
++    folder: String,
++    id: String,
++    token: String,
++}
++
++enum Check {
++    Ordinary,
++    Review,
++    Ready(Release),
++}
++
++async fn connect() -> Option<gio::DBusConnection> {
++    use gio::DBusConnectionFlags as Flags;
++    gio::DBusConnection::for_address_future("unix:path=/run/dbus/system_bus_socket",
++        Flags::AUTHENTICATION_CLIENT | Flags::MESSAGE_BUS_CONNECTION, None).await.ok()
++}
++
++async fn inspect(path: &str) -> Option<Check> {
++    let bus = connect().await?;
++    let list = call(&bus, "List", ().to_variant(), 9000).await?;
++    if list["schema"] != "greyward.folders/v1" || list["folders"].as_array()?.len() > 32 {
++        return None;
++    }
++    let Some(row) = lookup(&list, path) else { return Some(Check::Ordinary); };
++    if row["state"] != "LOCKED" { return Some(Check::Review); }
++    let id = key(&row["id"])?.to_owned();
++    let plan = call(&bus, "Release", (&id, "").to_variant(), 9000).await?;
++    let token = proof(row, &plan)?.to_owned();
++    Some(Check::Ready(Release { bus, id, token, folder: row["folder"].as_str()?.to_owned() }))
++}
++
++#[derive(Clone)]
++struct Target {
++    tab: TabKey,
++    generation: u64,
++    location: Location,
++    opened: Option<Opened>,
++}
++
++impl Target {
++    fn current(&self, app: &App) -> bool {
++        shell::tabs::shown_tab(app) == self.tab &&
++            app.browser.navigation_generation() == self.generation &&
++            app.browser.focused_entry().is_some_and(|entry| entry.location == self.location)
++    }
++
++    fn authorize(&self, app: &mut App, release: &Release) {
++        if !self.current(app) || app.open_failed.authorizing { return; }
++        app.open_failed.authorizing = true;
++        let target = self.clone();
++        let later = app.open_failed.later.downgrade();
++        let bus = release.bus.clone();
++        let args = (&release.id, &release.token).to_variant();
++        glib::MainContext::default().spawn_local(async move {
++            let result = call(&bus, "Release", args, 50000).await.unwrap_or_default();
++            let Some(later) = later.upgrade() else { return; };
++            later.then(move |app: &mut App, _: &mut Tx| {
++                app.open_failed.authorizing = false;
++                if !target.current(app) { return false; }
++                match result["state"].as_str() {
++                    Some("VERIFIED") => match target.opened {
++                        None => {
++                            // Return to the item without executing a file that may have changed.
++                            if let Some(parent) = target.location.parent() {
++                                app.browser.reveal_locations(parent, vec![target.location]);
++                            }
++                        }
++                        Some(Opened::FromListing { parent_depth }) =>
++                            app.browser.descend(parent_depth, target.location),
++                        Some(Opened::ByPath) => app.browser.navigate_location(target.location, false),
++                    },
++                    Some("CANCELLED") => return false,
++                    Some("CHANGED") => changed(app),
++                    _ => unavailable(app),
++                }
++                true
++            });
++        });
++    }
++}
++
++fn changed(app: &mut App) {
++    error_dialog::show(app, Error::new(label("Check this folder", "Dossier à vérifier"),
++        label("Review the lock in Security Center → Protected Data.",
++              "Vérifiez le verrou dans le Centre de sécurité → Données protégées.")));
++}
++
++fn unavailable(app: &mut App) {
++    error_dialog::show(app, Error::new(label("Access denied", "Accès refusé"),
++        label("Could not verify the lock. Check Protected Data in Security Center and try again.",
++              "Vérification du verrou impossible. Consultez les données protégées dans le Centre de sécurité, puis réessayez.")));
++}
++
++pub(super) fn check(app: &mut App, rejection: &Rejection, admin: Option<Location>) -> bool {
++    if app.browser.is_chooser_mode() { return false; }
++    let target = Target { tab: shell::tabs::shown_tab(app), generation: rejection.generation,
++        location: rejection.location.clone(), opened: Some(rejection.opened) };
++    let opened = rejection.opened;
++    let error = rejection.error.clone();
++    inspect_target(app, target, move |app| super::report(app, opened, &error, admin))
++}
++
++pub(crate) fn file(app: &mut App, location: &Location, detail: String) -> bool {
++    if app.browser.is_chooser_mode() { return false; }
++    let target = Target { tab: shell::tabs::shown_tab(app), generation: app.browser.navigation_generation(),
++        location: location.clone(), opened: None };
++    inspect_target(app, target, move |app| error_dialog::show(app, Error::new(
++        strata_core::i18n::tr("Unable to open file"), detail)))
++}
++
++fn inspect_target(app: &mut App, target: Target, ordinary: impl FnOnce(&mut App) + 'static) -> bool {
++    if !target.current(app) { return false; }
++    let Some(home) = std::env::home_dir().filter(|p| p.is_absolute()) else { return false; };
++    let Some(path) = target.location.native_path().and_then(|p| p.strip_prefix(home).ok())
++        .and_then(|p| p.to_str()).filter(|p| local_target(p)).map(str::to_owned)
++    else { return false; };
++    if app.open_failed.authorizing { return true; }
++    let later = app.open_failed.later.downgrade();
++    glib::MainContext::default().spawn_local(async move {
++        let response = inspect(&path).await;
++        let Some(later) = later.upgrade() else { return; };
++        later.then(move |app: &mut App, _: &mut Tx| {
++            if !target.current(app) || app.open_failed.authorizing { return false; }
++            match response {
++                Some(Check::Ordinary) => ordinary(app),
++                Some(Check::Review) => changed(app),
++                None => unavailable(app),
++                Some(Check::Ready(release)) => {
++                    let prompt = Error::information(
++                        label("Protected folder", "Dossier protégé"), format!("~/{}", release.folder),
++                        label("Unlocking restores normal access for apps until you lock this folder again.",
++                              "Les applications retrouveront leur accès habituel jusqu’au prochain verrouillage."))
++                        .for_tab(target.tab)
++                        .offering(Offer::new(label("Unlock", "Déverrouiller"), IconName::Lock,
++                            move |app| target.authorize(app, &release)).explicit_choice());
++                    error_dialog::show(app, prompt);
++                }
++            }
++            true
++        });
++    });
++    true
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use serde_json::json;
++
++    #[test]
++    fn exact_owner_relative_path_only() {
++        let row = json!({"folder":"GREYWARD/Privé","id":"a".repeat(64),"state":"LOCKED","entries":2});
++        let mut list = json!({"schema":"greyward.folders/v1","folders":[row]});
++        assert!(lookup(&list, "GREYWARD/Privé").is_some());
++        for other in ["other/Privé","GREYWARD/Privé/../file","/GREYWARD/Privé","GREYWARD/../Privé",
++                      "GREYWARD/Privé.bak","GREYWARD//Privé","GREYWARD/.Privé","GREYWARD"] {
++            assert!(lookup(&list, other).is_none());
++        }
++        assert!(lookup(&list, "GREYWARD/Privé/notes.txt").is_some());
++        assert!(lookup(&list, "GREYWARD/Privé/.dossier/a.txt").is_some());
++        assert!(eligible("Protected Folder"));
++        assert!(!eligible("Documents"));
++        list["folders"].as_array_mut().unwrap().push(row);
++        assert!(lookup(&list, "GREYWARD/Privé").is_none());
++    }
++
++    #[test]
++    fn never_confirm_an_inconsistent_plan() {
++        let mut row = json!({"folder":"A/B","state":"LOCKED","entries":3});
++        let plan = json!({"folder":"A/B","schema":"greyward.folder-review/v1","operation":"RELEASE",
++                          "entries":3,"token":"b".repeat(64)});
++        assert!(proof(&row, &plan).is_some());
++        for (field, value) in [("schema",json!("v2")),("operation",json!("LOCK")),
++            ("token",json!("")),("folder",json!("A/C")),("entries",json!(4))] {
++            let mut bad = plan.clone();
++            bad[field] = value;
++            assert!(proof(&row,&bad).is_none());
++        }
++        row["state"] = json!("REVIEW");
++        assert!(proof(&row, &plan).is_none());
++    }
++}
+--- a/crates/strata-app/src/open_with/launch.rs
++++ b/crates/strata-app/src/open_with/launch.rs
+@@ -92,4 +92,18 @@
+         context,
+     } = request;
++    // A row can outlive a folder lock. GIO can still select an external
++    // app from the filename even when it cannot stat the file itself.
++    if let Some(path) = location.native_path().filter(|p|
++        std::env::home_dir().is_some_and(|home| p.starts_with(home))
++    ) {
++        let path = path.to_owned();
++        if let Ok(Err(err)) = gio::spawn_blocking(move || std::fs::metadata(path)).await
++            && err.kind() == std::io::ErrorKind::PermissionDenied
++        {
++            let error = glib::Error::new(gio::IOErrorEnum::PermissionDenied, &err.to_string());
++            report_later(&later, location, Err(error));
++            return;
++        }
++    }
+     if let Some(link) = read_web_link(&file).await {
+         let result =
+@@ -175,6 +175,11 @@
+         location = %location.diagnostic_path(),
+         "file open location"
+     );
++    if error.matches(gio::IOErrorEnum::PermissionDenied)
++        && crate::open_failed::greyward::file(app, location, error.message().to_owned())
++    {
++        return;
++    }
+     let detail = if error.matches(gio::IOErrorEnum::NotSupported)
+         && gio_file_for_location(location).is_native()
+     {
+--- a/crates/strata-core/src/model/mod.rs
++++ b/crates/strata-core/src/model/mod.rs
+@@ -779,6 +779,13 @@
+ }
+
+ #[derive(Clone, Debug, Eq, PartialEq)]
++pub enum FolderAccess {
++    Readable,
++    Denied,
++    GreywardSealed,
++}
++
++#[derive(Clone, Debug, Eq, PartialEq)]
+ pub struct FileEntry {
+     pub location: Location,
+     /// Physical source for virtual entries; `location` remains their operational identity.
+@@ -797,7 +804,7 @@
+     pub child_count: MetadataValue<u64>,
+     pub duration_seconds: MetadataValue<u64>,
+     /// Whether the user may read and enter this native folder; `Unavailable` for other kinds.
+-    pub listable: MetadataValue<bool>,
++    pub listable: MetadataValue<FolderAccess>,
+     pub is_hidden: bool,
+ }
+
+@@ -817,7 +824,12 @@
+
+     /// A native folder the user can't read or enter, which only `admin://` opens.
+     pub fn is_locked_folder(&self) -> bool {
+-        self.is_directory() && self.listable == MetadataValue::Known(false)
++        self.is_directory() && matches!(self.listable,
++            MetadataValue::Known(FolderAccess::Denied | FolderAccess::GreywardSealed))
++    }
++
++    pub fn greyward_sealed(&self) -> bool {
++        self.is_directory() && self.listable == MetadataValue::Known(FolderAccess::GreywardSealed)
+     }
+
+     pub fn is_file(&self) -> bool {
+--- a/crates/strata-fs/src/adapters/local_files.rs
++++ b/crates/strata-fs/src/adapters/local_files.rs
+@@ -419,14 +419,23 @@
+ }
+
+ /// Like GIO's `access::can-read` and `access::can-execute` together, so ACLs count.
+-fn folder_listable(path: &Path, directory: bool) -> MetadataValue<bool> {
++fn folder_listable(path: &Path, directory: bool) -> MetadataValue<strata_core::model::FolderAccess> {
+     use rustix::fs::Access;
++    use strata_core::model::FolderAccess;
+     if !directory {
+         return MetadataValue::Unavailable;
+     }
+     match rustix::fs::access(path, Access::READ_OK | Access::EXEC_OK) {
+-        Ok(()) => MetadataValue::Known(true),
+-        Err(rustix::io::Errno::ACCESS | rustix::io::Errno::PERM) => MetadataValue::Known(false),
++        Ok(()) => MetadataValue::Known(FolderAccess::Readable),
++        Err(rustix::io::Errno::ACCESS | rustix::io::Errno::PERM) => {
++            // Metadata worker only. Never follow a link, query the broker while listing,
++            // or treat a locally observed label as permission to unlock.
++            let mut context = [0u8; 128];
++            let sealed = rustix::fs::lgetxattr(path, "security.selinux", &mut context[..])
++                .is_ok_and(|n| context[..n].strip_suffix(&[0]).unwrap_or(&context[..n])
++                    == b"system_u:object_r:greyward_sealed_folder_t:s0");
++            MetadataValue::Known(if sealed { FolderAccess::GreywardSealed } else { FolderAccess::Denied })
++        }
+         Err(_) => MetadataValue::Unavailable,
+     }
+ }
+--- a/crates/strata-app/src/listing.rs
++++ b/crates/strata-app/src/listing.rs
+@@ -57,11 +57,12 @@
+     Other,
+     LockedFolder,
+     LockedFolderLink,
++    ProtectedFolder,
+ }
+
+ impl Described {
+     /// The catalog's English for each, in the order they are declared.
+-    const WORDS: [&'static str; 8] = [
++    const WORDS: [&'static str; 9] = [
+         "Folder",
+         "Folder link",
+         "File",
+@@ -70,6 +71,7 @@
+         "Other",
+         "Folder that requires administrator access",
+         "Folder link that requires administrator access",
++        "Protected folder",
+     ];
+
+     /// A folder the user may not enter is described as one.
+@@ -98,17 +100,24 @@
+         ),
+         Kind::Other => (EntryKind::Special, Described::Other),
+     };
++    if entry.greyward_sealed() {
++        return (kind, Described::ProtectedFolder);
++    }
+     match entry.is_locked_folder() {
+         true => (kind, described.locked()),
+         false => (kind, described),
+     }
+ }
+
+-pub(crate) struct Words([String; 8]);
++pub(crate) struct Words([String; 9]);
+
+ impl Words {
+     pub(crate) fn translated() -> Self {
+-        Self(Described::WORDS.map(tr))
++        let mut words = Described::WORDS.map(tr);
++        if &*rust_i18n::locale() == "fr" {
++            words[Described::ProtectedFolder as usize] = "Dossier protégé".to_owned();
++        }
++        Self(words)
+     }
+ }
+
+--- a/crates/strata-app/src/entry_icon/mod.rs
++++ b/crates/strata-app/src/entry_icon/mod.rs
+@@ -310,6 +310,9 @@
+     if entry.is_broken_symbolic_link() {
+         return X;
+     }
++    if entry.greyward_sealed() {
++        return "strata-folder-protected";
++    }
+     if entry.is_locked_folder() {
+         return FOLDER_LOCK;
+     }
+--- a/crates/strata-fs/src/services/file_source.rs
++++ b/crates/strata-fs/src/services/file_source.rs
+@@ -571,7 +571,7 @@
+     pub image_dimensions: MetadataValue<(u32, u32)>,
+     pub child_count: MetadataValue<u64>,
+     pub duration_seconds: MetadataValue<u64>,
+-    pub listable: MetadataValue<bool>,
++    pub listable: MetadataValue<strata_core::model::FolderAccess>,
+ }
+
+ #[derive(Clone, Debug)]
+--- a/crates/strata-app/src/fills.rs
++++ b/crates/strata-app/src/fills.rs
+@@ -169,7 +169,7 @@
+     dimensions: MetadataValue<(u32, u32)>,
+     child_count: MetadataValue<u64>,
+     duration: MetadataValue<u64>,
+-    listable: MetadataValue<bool>,
++    listable: MetadataValue<strata_core::model::FolderAccess>,
+ }
+
+ impl Known {
+--- a/crates/strata-app/src/fills/tests.rs
++++ b/crates/strata-app/src/fills/tests.rs
+@@ -133,7 +133,7 @@
+     // Details modes & upgrade to Details::All.
+     let dir = FileEntry {
+         kind: EntryKind::Directory,
+-        listable: MV::Known(true),
++        listable: MV::Known(strata_core::model::FolderAccess::Readable),
+         size: MV::Known(1),
+         modified_unix_seconds: MV::Known(1),
+         ..photo(0)
+--- a/crates/strata-app/src/listing/type_group/tests.rs
++++ b/crates/strata-app/src/listing/type_group/tests.rs
+@@ -35,7 +35,7 @@
+             image_dimensions: MetadataValue::Unknown,
+             child_count: MetadataValue::Unknown,
+             duration_seconds: MetadataValue::Unknown,
+-            listable: MetadataValue::Known(true),
++            listable: MetadataValue::Known(strata_core::model::FolderAccess::Readable),
+             is_hidden: false,
+         };
+         assert_eq!(
+--- a/crates/strata-app/src/listing/tests.rs
++++ b/crates/strata-app/src/listing/tests.rs
+@@ -109,7 +109,7 @@
+     c.set_show_hidden(false);
+
+     let locked = FileEntry {
+-        listable: MV::Known(false),
++        listable: MV::Known(strata_core::model::FolderAccess::Denied),
+         ..entry("docs/")
+     };
+     let link = FileEntry {
+--- a/crates/strata-app/src/surface/tests.rs
++++ b/crates/strata-app/src/surface/tests.rs
+@@ -121,7 +121,7 @@
+ fn admin_entry(uri: &str, name: &str, kind: EntryKind) -> FileEntry {
+     FileEntry {
+         kind,
+-        listable: MetadataValue::Known(true),
++        listable: MetadataValue::Known(strata_core::model::FolderAccess::Readable),
+         ..crate::test_support::remote::remote_file_entry(Location::uri(uri), name)
+     }
+ }
+--- a/crates/strata-app/src/sidebar/drops/tests.rs
++++ b/crates/strata-app/src/sidebar/drops/tests.rs
+@@ -47,7 +47,7 @@
+         native_name: name.into(),
+         kind: EntryKind::Directory,
+         is_hidden: false,
+-        listable: MetadataValue::Known(true),
++        listable: MetadataValue::Known(strata_core::model::FolderAccess::Readable),
+         modified_unix_seconds: MetadataValue::Unknown,
+         created_unix_seconds: MetadataValue::Unknown,
+         recent_unix_seconds: MetadataValue::Unknown,
+--- a/crates/strata-fs/src/app/browser/tests/administrator.rs
++++ b/crates/strata-fs/src/app/browser/tests/administrator.rs
+@@ -29,11 +29,11 @@
+         if req.location == loc("/fixture") {
+             let rows = vec![
+                 FileEntry {
+-                    listable: MetadataValue::Known(false),
++                    listable: MetadataValue::Known(strata_core::model::FolderAccess::Denied),
+                     ..directory_entry(LOCKED)
+                 },
+                 FileEntry {
+-                    listable: MetadataValue::Known(true),
++                    listable: MetadataValue::Known(strata_core::model::FolderAccess::Readable),
+                     ..directory_entry("/fixture/open")
+                 },
+             ];
+--- a/crates/strata-fs/src/adapters/local_files/tests/metadata_and_details.rs
++++ b/crates/strata-fs/src/adapters/local_files/tests/metadata_and_details.rs
+@@ -106,7 +106,11 @@
+         )
+     });
+     fs::set_permissions(&locked, fs::Permissions::from_mode(0o755))?;
+-    let locked_ok = MetadataValue::Known(rustix::process::geteuid().is_root());
++    let locked_ok = MetadataValue::Known(if rustix::process::geteuid().is_root() {
++        strata_core::model::FolderAccess::Readable
++    } else {
++        strata_core::model::FolderAccess::Denied
++    });
+     let scan_map: HashMap<_, _> = batched_entries(&scanned)
+         .into_iter()
+         .map(|e| (e.location, e.listable))
+@@ -118,7 +122,7 @@
+         scan_map[&Location::local(&locked)] == locked_ok
+             && fill_map[&Location::local(&locked)].listable == locked_ok
+     );
+-    assert!(fill_map[&Location::local(&open)].listable == MetadataValue::Known(true));
++    assert!(fill_map[&Location::local(&open)].listable == MetadataValue::Known(strata_core::model::FolderAccess::Readable));
+     assert!(
+         fill_map[&Location::local(&file)].size == MetadataValue::Known(7)
+             && fill_map[&Location::local(&file)].mode == MetadataValue::Known(0o100640)
+--- a/crates/strata-app/src/dnd/icon/tests.rs
++++ b/crates/strata-app/src/dnd/icon/tests.rs
+@@ -8,7 +8,7 @@
+ use super::*;
+ use crate::entry_icon;
+
+-fn entry(name: &str, kind: EntryKind, listable: MetadataValue<bool>) -> FileEntry {
++fn entry(name: &str, kind: EntryKind, listable: MetadataValue<strata_core::model::FolderAccess>) -> FileEntry {
+     FileEntry {
+         location: Location::local(PathBuf::from("/tmp").join(name)),
+         thumbnail_path: None,
+@@ -46,13 +46,13 @@
+         (
+             "projects",
+             EntryKind::Directory,
+-            MetadataValue::Known(true),
++            MetadataValue::Known(strata_core::model::FolderAccess::Readable),
+             entry_icon::FOLDER,
+         ),
+         (
+             "secret",
+             EntryKind::Directory,
+-            MetadataValue::Known(false),
++            MetadataValue::Known(strata_core::model::FolderAccess::Denied),
+             entry_icon::FOLDER_LOCK,
+         ),
+         (
+--- a/crates/strata-app/src/entry_icon/tests.rs
++++ b/crates/strata-app/src/entry_icon/tests.rs
+@@ -14,7 +14,7 @@
+     KEY_ROUND, PICTURES, VIDEOS, X, catppuccin, entry_icon, icon_for_name,
+ };
+
+-fn entry(name: &str, kind: EntryKind, listable: MV<bool>) -> FileEntry {
++fn entry(name: &str, kind: EntryKind, listable: MV<strata_core::model::FolderAccess>) -> FileEntry {
+     FileEntry {
+         location: Location::local(PathBuf::from("/tmp").join(name)),
+         thumbnail_path: None,
+@@ -54,11 +54,11 @@
+         assert_eq!(icon_for_name(name), exp, "{name}");
+     }
+     assert_eq!(
+-        entry_icon(&entry("dir", EntryKind::Directory, MV::Known(true))),
++        entry_icon(&entry("dir", EntryKind::Directory, MV::Known(strata_core::model::FolderAccess::Readable))),
+         FOLDER
+     );
+     assert_eq!(
+-        entry_icon(&entry("root", EntryKind::Directory, MV::Known(false))),
++        entry_icon(&entry("root", EntryKind::Directory, MV::Known(strata_core::model::FolderAccess::Denied))),
+         FOLDER_LOCK
+     );
+     assert_eq!(
+--- /dev/null
++++ b/crates/strata-kit/icons/greyward/strata-folder-protected.svg
+@@ -0,0 +1,29 @@
++<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 24 24">
++  <defs>
++    <linearGradient id="spine" x2="0.14" y2="1">
++      <stop stop-color="#637988"/><stop offset=".23" stop-color="#304554"/><stop offset="1" stop-color="#101c27"/>
++    </linearGradient>
++    <linearGradient id="stock" x2="0" y2="1">
++      <stop stop-color="#fafafa"/><stop offset=".54" stop-color="#d7dee2"/><stop offset="1" stop-color="#a1b3be"/>
++    </linearGradient>
++    <linearGradient id="cover" x2=".18" y2="1">
++      <stop stop-color="#526777"/><stop offset=".34" stop-color="#344a5a"/><stop offset=".82" stop-color="#202f3b"/><stop offset="1" stop-color="#131e28"/>
++    </linearGradient>
++    <linearGradient id="rim" x2=".32" y2="1">
++      <stop stop-color="#e0eef2"/><stop offset=".46" stop-color="#a8bfcc"/><stop offset="1" stop-color="#617e91"/>
++    </linearGradient>
++  </defs>
++  <path fill="url(#spine)" stroke="#889daa" stroke-width=".34" d="M1.6 6a2.5 2.5 0 0 1 2.5-2.5h4.1c1.7 0 2.2 2 4 2h7.7a2.5 2.5 0 0 1 2.5 2.5v10a2.5 2.5 0 0 1-2.5 2.5H4.1A2.5 2.5 0 0 1 1.6 18Z"/>
++  <rect x="3.3" y="6.9" width="17.4" height="8" rx="1.25" fill="url(#stock)"/>
++  <path fill="none" stroke="#a1b1b9" stroke-width=".23" d="M3.3 8.3h9"/>
++  <path fill="url(#cover)" stroke="url(#rim)" stroke-width=".35" d="M1.25 11.6a1.8 1.8 0 0 1 1.8-1.8h5.3c2.35 0 2.85-2.35 5.2-2.35h7.4a1.8 1.8 0 0 1 1.8 1.8l-.45 8.8a2.6 2.6 0 0 1-2.6 2.55H4.3a2.6 2.6 0 0 1-2.6-2.55Z"/>
++  <path fill="none" stroke="#d7e6ed" stroke-opacity=".45" stroke-width=".19" d="M2.2 11q.24-.62 1.12-.62h5C10.92 10.38 11.55 8 13.6 8h7.25"/>
++  <path d="M5 12.9l4.8-2.7 4.8 2.7-1.6.93-3.2-1.79-3.2 1.79V17L5 16.1Z" fill="#dbe4e9"/>
++  <path d="M6.6 13.83v3.18l3.2 1.81v-1.88l-1.56-.89v-1.32Z" fill="#849eae"/>
++  <path d="M8.24 14.73l3.18-1.82 1.58.92-3.2 1.81v1.3l-1.56-.89Z" fill="#bbcbd4"/>
++  <path d="M9.8 16.94l3.2-1.81v-1.3l1.6-.93v3.2l-4.8 2.72Z" fill="#eef2f4"/>
++  <path d="M16.2 15.9v-1.8a2.78 2.78 0 0 1 5.56 0v1.8" fill="none" stroke="#13222d" stroke-width="2.55"/>
++  <path d="M16.2 15.9v-1.8a2.78 2.78 0 0 1 5.56 0v1.8" fill="none" stroke="#e1e9ed" stroke-width="1.25"/>
++  <rect x="14.8" y="15.3" width="8.35" height="6.8" rx="1.45" fill="url(#stock)" stroke="#10202b" stroke-width=".58"/>
++  <path fill="#233848" d="M18.98 16.8a1.14 1.14 0 0 1 .61 2.1l.19 1.66h-1.6l.19-1.66a1.14 1.14 0 0 1 .61-2.1Z"/>
++</svg>
+--- a/crates/strata-app/src/error_dialog.rs
++++ b/crates/strata-app/src/error_dialog.rs
+@@ -27,4 +27,5 @@
+     icon: IconName,
+     run: Run,
++    explicit_choice: bool,
+ }
+
+@@ -39,5 +40,11 @@
+             icon,
+             run: Rc::new(run),
+-        }
++            explicit_choice: false,
++        }
++    }
++
++    pub(crate) fn explicit_choice(mut self) -> Self {
++        self.explicit_choice = true;
++        self
+     }
+ }
+@@ -304,4 +311,8 @@
+             .primary(labels.close.clone(), close),
+         Buttons::Offer(offer) => built
++            // Columns can activate on the first press of a double click.
++            // Keep the second press on the backdrop from dismissing the review.
++            .blocking(offer.explicit_choice)
++            .initial_focus(if offer.explicit_choice { Focus::Secondary } else { Focus::Primary })
+             .icon(offer.icon)
+             .tone(Tone::Accent)
+--- a/crates/strata-app/src/menus/tests.rs
++++ b/crates/strata-app/src/menus/tests.rs
+@@ -638,3 +638,35 @@
+ mod field_menus;
+ mod gating;
+ mod send_to;
++
++#[test]
++fn greyward_lock_needs_a_single_personal_directory() {
++    use crate::open_failed::greyward::lock;
++    use strata_core::model::FolderAccess;
++    let home = std::env::home_dir().unwrap();
++    let folder = |name: &str| FileEntry {
++        location: Location::local(home.join(name)),
++        ..directory(name)
++    };
++    let offers = |model: MenuModel| items(&model).any(|i| i.action.as_ref() == lock::ACTION);
++    let docs = folder("Documents/Contrats privés");
++    assert!(offers(entry(&one(&docs, true))));
++    assert!(offers(entry(&one(&folder("Protected Folder"), false))));
++    for name in ["Documents", "Documents/.private", ".cache/Stuff", "Documents/.."] {
++        assert!(!offers(entry(&one(&folder(name), true))));
++    }
++    for kind in [EntryKind::DirectorySymbolicLink, EntryKind::File, EntryKind::SymbolicLink] {
++        assert!(!offers(entry(&one(&FileEntry {kind, ..docs.clone()}, false))));
++    }
++    for access in [FolderAccess::GreywardSealed, FolderAccess::Denied] {
++        let locked = FileEntry { listable: MetadataValue::Known(access), ..docs.clone() };
++        assert!(!offers(entry(&one(&locked, true))));
++    }
++    let multi = of(&docs, &[docs.clone(), folder("Documents/Two")], true);
++    assert!(!offers(entry(&multi)));
++    assert!(!offers(entry(&EntryTarget {filtering: true, ..one(&docs, true)})));
++    assert!(!offers(chooser_entry(&ChooserEntryTarget {
++        entry: &docs, entries: std::slice::from_ref(&docs), in_trash: false,
++        can_trash: None, can_delete: None, typing: Hints::default_map(true),
++    })));
++}
+--- a/crates/strata-app/src/menus.rs
++++ b/crates/strata-app/src/menus.rs
+@@ -460,6 +460,12 @@
+     crate::file_providers::clear_menu(app);
+     app.menu.send_to.clear();
+     let depth = app.menu.depth();
++    if action.as_ref() == crate::open_failed::greyward::lock::ACTION {
++        if let Some(id) = target.entry() {
++            crate::open_failed::greyward::lock::start(app, depth, id);
++        }
++        return;
++    }
+     let on = match target.entry() {
+         Some(id) => On::Row((depth, id)),
+         None => On::Column(depth),
+@@ -1098,6 +1104,13 @@
+     );
+     if folder {
+         open.items.push(open_in(typing));
++        use crate::open_failed::greyward::lock;
++        if !in_trash && !target.in_recent() && !target.filtering
++            && target.folder.is_some_and(|p| p.native_path().is_some())
++            && lock::candidate(entry).is_some()
++        {
++            open.items.push(Item::new(lock::ACTION, lock::title()).icon(IconName::Lock));
++        }
+     }
+     if can_restore(target.entries) || target.restorable_leftover {
+         open.items.push(RESTORE.item(typing));
+--- /dev/null
++++ b/crates/strata-app/src/open_failed/greyward/lock.rs
+@@ -0,0 +1,220 @@
++// SPDX-License-Identifier: MIT
++//! A review and its confirmation carry the same directory descriptor.
++//! Only Folders1 can change labels or authorize a lock.
++use super::{App, Error, IconName, Offer, TabKey, Tx, error_dialog, shell};
++use super::{BUS, OBJECT, connect, decode, eligible, key, label};
++use gio::glib::variant::{Handle, ToVariant};
++use gio::prelude::UnixFDListExtManual;
++use serde_json::Value;
++use strata_fs::adapters::hold_home_directory;
++use strata_components::{contract::EntryId, progress_dock::Notice};
++use strata_core::model::{EntryKind, FileEntry};
++
++pub(crate) const ACTION: &str = "greyward-lock-folder";
++
++pub(crate) fn title() -> &'static str {
++    label("Lock with GREYWARD", "Verrouiller avec GREYWARD")
++}
++
++// Menu construction must not open the directory or wake the broker.
++pub(crate) fn candidate(entry: &FileEntry) -> Option<String> {
++    if entry.kind != EntryKind::Directory || entry.is_locked_folder() || entry.recent_uri.is_some() {
++        return None;
++    }
++    let home = std::env::home_dir().filter(|p| p.is_absolute())?;
++    let relative = entry.location.native_path()?.strip_prefix(home).ok()?.to_str()?;
++    eligible(relative).then(|| relative.to_owned())
++}
++
++struct Selection {
++    tab: TabKey,
++    generation: u64,
++    depth: usize,
++    id: EntryId,
++    relative: String,
++}
++
++impl Selection {
++    fn current(&self, app: &App) -> bool {
++        !app.browser.is_chooser_mode()
++            && shell::tabs::shown_tab(app) == self.tab
++            && app.browser.navigation_generation() == self.generation
++            && selected(app, self.depth, self.id).as_deref() == Some(&self.relative)
++    }
++}
++
++fn selected(app: &App, depth: usize, id: EntryId) -> Option<String> {
++    let (entry, rows) = crate::menus::context_entries(app, depth, id)?;
++    if rows.len() != 1 || rows[0].location != entry.location {
++        return None;
++    }
++    candidate(&entry)
++}
++
++
++struct Review {
++    bus: gio::DBusConnection,
++    files: gio::UnixFDList,
++    token: String,
++    entries: u64,
++}
++
++async fn request(bus: &gio::DBusConnection, files: &gio::UnixFDList, token: &str) -> Option<Value> {
++    let args = (Handle(0), token).to_variant();
++    let timeout = if token.is_empty() { 9000 } else { 50000 };
++    let (result, _) = bus.call_with_unix_fd_list_future(Some(BUS), OBJECT, BUS, "Lock",
++        Some(&args), None, gio::DBusCallFlags::NONE, timeout, Some(files)).await.ok()?;
++    decode(result)
++}
++
++fn verify(plan: &Value, relative: &str) -> Option<(String, u64)> {
++    let entries = plan["entries"].as_u64()?;
++    if plan["schema"] != "greyward.folder-review/v1" || plan["operation"] != "LOCK"
++        || plan["folder"] != relative || !eligible(relative) || !(1..=256).contains(&entries)
++        || plan.get("state").is_some() {
++        return None;
++    }
++    Some((key(&plan["token"])?.to_owned(), entries))
++}
++
++enum Failure { Changed, Unsupported, Unavailable }
++
++impl Failure {
++    fn from_reply(reply: &Value) -> Self {
++        match reply["state"].as_str() {
++            Some("CHANGED") => Self::Changed,
++            Some("UNSUPPORTED") => Self::Unsupported,
++            _ => Self::Unavailable,
++        }
++    }
++
++    fn show(self, app: &mut App) {
++        let detail = match self {
++            Self::Changed => label(
++                "The folder changed. Check its contents and try again.",
++                "Le dossier a changé. Vérifiez son contenu et réessayez."),
++            Self::Unsupported => label(
++                "Choose a personal folder with up to 256 items including the folder itself. Linked files and overlapping locks are not supported.",
++                "Choisissez un dossier personnel de 256 éléments au maximum, dossier compris. Les liens et les verrous imbriqués ne sont pas pris en charge."),
++            Self::Unavailable => label(
++                "Check the folder in Security Center → Protected Data before trying again.",
++                "Vérifiez le dossier dans le Centre de sécurité → Données protégées avant de réessayer."),
++        };
++        error_dialog::show(app, Error::new(label("Lock not confirmed", "Verrouillage non confirmé"), detail));
++    }
++}
++
++async fn prepare(relative: String) -> Result<Review, Failure> {
++    let name = relative.clone();
++    let fd = gio::spawn_blocking(move || hold_home_directory(&std::env::home_dir()?, &name))
++        .await.ok().flatten().ok_or(Failure::Changed)?;
++    let files = gio::UnixFDList::new();
++    if files.append(fd).ok() != Some(0) { return Err(Failure::Unavailable); }
++    let bus = connect().await.ok_or(Failure::Unavailable)?;
++    let reply = request(&bus, &files, "").await.ok_or(Failure::Unavailable)?;
++    let (token, entries) = verify(&reply, &relative).ok_or_else(|| Failure::from_reply(&reply))?;
++    Ok(Review { bus, files, token, entries })
++}
++
++pub(crate) fn start(app: &mut App, depth: usize, id: EntryId) {
++    if app.browser.is_chooser_mode() || app.open_failed.authorizing { return; }
++    let Some(relative) = selected(app, depth, id) else { return; };
++    let selection = Selection {
++        tab: shell::tabs::shown_tab(app), generation: app.browser.navigation_generation(),
++        depth, id, relative,
++    };
++    let later = app.open_failed.later.downgrade();
++    app.open_failed.authorizing = true;
++    glib::MainContext::default().spawn_local(async move {
++        let result = prepare(selection.relative.clone()).await;
++        let Some(later) = later.upgrade() else { return; };
++        later.then(move |app: &mut App, _: &mut Tx| {
++            app.open_failed.authorizing = false;
++            if !selection.current(app) { return false; }
++            let review = match result {
++                Err(problem) => { problem.show(app); return true; }
++                Ok(review) => review,
++            };
++            let count = review.entries;
++            let unit = if count == 1 { label("item", "élément") } else { label("items", "éléments") };
++            let prompt = Error::information(
++                title(), format!("~/{} · {count} {unit}", selection.relative),
++                label("Close any open files first. Apps will lose access until you unlock this folder. Double-click it to unlock.",
++                      "Fermez d’abord les fichiers ouverts. Les applications perdront leur accès. Double-cliquez sur le dossier pour le déverrouiller."))
++                .for_tab(selection.tab)
++                .offering(Offer::new(label("Lock", "Verrouiller"), IconName::Lock,
++                    move |app| confirm(app, &selection, &review)).explicit_choice());
++            error_dialog::show(app, prompt);
++            true
++        });
++    });
++}
++
++fn confirm(app: &mut App, selection: &Selection, review: &Review) {
++    if app.open_failed.authorizing { return; }
++    if !selection.current(app) { return Failure::Changed.show(app); }
++    app.open_failed.authorizing = true;
++    let later = app.open_failed.later.downgrade();
++    let tab = selection.tab;
++    let generation = selection.generation;
++    let (bus, files, token) = (review.bus.clone(), review.files.clone(), review.token.clone());
++    glib::MainContext::default().spawn_local(async move {
++        let reply = request(&bus, &files, &token).await.unwrap_or_default();
++        let Some(later) = later.upgrade() else { return; };
++        later.then(move |app: &mut App, tx: &mut Tx| {
++            app.open_failed.authorizing = false;
++            if reply["state"] == "CANCELLED" { return false; }
++            if shell::tabs::shown_tab(app) == tab && app.browser.navigation_generation() == generation {
++                app.browser.refresh_all();
++            }
++            if reply == serde_json::json!({"state": "VERIFIED"}) {
++                let text = label("Folder locked with GREYWARD", "Dossier verrouillé avec GREYWARD");
++                crate::transfer::show_notice(app, Notice::new(text.to_owned()).shown_for(4.0), tx);
++            } else {
++                Failure::from_reply(&reply).show(app);
++            }
++            true
++        });
++    });
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use serde_json::json;
++    use std::{fs, os::{fd::AsRawFd, unix::fs::{symlink, MetadataExt}}};
++
++    #[test]
++    fn exact_lock_review_only() {
++        let path = "Documents/Contrats privés";
++        let plan = json!({"schema":"greyward.folder-review/v1","operation":"LOCK",
++            "folder":path,"entries":2,"token":"a".repeat(64)});
++        assert_eq!(verify(&plan, path), Some(("a".repeat(64), 2)));
++        for (field, value) in [("schema",json!("v2")), ("operation",json!("RELEASE")),
++            ("token",json!("x".repeat(64))), ("entries",json!(0)), ("entries",json!(257)),
++            ("state",json!("CHANGED")), ("folder",json!("Documents/Autre"))] {
++            let mut other = plan.clone();
++            other[field] = value;
++            assert!(verify(&other, path).is_none());
++        }
++    }
++
++    #[test]
++    fn lock_descriptor_never_follows_a_link_or_a_replacement() {
++        let temp = tempfile::tempdir().unwrap();
++        let home = temp.path();
++        fs::create_dir_all(home.join("Docs/Original")).unwrap();
++        fs::write(home.join("Docs/note"), b"").unwrap();
++        symlink("Original", home.join("Docs/Link")).unwrap();
++        symlink("Docs", home.join("Alias")).unwrap();
++        for path in ["Docs/note", "Docs/Link", "Alias/Original", "../Docs", "/tmp"] {
++            assert!(hold_home_directory(home, path).is_none());
++        }
++        let held = hold_home_directory(home, "Docs/Original").unwrap();
++        fs::rename(home.join("Docs/Original"), home.join("Docs/Before")).unwrap();
++        fs::create_dir(home.join("Docs/Original")).unwrap();
++        let inode = fs::metadata(format!("/proc/self/fd/{}", held.as_raw_fd())).unwrap().ino();
++        assert_eq!(inode, fs::metadata(home.join("Docs/Before")).unwrap().ino());
++        assert_ne!(inode, fs::metadata(home.join("Docs/Original")).unwrap().ino());
++    }
++}
+--- a/crates/strata-fs/src/adapters/mod.rs
++++ b/crates/strata-fs/src/adapters/mod.rs
+@@ -59,3 +59,16 @@
+     with_mount_snapshot,
+ };
+ pub use volume::{mount_lanes, mount_watch};
++
++/// Keep the selected directory pinned for the two Folders1 calls. No path
++/// component may redirect the selection through a link or a nested mount.
++pub fn hold_home_directory(home: &std::path::Path, relative: &str) -> Option<std::os::fd::OwnedFd> {
++    use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
++    if !home.is_absolute() || relative.split('/').any(|p| matches!(p, "" | "." | "..")) {
++        return None;
++    }
++    let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
++    let base = openat2(CWD, home, flags, Mode::empty(), ResolveFlags::NO_SYMLINKS).ok()?;
++    openat2(&base, relative, flags, Mode::empty(),
++        ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV).ok()
++}

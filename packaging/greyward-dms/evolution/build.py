@@ -15,11 +15,24 @@ ENV = PROJECT/'environment'
 ID = 'v2.2.1-1'
 SOURCE = 'fc98b50abea671dac5e345b076381b76fa16e86c12885d4a5932161a31909284'
 VENDOR = 'f29a3af176445479885aea9e1abe7f671fcabe7f2a2fd854df723cc742a0e157'
-PREDECESSOR_RECEIPT_SHA256 = '3eb4135fc3bfcf1fc43d66bc894a42b4701a93b662b963dce44262cf038b264f'
+PREDECESSOR_RECEIPT_SHA256 = '14c422383eb101dd5040c5851e5163476e4d05d3f15daa42ed9e66402ff375e8'
 CARRY = ('desktop-shortcuts', 'grouped-minimize', 'sparkline-renderer', 'wlr-output-readiness')
-QT = {'qt6-qtbase':'6.11.2-4.fc45', 'qt6-qtbase-gui':'6.11.2-4.fc45',
-      'qt6-qtdeclarative':'6.11.2-3.fc45', 'qt6-qtshadertools':'6.11.2-1.fc45',
-      'qt6-qtwayland':'6.11.2-1.fc45'}
+# DNF and the login verifier must consume one reviewed Qt tuple.
+def qt_dependencies(spec):
+    result = {}
+    for line in spec.splitlines():
+        if not line.startswith('Requires: qt6-'):
+            continue
+        _, name, op, version = line.split()
+        if op != '=' or name in result or '%' in version:
+            raise ValueError(f'Expected a unique exact Qt dependency: {line}')
+        result[name] = version
+    if not result:
+        raise ValueError('Missing Qt runtime requirements')
+    return result
+
+
+QT = qt_dependencies((HERE / 'review.spec').read_text())
 
 
 def digest(path):
@@ -55,7 +68,7 @@ def prepare(inputs, work):
     if inventory(src/'core') != {k:v for k,v in inventory(vendored).items() if not k.startswith('vendor/')}:
         raise ValueError('Release and vendor sources disagree')
     (vendored/'vendor').rename(src/'core/vendor')
-    for name in ('location','shell'):
+    for name in ('location','location-demand','shell'):
         patch(src, HERE/(name+'.patch'))
     base = json.loads((ENV/'production/dms-fedora45-release.json').read_text())
     for name in CARRY:
@@ -84,6 +97,9 @@ def build(src, work, jobs):
                     '-DGIT_REVISION=f87837a7','-DCMAKE_CXX_FLAGS_RELEASE=-O1 -DNDEBUG'],check=True)
     subprocess.run(['cmake','--build',work/'qt','--parallel',str(jobs)],check=True)
     env=dict(os.environ, CGO_ENABLED='0', GOTOOLCHAIN='local', GOPROXY='off', GOMAXPROCS=str(jobs))
+    shutil.copyfile(HERE/'demand_test.go', src/'core/internal/server/location/demand_test.go')
+    subprocess.run(['go','test','-mod=vendor','-tags','distro_binary','./internal/server/location'],
+                   cwd=src/'core',env=env,check=True)
     subprocess.run(['go','build','-mod=vendor','-trimpath','-tags','distro_binary',
                     '-ldflags=-s -w -X main.Version=2.2.1','-o',work/'dms','./cmd/dms'],
                    cwd=src/'core',env=env,check=True)

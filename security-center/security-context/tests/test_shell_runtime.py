@@ -16,8 +16,10 @@ class OperationTests(unittest.TestCase):
         runtime.dirty = False
         runtime.invalidate_pending = False
         runtime.tick = Mock()
+        runtime.service = Mock()
         with patch('greyward_security_context.shell_runtime.GLib.idle_add') as schedule:
             for _ in range(20): runtime.invalidate()
+            self.assertTrue(runtime.service.usb.invalidate_devices.called)
             schedule.assert_called_once()
             self.assertTrue(runtime.dirty)
             runtime._tick_once()
@@ -33,9 +35,9 @@ class OperationTests(unittest.TestCase):
         runtime.shell, runtime.files, runtime.network = {}, {}, {}
         calls = []
         runtime.service.reconcile_history.side_effect = lambda: calls.append("ingest")
-        runtime.service.GetShellSummary.side_effect = lambda: calls.append("project") or '{}'
+        runtime.service.shell_sample.side_effect = lambda: calls.append("project") or ('{}', {"policy_revision": 7})
         runtime.service.GetFileSecuritySummary.return_value = '{}'
-        runtime.service.GetPrivacyCapsule.return_value = '{}'
+        runtime.service.privacy_snapshot.return_value = {}
         runtime.service.usb.devices.return_value = ([], None)
         runtime.router.records = {}
         with patch('greyward_security_context.user_bus.network_summary', return_value={}), \
@@ -43,6 +45,9 @@ class OperationTests(unittest.TestCase):
                 patch('greyward_security_context.shell_runtime.GLib.idle_add'):
             runtime._collect()
         self.assertEqual(calls, ["ingest", "project"])
+        self.assertEqual(runtime.network, {"policy_revision": 7})
+        runtime.service.usb.devices.assert_called_once_with(background=True)
+        runtime.service.privacy_snapshot.assert_called_once_with(([], None))
 
     def setUp(self):
         self.runtime = object.__new__(ShellRuntime)
@@ -97,18 +102,17 @@ class OperationTests(unittest.TestCase):
     def test_metadata_checks_are_spaced_but_ready_transaction_is_read_promptly(self):
         import json
         proxy = Mock()
-        proxy.GetSnapshot.return_value = json.dumps({'snapshot_refreshing': True})
+        proxy.GetSnapshot.return_value = json.dumps({'schema':'org.greyward.update/v1', 'snapshot_refreshing': True})
         proxy.GetTransactionStatus.return_value = json.dumps({'phase': 'READY_TO_RESTART'})
         runtime = self.runtime
         runtime.next_update_check = 0
-        runtime.update_check_deadline = 0
         # Call the real method; the collection test separately mocks it.
         with patch('greyward_security_context.shell_runtime.dbus.Interface', return_value=proxy), \
                 patch('greyward_security_context.shell_runtime.time.monotonic', return_value=100):
             ShellRuntime._read_updates(runtime)
         self.assertEqual(runtime.next_update_check, 1000)
         self.assertEqual(proxy.GetSnapshot.call_count, 1)
-        proxy.GetSnapshot.return_value = json.dumps({'snapshot_refreshing': False})
+        proxy.GetSnapshot.return_value = json.dumps({'schema':'org.greyward.update/v1', 'snapshot_refreshing': False})
         with patch('greyward_security_context.shell_runtime.dbus.Interface', return_value=proxy), \
                 patch('greyward_security_context.shell_runtime.time.monotonic', return_value=110):
             ShellRuntime._read_updates(runtime)
@@ -118,6 +122,36 @@ class OperationTests(unittest.TestCase):
         self.assertEqual(proxy.GetSnapshot.call_count, 2)
         proxy.GetTransactionStatus.assert_called_once()
         self.assertEqual(runtime.update_snapshot['transaction']['phase'], 'READY_TO_RESTART')
+
+    def test_slow_refresh_and_restart_after_transport_loss(self):
+        import dbus
+        import json
+        from greyward_security_context.security_notices import update_notices
+        runtime = self.runtime
+        runtime.next_update_check = 0
+        ready = dict(phase="READY_TO_RESTART", restart_required="REQUIRED", boot_id="boot",
+                     id="dnf5-1", operation="apply", restart_marker=[123],
+                     provider_results=[dict(provider="DNF5", state="SUCCESS")])
+        snap = dict(schema="org.greyward.update/v1", records=[{}])
+        proxy = Mock()
+        proxy.GetSnapshot.side_effect = [json.dumps(dict(snap, snapshot_refreshing=True)),
+                                         json.dumps(snap), json.dumps(dict(snap, transaction=ready))]
+        proxy.GetTransactionStatus.side_effect = [dbus.DBusException("restart"), '{"phase":"COMPLETE"}']
+        with patch("greyward_security_context.shell_runtime.dbus.Interface", return_value=proxy), \
+                patch("greyward_security_context.shell_runtime.time.monotonic", side_effect=[100, 170, 180, 190, 200]), \
+                patch("greyward_security_context.security_notices.offline_marker_identity", return_value=[123]):
+            ShellRuntime._read_updates(runtime)
+            ShellRuntime._read_updates(runtime)
+            self.assertEqual(proxy.GetSnapshot.call_count, 2)
+            ShellRuntime._read_updates(runtime)
+            self.assertFalse(runtime.update_snapshot)
+            ShellRuntime._read_updates(runtime)
+            notices = update_notices(runtime.update_snapshot, 190, "boot")
+            self.assertEqual([n["id"] for n in notices], ["updates-restart"])
+            self.assertFalse(update_notices(runtime.update_snapshot, 190, "different-boot"))
+            ShellRuntime._read_updates(runtime)
+            self.assertNotIn("records", runtime.update_snapshot)
+            self.assertEqual(runtime.next_update_check, 0)
 
     def test_widget_and_native_notifications_receive_the_same_eligible_items(self):
         live = [

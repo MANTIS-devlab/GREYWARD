@@ -1,0 +1,70 @@
+--- a/daemon/main.go
++++ b/daemon/main.go
+@@ -458,30 +458,36 @@
+ 		uiClient.SetIsAsking(true)
+ 		defer uiClient.SetIsAsking(false)
+ 
+-		// In order not to block packet processing, we send our packet to a different netfilter queue
+-		// and then immediately pull it back out of that queue
+-		packet.SetRequeueVerdict(uint16(repeatQueueNum))
++		// With one worker no other packet can be classified during AskRule.
++		// Keep the original queue entry until its verdict. Re-queuing the
++		// first segments of a UDP GSO datagram can lose the packet and
++		// stall all protocols for a second per missing segment.
++		if workers != 1 {
++			// In order not to block packet processing, we send our packet to a different netfilter queue
++			// and then immediately pull it back out of that queue
++			packet.SetRequeueVerdict(uint16(repeatQueueNum))
+ 
+-		var o bool
+-		var pkt netfilter.Packet
+-		// don't wait for the packet longer than 1 sec
+-		select {
+-		case pkt, o = <-repeatPktChan:
+-			if !o {
+-				log.Debug("error while receiving packet from repeatPktChan")
++			var o bool
++			var pkt netfilter.Packet
++			// don't wait for the packet longer than 1 sec
++			select {
++			case pkt, o = <-repeatPktChan:
++				if !o {
++					log.Debug("error while receiving packet from repeatPktChan")
++					return nil
++				}
++			case <-time.After(1 * time.Second):
++				log.Debug("timed out while receiving packet from repeatPktChan")
+ 				return nil
+ 			}
+-		case <-time.After(1 * time.Second):
+-			log.Debug("timed out while receiving packet from repeatPktChan")
+-			return nil
+-		}
+ 
+-		//check if the pulled out packet is the same we put in
+-		if res := bytes.Compare(packet.Packet.Data(), pkt.Packet.Data()); res != 0 {
+-			log.Error("The packet which was requeued has changed abruptly. This should never happen. Please report this incident to the Opensnitch developers. %v %v ", packet, pkt)
+-			return nil
++			//check if the pulled out packet is the same we put in
++			if res := bytes.Compare(packet.Packet.Data(), pkt.Packet.Data()); res != 0 {
++				log.Error("The packet which was requeued has changed abruptly. This should never happen. Please report this incident to the Opensnitch developers. %v %v ", packet, pkt)
++				return nil
++			}
++			packet = &pkt
+ 		}
+-		packet = &pkt
+ 
+ 		// Update the hostname again.
+ 		// This is required due to a race between the ebpf dns hook and the actual first packet beeing sent
+--- a/daemon/netfilter/queue.go
++++ b/daemon/netfilter/queue.go
+@@ -189,7 +189,8 @@
+ 
+ //export go_callback
+ func go_callback(queueID C.int, data *C.uchar, length C.int, mark C.uint, idx uint32, vc *VerdictContainerC, uid, devIn, devOut uint32) {
+-	(*vc).verdict = C.uint(NF_ACCEPT)
++	// GREYWARD: a missing receiver or timed-out handoff cannot grant access.
++	(*vc).verdict = C.uint(NF_DROP)
+ 	(*vc).data = nil
+ 	(*vc).mark_set = 0
+ 	(*vc).length = 0

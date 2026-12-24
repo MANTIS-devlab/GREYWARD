@@ -19,6 +19,20 @@ test("security history requests an independent bounded scope, with cursor reset 
   api.select("NETWORK"); assert.equal(api.filters().category, undefined);
 });
 
+test("clearing a filtered history returns to the first page without hiding a source outage", () => {
+  const api = history(), data = {events:[], source_state:{state:"AVAILABLE"}};
+  api.select("RECOVERY");
+  api.older("cursor-1");
+  assert.match(api.markup(data), /history\.noMatch/);
+  assert.match(api.markup(data), /data-history-clear/);
+  assert.match(api.markup({}), /history\.unavailable/);
+  api.clearFilters();
+  assert.equal(api.filters().category, undefined);
+  assert.equal(api.filters().cursor, undefined);
+  assert.doesNotMatch(api.markup(data), /data-history-clear|history\.noMatch/);
+  assert.match(api.markup(data), /history\.empty/);
+});
+
 test("historical executable and current resource labels explain a denial without claiming application identity", () => {
   const event = {category:"APPLICATION_SECURITY", event_type:"SENSITIVE_ACCESS_BLOCKED", action:"READ", outcome:"DENIED", decision:"DENIED",
     source:"root-kernel-selinux-audit", provenance:{state:"JOURNAL_BACKED"}, quality:{confidence:"KERNEL_DECISION",source_state:"AVAILABLE"},

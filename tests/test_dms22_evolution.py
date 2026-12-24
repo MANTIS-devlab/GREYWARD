@@ -2,6 +2,8 @@
 import json
 from pathlib import Path
 import runpy
+import shutil
+import subprocess
 import tempfile
 import unittest
 
@@ -143,3 +145,45 @@ class ProtectedSource(unittest.TestCase):
             manifest.write_text('{}')
             with self.assertRaises(ValueError):
                 source(base,receipt,set())
+
+
+class ShellNavigation(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node") and shutil.which("patch"), "requires Node and patch")
+    def test_patched_client_restores_before_focus_and_still_routes_on_failure(self):
+        evolution = ROOT / "packaging/greyward-dms/evolution"
+        with tempfile.TemporaryDirectory() as temp:
+            work = Path(temp)
+            for layer in ("dms-2.0-plugins", "dms-fedora45-plugins"):
+                shutil.copytree(SESSION / layer, work / "plugins", dirs_exist_ok=True)
+            runpy.run_path(str(evolution / "build.py"))["patch"](work, evolution / "client.patch")
+            plugin = work / "plugins/greywardSecure"
+            source = (plugin / "SecurityClient.qml").read_text()
+            launcher = (plugin / "SecurityLauncher.qml").read_text()
+        helpers = source[source.index("    function activateSecurityCenterWindow("):
+                         source.index("    function finishSecurityCenterLaunch(")]
+        route = source[source.index("    function openRoute("):source.index("    function openSecurityCenter(")]
+        execute = launcher[launcher.index("    function executeItem("):launcher.rindex("}")]
+        subprocess.run(["node", "-"], check=True, input=helpers + route + execute + """
+const assert = require("node:assert/strict");
+const calls = [];
+const ToplevelManager = {toplevels: {values: [
+  {appId: "unrelated", activate() { assert.fail(); }},
+  {appId: "greyward-security-center", minimized: true,
+   activate() { assert.equal(this.minimized, false); calls.push("focus"); }}
+]}};
+const Quickshell = {execDetached(args) { calls.push(args); }};
+const incident = "incident-" + "7".repeat(24);
+const launcher = "/usr/bin/greyward-security-center-route";
+openRoute("history", incident);
+assert.deepEqual(calls, ["focus", [launcher, "history", incident]]);
+findSecurityCenterWindow().activate = () => { throw Error("window closed"); };
+openRoute("files");
+ToplevelManager.toplevels.values = [];
+const routes = [{action: "network"}];
+let pluginService = {pluginDaemonInstances: {greywardSecure: {openRoute: r => calls.push(r)}}};
+executeItem({action: "unknown"});
+executeItem({action: "network"});
+pluginService = null;
+executeItem({action: "network"});
+assert.deepEqual(calls.slice(2), [[launcher, "files"], "network", [launcher, "network"]]);
+""", text=True)

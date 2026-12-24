@@ -128,7 +128,7 @@ def build_experience(shell, capsule, devices, usb_error, files, network, operati
         app = str(event.get("application") or "An application")[:80]
         key = hashlib.sha256((app + str(event["threat"].get("ip"))).encode()).hexdigest()[:24]
         if not any(x["id"] == "network:" + key for x in pending):
-            pending.append(item("network:" + key, "network", "INFO", "Malicious connection blocked", app + " was prevented from reaching a known threat.", "threats", application=app))
+            pending.append(item("network:" + key, "network", "WARNING", "Malicious connection blocked", app + " was prevented from reaching a known threat.", "threats", application=app))
 
     for detection in files.get("detections", [])[:128]:
         review = intent(detection, files.get("state") == "AVAILABLE" and files.get("administrator"),

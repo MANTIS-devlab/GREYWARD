@@ -2,10 +2,17 @@
 
 [Documentation](INDEX.md) · [System architecture](architecture/ARCHITECTURE.md) · [Version sources](STATUS.md#where-the-version-comes-from) · [Running tests](contributing/TESTING.md)
 
+[0.6.3 installation and verification](patch-notes/0.6.3-cicada.md) · [Offline package inventory](patch-notes/0.6.3-cicada-packages.tsv)
+
+The [manual Office check](../.github/workflows/office-upstream.yml) compares stable upstream releases with the ISO pins. Only the [separate signed distribution workflow](https://github.com/MANTIS-devlab/GREYWARD-office-updates/actions/workflows/office.yml) promotes updates.
+
 ## Where to make a change
 
 | Area | Source | Check |
 | --- | --- | --- |
+| Strata folder protection | [Menu and unlock integration](../packaging/greyward-files/strata-protected-folders.patch) · [Broker workflow](architecture/FILE_MANAGER_DESKTOP.md#lock-a-folder-in-strata) | [New account test](../tests/test_private_folder.py) |
+| Blocked ports and verdict delivery | [OpenSnitch adaptation](../packaging/opensnitch-serial-gso23/) · [Port review](security-context/OPENSNITCH.md#reviewing-blocked-ports) | [Authorization tests](../security-center/security-context/tests/test_port_review.py) |
+| Privacy controls | [System connections](security-center/PRIVACY.md#system-connections) · [Location demand](../packaging/greyward-dms/evolution/location-demand.patch) | [Connection tests](../security-center/security-context/tests/test_privacy_connections.py) |
 | Installer and offline packages | [Image builder](../environment/image/), [keyboard selection](../environment/image/installer_keyboard.py), [Kickstart](../environment/image/installer.ks.tmpl) | [Installer contract](../tests/test_image_installer_contract.py), [offline closure](../tests/test_image_offline.py) |
 | Installed system | [Production inputs](../environment/production/), [provisioning](../environment/production/provision.sh), [first boot](../environment/production/provision-firstboot.sh) | [Installed acceptance](../tests/production-acceptance.sh) |
 | Enrollment and sign-in | [Enrollment](../packaging/greyward-enrollment/), [Application Security](../security-center/crates/greyward-application-security/), [session RPM](../packaging/greyward-session/) | [Enrollment](../tests/test_installer_enrollment.py), [admission](../tests/test_session_admission_route.py), [successful boot](../tests/test_protected_boot_success.py) |

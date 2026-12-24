@@ -66,13 +66,19 @@
         "usbguardApprovalSha256": "0fac106fda2c6a3c9c1ceb3e00f9dc80ee3bce988aa7fedc7683150dc5be685b",
         "usbguardAuthApprovalSha256": "27d8063b1f43ef8003b235cb62b958dbd0a6449d6dd1ab1f17737b439a7dbe8e"
       }
+    },
+    "rpmRelease": "14.2",
+    "packageOnlyRuntime": {
+      "binarySha256": "0eb5a9b5bdcd16882b41f8bdf03a37bcbb9f6a8d7723e2b0f0640aada0d0f532",
+      "usbguardApprovalSha256": "0fac106fda2c6a3c9c1ceb3e00f9dc80ee3bce988aa7fedc7683150dc5be685b",
+      "usbguardAuthApprovalSha256": "27d8063b1f43ef8003b235cb62b958dbd0a6449d6dd1ab1f17737b439a7dbe8e"
     }
   },
   "compatibility": {
-    "quickshell": "0.3.2-4.fc45",
+    "quickshell": "0.3.2-10.fc45",
     "labwc": "0.20.2-2.fc45",
     "uwsm": "0.24.3-1.fc45",
-    "greeter": "1:2.1.2-1.fc45",
+    "greeter": "1:2.2.1-1.fc45",
     "validation": "Fedora 45 integration candidate. Live session and protected migration gates pending."
   },
   "patches": [
@@ -291,13 +297,13 @@
     "greywardPublicIp/CountryFlags.js": "19e5e788c065a61f5e90561eb8d1532413f09058ebfb39f22203d7a5c5c2331c"
   },
   "candidatePackages": {
-    "dms": "greyward-dms-2.0.0-14.fc45.x86_64",
+    "dms": "greyward-dms-2.0.0-14.2.fc45.x86_64",
     "session": "0.1.0-55",
     "files": "1.3.1-14",
-    "securityCenter": "0.1.0-191",
+    "securityCenter": "0.1.0-192",
     "applicationSecurity": "0.1.0-106",
-    "enrollment": "0.1.0-134",
-    "securityContext": "0.1.0-206"
+    "enrollment": "0.1.0-136",
+    "securityContext": "0.1.0-209"
   },
   "acceptance": {
     "releaseAccepted": false,

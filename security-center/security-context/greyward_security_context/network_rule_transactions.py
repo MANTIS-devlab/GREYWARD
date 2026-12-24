@@ -1,6 +1,6 @@
 """Reviewed transactions for the existing privileged network-policy service."""
 import copy
-from . import incident_response
+from . import incident_response, port_events
 from .process_identity import grant_generation, shared_runtime
 import hashlib
 import json
@@ -12,7 +12,8 @@ from greyward_security_context.network_rules import MAX_RULES, PolicyError, life
 
 
 class RuleManager:
-    def __init__(self, store, firewall=None, resolve_executable=None):
+    def __init__(self, store, firewall=None, resolve_executable=None, port_snapshot=None):
+        self.port_snapshot = port_snapshot
         self.store, self.firewall = store, firewall
         self.resolve_executable = resolve_executable
         self.pending = {}
@@ -116,6 +117,15 @@ class RuleManager:
         if provider == 'incoming' and self.firewall is None:
             raise PolicyError('firewalld is unavailable.')
         response = None
+        port_ref = None
+        if isinstance(commands[0], dict) and commands[0].get('operation') == 'allow_port':
+            if (not self.port_snapshot or not self.resolve_executable or provider != 'application'
+                    or len(commands) != 1 or set(commands[0]) != {'operation','ref'}):
+                raise PolicyError('Review one blocked connection at a time.')
+            port_ref = commands[0]['ref']
+            grant = port_events.reviewed_rule(self.port_snapshot(), actor_uid, port_ref, policy)
+            commands = [{'operation':'upsert', 'rule':grant}]
+            warnings.append('Allow the next connections to this IP and port for 15 minutes. This takes priority over an existing personal block.')
         if isinstance(commands[0], dict) and commands[0].get('operation') == 'contain':
             if provider != 'application' or len(commands) != 1 or set(commands[0]) != {'operation', 'event_id'}:
                 raise PolicyError('Review one application incident at a time.')
@@ -230,6 +240,10 @@ class RuleManager:
                         warnings.append('This executable scope includes other scripts or code running in the same interpreter.')
                 if existing:
                     candidate['rules'][candidate['rules'].index(existing)] = rule
+                elif port_ref:
+                    if rule['path'] != grant['path']:
+                        raise PolicyError('Application changed during review.')
+                    candidate['rules'].insert(0, rule)
                 elif response:
                     if rule['path'] != response['binary']:
                         raise PolicyError('Executable resolution changed. Review again.')
@@ -284,7 +298,7 @@ class RuleManager:
             token = secrets.token_urlsafe(32)
             self.pending[token] = {'actor_uid': actor_uid, 'provider': provider, 'before': policy,
                                    'after': candidate, 'deadline': now + 180, 'cancelled': False,
-                                   'changes': copy.deepcopy(changes), 'response': response,
+                                   'changes': copy.deepcopy(changes), 'response': response, 'port_ref': port_ref,
                                    'native_before': self.firewall.capture(policy['rules'], candidate['rules']) if provider == 'incoming' else None}
         return {'ok': True, 'state': 'REVIEW', 'transaction': token, 'revision': policy['revision'],
                 'changes': changes, 'warnings': list(dict.fromkeys(warnings)), 'expires_in': 180,
@@ -311,6 +325,8 @@ class RuleManager:
             transaction['applying'] = True
         try:
             authorize(token, transaction)
+            if transaction.get('port_ref'):
+                port_events.reviewed_rule(self.port_snapshot(), actor_uid, transaction['port_ref'], transaction['before'])
             response = transaction['response']
             if response and incident_response.resolve(actor_uid, response['event_id']) != response:
                 raise PolicyError('Incident changed during review. Nothing was applied.')

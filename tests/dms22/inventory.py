@@ -10,7 +10,7 @@ verify = runpy.run_path(str(package/'verify.py'))
 root = Path(sys.argv[1])
 receipt = json.loads((root/'release.json').read_text())
 if (receipt['releaseId'] != build['ID'] or receipt['activation']['eligible'] is not False
-        or not receipt['activation']['pending'] or receipt['authenticationReceiptSha256'] != build['AUTH']
+        or not receipt['activation']['pending'] or receipt['authenticationReceiptSha256'] != build['PREDECESSOR_RECEIPT_SHA256']
         or receipt['inputs'] != dict(source=build['SOURCE'], vendor=build['VENDOR'])
         or receipt['policySha256'] != build['digest'](package/'evolution/cli-policy.json')
         or set(build['QT']) != verify['QT_RUNTIME']

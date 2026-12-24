@@ -27,7 +27,10 @@ Variants {
 
         GreeterContent {
             anchors.fill: parent
-            screenName: root.screen?.name ?? ""
+            // PanelWindow.screen may initially resolve to the default output
+            // on every monitor. The variant already owns the exact screen.
+            screenName: root.modelData?.name ?? ""
+            isPrimaryScreen: !!root.modelData && root.modelData === Quickshell.screens[0]
         }
     }
 }

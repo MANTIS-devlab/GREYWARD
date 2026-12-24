@@ -1,6 +1,6 @@
 Name:           greyward-security-center
 Version:        0.1.0
-Release:        191%{?dist}
+Release:        197%{?dist}
 Summary:        GREYWARD local security posture and control application
 License:        GPL-3.0-only AND Apache-2.0 AND OFL-1.1 AND CC0-1.0 AND MIT
 Source0:        %{name}-%{version}.tar.gz
@@ -24,8 +24,8 @@ Requires:       nautilus
 Requires:       python3-gobject-base
 Requires:       gtk4
 Requires:       zenity
-Conflicts:      greyward-application-security-experimental < 0.1.0-100
-Conflicts:      greyward-application-enrollment < 0.1.0-122
+Conflicts:      greyward-application-security-experimental < 0.1.0-109
+Conflicts:      greyward-application-enrollment < 0.1.0-140
 # Approval requires the current USB attachment view.
 Conflicts:      greyward-security-context < 0.1.0-188
 
@@ -132,6 +132,25 @@ install -Dm0755 greyward-safe-open.so \
 %postun
 /usr/bin/fc-cache -f >/dev/null 2>&1 || :
 %changelog
+* Tue Dec 22 2026 MANTIS SYSTEMS - 0.1.0-197
+- Review the new home folder and legacy private shortcut by distinct identifiers.
+
+* Mon Dec 21 2026 MANTIS SYSTEMS - 0.1.0-196
+- Refine desktop workflows, preserve filters and distinguish missing evidence from empty results.
+- Report unknown USBGuard state when the service manager cannot be reached.
+
+* Mon Dec 21 2026 MANTIS SYSTEMS - 0.1.0-195
+- Show recent system connection decisions and verified DB-IP controls.
+
+* Mon Dec 21 2026 MANTIS SYSTEMS - 0.1.0-194
+- Watch launcher requests with GIO and claim them after the view subscribes.
+
+* Mon Dec 21 2026 MANTIS SYSTEMS - 0.1.0-193
+- Distinguish locked folders, unavailable access records and new grants.
+
+* Mon Dec 21 2026 MANTIS SYSTEMS - 0.1.0-192
+- Distinguish desktop from solver holds and fit localized navigation on short displays.
+
 * Fri Dec 18 2026 MANTIS SYSTEMS - 0.1.0-191
 - Bring incident evidence and review actions forward and simplify the scanner status layout.
 

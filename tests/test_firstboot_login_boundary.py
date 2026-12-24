@@ -36,6 +36,8 @@ args = sys.argv[1:]
 with open(os.environ['GW_CALLS'], 'a') as stream:
     stream.write(json.dumps([name, args]) + '\\n')
 if name == 'pgrep':
+    if args[:3] == ['-u', 'greeter', '-fx']:
+        sys.exit(0 if args[3] in config['processes'] else 1)
     assert args[:3] == ['-u', 'greeter', '-x'], args
     expected = args[3].split('|')
     sys.exit(0 if any(p in config['processes'] for p in expected) else 1)
@@ -64,6 +66,15 @@ elif name == 'timeout':
         result, calls = self.run_boundary('greeter_is_running', processes=['labwc', 'qs'])
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(calls), 2)
+
+    def test_dux_greeter_needs_the_actual_packaged_ui_after_handoff(self):
+        command = '/usr/bin/dms-greeter qs -p /usr/share/greyward/dms-greeter-ui'
+        for processes, valid in ((['labwc', command], True), ([command], False),
+                                 (['labwc', '/usr/bin/dms-greeter --command labwc'], False),
+                                 (['labwc', '/usr/bin/dms-greeter qs -p /tmp/test'], False)):
+            with self.subTest(processes=processes):
+                result, _ = self.run_boundary('greeter_is_running', processes=processes)
+                self.assertEqual(result.returncode == 0, valid, result.stderr)
 
     def test_missing_ui_or_compositor_does_not_pass(self):
         for processes in [[], ['labwc'], ['qs'], ['dms-greeter'], ['dms-greeter', 'labwc']]:

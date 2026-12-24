@@ -12,7 +12,7 @@ import json
 import logging
 import os
 import stat
-import subprocess
+import time
 import tempfile
 import threading
 import uuid
@@ -27,6 +27,7 @@ from greyward_security_context.proto.v1_8_0 import ui_pb2_grpc
 from greyward_security_context.telemetry import event as telemetry_event
 from greyward_security_context.network_flows import flow_key
 from greyward_security_context.telemetry import record_event
+from greyward_security_context.port_events import outbound_event
 from greyward_security_context.network_location import country_resolution_for_destination
 from greyward_security_context.feodo import matching_indicator, threat_status
 from greyward_security_context.process_identity import instance_key, event_time
@@ -50,7 +51,6 @@ DNS_PROVIDER_ADDRESSES = {
     "76.76.2.2", "76.76.10.2", "2606:1a40::2", "2606:1a40:1::2",
     "94.140.14.14", "94.140.15.15", "2a10:50c0::ad1:ff", "2a10:50c0::ad2:ff",
 }
-VPN_DEVICE_TYPES = frozenset({"openvpn", "tun", "tap", "vpn", "wireguard"})
 LOCAL_RESOLVER_ADDRESSES = frozenset({"127.0.0.53", "127.0.0.54", "::1"})
 SOCKET_PATH = Path("/run/greyward-opensnitch/control-plane.sock")
 STATE_PATH = Path("/run/greyward-security-context/opensnitch-summary.json")
@@ -106,7 +106,7 @@ def atomic_json(path, value, mode):
     descriptor, temporary = tempfile.mkstemp(prefix=".new-", dir=path.parent)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-            json.dump(value, stream, sort_keys=True, separators=(",", ":"))
+            stream.write(json.dumps(value, sort_keys=True, separators=(",", ":")))
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
@@ -159,56 +159,37 @@ def _application_name(path):
 
 
 def _active_vpn_dns_addresses():
-    """Return only DNS servers currently supplied by an active VPN device.
-
-    This intentionally queries NetworkManager's observed device state instead
-    of trusting a static provider list. A port-53 exception is therefore
-    unavailable when no VPN is connected, and it cannot authorize arbitrary
-    DNS destinations while a VPN is active.
-    """
-    def nmcli(arguments):
-        return subprocess.run(
-            ["nmcli", *arguments],
-            capture_output=True,
-            text=True,
-            timeout=3,
-            check=False,
-        )
-
+    """Use one live NetworkManager snapshot per decision, never a cached allow."""
     try:
-        devices = nmcli(["-t", "-f", "DEVICE,TYPE,STATE", "device", "status"])
-    except (OSError, subprocess.SubprocessError):
+        import dbus
+    except ImportError:
         return set()
-    if devices.returncode != 0:
+    try:
+        manager = dbus.SystemBus().get_object(
+            "org.freedesktop.NetworkManager", "/org/freedesktop", introspect=False)
+        objects = manager.GetManagedObjects(
+            dbus_interface="org.freedesktop.DBus.ObjectManager", timeout=0.75)
+    except (dbus.DBusException, OSError):
         return set()
 
+    namespace = "org.freedesktop.NetworkManager."
     addresses = set()
-    for line in devices.stdout.splitlines():
-        fields = line.split(":")
-        if len(fields) < 3:
+    for interfaces in objects.values():
+        device = interfaces.get(namespace + "Device", {})
+        # NM_DEVICE_STATE_ACTIVATED, NM_DEVICE_TYPE_TUN (incl. TAP) or WIREGUARD.
+        if device.get("State") != 100 or device.get("DeviceType") not in (16, 29):
             continue
-        device, device_type, state = fields[:3]
-        # NetworkManager marks tunnel devices it did not create itself as
-        # "connected (externally)".  They are still active VPN links and
-        # their observed DNS must receive the same narrowly-scoped exception.
-        if device_type.lower() not in VPN_DEVICE_TYPES or not state.lower().startswith("connected"):
-            continue
-        try:
-            dns = nmcli(["-t", "-f", "IP4.DNS,IP6.DNS", "device", "show", device])
-        except (OSError, subprocess.SubprocessError):
-            continue
-        if dns.returncode != 0:
-            continue
-        for dns_line in dns.stdout.splitlines():
-            _field, separator, value = dns_line.partition(":")
-            if not separator:
-                continue
-            for candidate in value.replace("\\:", ":").split(","):
-                candidate = candidate.strip()
+        for family in (4, 6):
+            path = device.get(f"Ip{family}Config")
+            props = objects.get(path, {}).get(namespace + f"IP{family}Config", {})
+            # IP4Config exposes address strings. IP6Config uses packed octets.
+            for server in props.get("NameserverData" if family == 4 else "Nameservers", ()):
                 try:
-                    addresses.add(str(ipaddress.ip_address(candidate)))
-                except ValueError:
+                    address = (ipaddress.IPv4Address(str(server["address"])) if family == 4
+                               else ipaddress.IPv6Address(bytes(server)))
+                except (KeyError, ValueError, TypeError):
                     continue
+                addresses.add(str(address))
     return addresses
 
 
@@ -235,7 +216,8 @@ def _active_network_default_dns_addresses():
         return set()
     try:
         from greyward_security_context import secure_dns_reconciler as dns
-        if dns._policy()['desired_policy'] != 'NetworkDefault':
+        policy = dns._policy()
+        if not isinstance(policy, dict) or policy.get('desired_policy') != 'NetworkDefault':
             return set()
         bus = dbus.SystemBus()
         addresses = set()
@@ -289,6 +271,7 @@ class NetworkState:
         self.stats = {}
         self.rules = []
         self._activity_lock = threading.RLock()
+        self.port_requests = {}
         self._events = {}
         self._flows = {}
         self.activity_session_id = "network-" + uuid.uuid4().hex[:16]
@@ -297,6 +280,7 @@ class NetworkState:
         self.policy_matches = {}
         self.policy_match_lock = threading.Lock()
         self._write_lock = threading.Lock()
+        self._pending_activity = threading.Event()
 
     @property
     def activity(self):
@@ -617,6 +601,7 @@ class NetworkState:
             },
             "applications": list(apps.values()),
             "activity": list(reversed(self.activity)),
+            "port_requests": list(reversed(self.port_requests.values())),
             "activity_session_id": self.activity_session_id,
             "activity_next_sequence": self.next_activity_sequence,
             "activity_summary": activity_summary,
@@ -674,24 +659,36 @@ class NetworkState:
             "events": selected,
         }
 
+    def request_activity_write(self):
+        # The journal already has the event. Never serialize the whole UI
+        # history on the packet worker or debounce indefinitely during bursts.
+        self._pending_activity.set()
+
     def follow_policy(self):
         # One stat per idle interval. Never refresh the daemon heartbeat on
         # a configuration change. Failure cannot stop AskRule decisions.
         previous = None
-        delay = threading.Event()
         retry = 3
-        while not delay.wait(retry):
+        while True:
+            dirty = self._pending_activity.wait(3)
+            if dirty:
+                time.sleep(0.35)
+                # Clear before snapshotting. New requests during a write
+                # schedule another pass, including the last one in a burst.
+                self._pending_activity.clear()
             try:
                 info = POLICY_PATH.stat()
                 store = _POLICY_STORES.setdefault(str(POLICY_PATH), PolicyStore(POLICY_PATH))
                 signature = (info.st_dev, info.st_ino, info.st_ctime_ns, info.st_size, store._anchor_signature())
             except (OSError, PolicyError):
                 signature = ()
-            if signature != previous:
+            if dirty or signature != previous:
                 try:
                     self.write()
                 except Exception:
-                    logging.exception("Cannot publish current policy")
+                    logging.exception("Cannot publish network status")
+                    self._pending_activity.set()
+                    time.sleep(retry)
                     retry = min(60, retry * 2)
                     continue
                 retry = 3
@@ -809,7 +806,7 @@ class SecurityContextStore:
         self.last_seen = now()
         self.write()
 
-    def write(self):
+    def write(self, *, defer_activity=False):
         timestamp = now()
         review_count = len(self.events)
         policy = load_policy()
@@ -843,7 +840,10 @@ class SecurityContextStore:
             "recent_events": self.events[-MAX_EVENTS:],
         }
         atomic_json(STATE_PATH, summary, 0o640)
-        self.network.write()
+        if defer_activity:
+            self.network.request_activity_write()
+        else:
+            self.network.write()
 
     def subscribed(self, config):
         self.daemon_connected = True
@@ -860,6 +860,17 @@ class SecurityContextStore:
         self.write()
 
     def blocked(self, connection, selected=None):
+        try:
+            row = outbound_event(connection, selected, self.network.activity_session_id)
+            if row:
+                with self.network._activity_lock:
+                    requests = self.network.port_requests
+                    requests.pop(row['ref'], None)
+                    requests[row['ref']] = row
+                    if len(requests) > 64:
+                        requests.pop(next(iter(requests)))
+        except Exception:
+            logging.exception("Could not present a blocked connection")
         destination = bounded(connection.dst_host or connection.dst_ip or "unknown destination", 160)
         process_path = bounded(connection.process_path or "unknown application", 160)
         event_key = "|".join((process_path, destination, str(connection.dst_port)))
@@ -886,7 +897,7 @@ class SecurityContextStore:
             self.events = self.events[-MAX_EVENTS:]
         threat = selected if isinstance(selected, dict) and selected.get("tier") == "THREAT" else None
         self.network._record(connection, "deny", "greyward-policy", rule_name=threat.get("name", "") if threat else "", threat=threat)
-        self.write()
+        self.write(defer_activity=True)
 
 
 class ControlPlane(ui_pb2_grpc.UIServicer):
@@ -919,7 +930,7 @@ class ControlPlane(ui_pb2_grpc.UIServicer):
             self.store.blocked(request, selected)
         else:
             self.store.network._record(request, action, "greyward-policy", rule_name=selected.get("name", "") if selected else "", threat=selected if selected and selected.get("tier") == "THREAT" else None)
-            self.store.network.write()
+            self.store.network.request_activity_write()
         operators = []
         for operand, data in (("process.path", request.process_path),
                               ("user.id", str(request.user_id)),

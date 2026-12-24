@@ -29,6 +29,49 @@ def sha(data):
 
 
 class DmsShellMigrationTests(unittest.TestCase):
+    def test_quickshell_loader_rejects_missing_versions_even_with_zero_exit(self):
+        for message in (b"version Qt_6.11_PRIVATE_API not found", b"loader error"):
+            loaded = subprocess.CompletedProcess([], 0, stdout=b"libQt6Core.so.6", stderr=message)
+            with patch.object(subprocess, 'run', return_value=loaded), self.assertRaises(RuntimeError):
+                migration.check_qt_loader(Path('/candidate/qs'))
+        loaded = subprocess.CompletedProcess([], 0, stdout=b"libQt6Core.so.6 => /usr/lib64/libQt6Core.so.6", stderr=b'')
+        with patch.object(subprocess, 'run', return_value=loaded) as run:
+            migration.check_qt_loader(Path('/candidate/qs'))
+            self.assertNotIn('LD_LIBRARY_PATH', run.call_args.kwargs['env'])
+
+    def test_quickshell_receipt_and_private_copy_must_match_current_rpm(self):
+        desktop = Path('/test')
+        for actual, recorded, installed in [(b'old', b'old', b'new'), (b'old', b'new', b'new'),
+                                             (b'new', b'old', b'new'), (b'new', b'new', b'new')]:
+            manifest = json.dumps({'files': {'bin/qs': sha(recorded)}}).encode()
+            with self.subTest(actual=actual, recorded=recorded, installed=installed), \
+                 patch.object(migration, 'trusted_file', side_effect=[manifest, actual]), \
+                 patch.object(migration, 'verified_quickshell', return_value=installed), \
+                 patch.object(migration, 'check_qt_loader') as check:
+                if actual == recorded == installed:
+                    migration.check_private_quickshell(desktop)
+                    check.assert_called_once_with(desktop / 'bin/qs')
+                else:
+                    with self.assertRaises(RuntimeError):
+                        migration.check_private_quickshell(desktop)
+                    check.assert_not_called()
+
+    def test_dnf_sees_the_qt_constraints_checked_by_the_cards_login(self):
+        import runpy
+        path = ROOT / 'packaging/greyward-dms/evolution'
+        builder = runpy.run_path(str(path / 'build.py'))
+        spec = (path / 'review.spec').read_text().splitlines()
+        verifier = runpy.run_path(str(path.parent / 'verify.py'))
+        self.assertEqual(set(builder['QT']), verifier['QT_RUNTIME'])
+        for bad in ('', 'Requires: qt6-qtbase >= 6', 'Requires: qt6-qtbase = %{qt}',
+                    'Requires: qt6-qtbase = 6\nRequires: qt6-qtbase = 7'):
+            with self.assertRaises(ValueError):
+                builder['qt_dependencies'](bad)
+        receipt = json.loads((ROOT / 'environment/production/dms-fedora45-release.json').read_text())
+        version = receipt['candidatePackages']['dms'].removeprefix('greyward-dms-').removesuffix('.x86_64')
+        self.assertIn(f'Requires: greyward-dms = {version}', spec)
+
+
     def test_protected_layout_upgrade_never_replaces_local_commands(self):
         factory = (ROOT / 'environment/session/labwc/rc.xml').read_text()
         current = factory.replace('/usr/local/bin/greyward-session-lock', '/usr/bin/greyward-guard lock')
@@ -632,6 +675,8 @@ class PendingUpgradeTests(unittest.TestCase):
                   patch.object(migration, 'seat_lock'),
                   patch.object(migration, 'sync_path'),
                   patch.object(migration, 'migrate') as migrate,
+                  patch.object(migration, 'check_private_quickshell',
+                               side_effect=RuntimeError('ABI mismatch') if scenario == 'stale-qs' else None) as verify_qs,
                   patch.object(migration, 'refresh_installed_broker') as refresh,
                   patch.object(subprocess, 'check_output', side_effect=[
                       'old' if scenario == 'rollback' else
@@ -647,15 +692,16 @@ class PendingUpgradeTests(unittest.TestCase):
                     self.assertEqual(migrate.call_count, int(scenario == 'upgrade'))
                     self.assertEqual(lock.call_count, int(scenario == 'published'))
                     self.assertEqual(refresh.call_count, int(scenario != 'aborted'))
+                    self.assertEqual(verify_qs.call_count, int(scenario != 'aborted'))
                     self.assertEqual(run.call_args.args[0], ['/usr/libexec/greyward-enrollment', 'check'])
                 else:
                     with self.assertRaises((RuntimeError, subprocess.CalledProcessError)):
                         migration.apply_pending_upgrade()
                     self.assertTrue(marker.exists())
-                    self.assertEqual(migrate.call_count, int(scenario == 'verification'))
+                    self.assertEqual(migrate.call_count, int(scenario in ('verification', 'stale-qs')))
 
     def test_only_verified_forward_upgrade_consumes_intent(self):
-        for case in ('upgrade', 'published', 'verification', 'packages', 'changed', 'changed-account',
+        for case in ('upgrade', 'published', 'stale-qs', 'verification', 'packages', 'changed', 'changed-account',
                      'rollback', 'permissive', 'aborted', 'aborted-changed', 'aborted-failed'):
             with self.subTest(case=case):
                 self.exercise(case)

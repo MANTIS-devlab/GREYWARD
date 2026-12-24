@@ -11,6 +11,53 @@
      }
      function readProtectedDesktopPosture(generation, callback) {
          Proc.runCommand(root.processCommandId("system-posture." + generation), ["/usr/bin/gdbus", "call", "--system", "--timeout", "6", "--dest", systemBusName, "--object-path", systemObjectPath, "--method", "systems.mantis.greyward.ApplicationSecurity1.GetSystemPosture"], function(stdout, code) {
+@@ -198,7 +199,13 @@
+         });
+     }
+-    function activateSecurityCenterWindow() {
+-        for (const window of (ToplevelManager?.toplevels?.values || [])) {
+-            if (["greyward-security-center", "systems.mantis.greyward.securitycenter"].includes(String(window?.appId || "").toLowerCase()) && typeof window.activate === "function") { window.activate(); return; }
++    function activateSecurityCenterWindow(window) {
++        if (!window || typeof window.activate !== "function") return false;
++        try {
++            // Wayland activation alone can leave a minimized toplevel hidden.
++            if (window.minimized) window.minimized = false;
++            window.activate();
++            return true;
++        } catch (error) {
++            return false;
+         }
+     }
+@@ -219,6 +226,8 @@
+         const window = findSecurityCenterWindow();
+         if (window) {
+-            try { if (typeof window.activate === "function") window.activate(); } catch (error) {}
+-            finishSecurityCenterLaunch("success", qsTr("Security Center opened"));
++            if (activateSecurityCenterWindow(window))
++                finishSecurityCenterLaunch("success", qsTr("Security Center opened"));
++            else
++                finishSecurityCenterLaunch("error", qsTr("Security Center is open, but could not be focused"));
+         } else if (launchChecks >= 48) {
+             finishSecurityCenterLaunch("error", qsTr("Security Center did not open. Check that it is installed, then try again."));
+@@ -226,5 +235,5 @@
+     }
+     function openRoute(route, resourceRef) {
+-        activateSecurityCenterWindow();
++        activateSecurityCenterWindow(findSecurityCenterWindow());
+         const command = ["/usr/bin/greyward-security-center-route", route || "overview"];
+         if (route === "protected-data" && /^resource_[0-9a-f]{64}$/.test(String(resourceRef || ""))) command.push(resourceRef);
+@@ -240,9 +249,8 @@
+         const existingWindow = findSecurityCenterWindow();
+         if (existingWindow) {
+-            try {
+-                if (typeof existingWindow.activate === "function") existingWindow.activate();
++            if (activateSecurityCenterWindow(existingWindow)) {
+                 launchState = "success";
+                 launchMessage = qsTr("Security Center brought to front");
+-            } catch (error) {
++            } else {
+                 launchState = "error";
+                 launchMessage = qsTr("Security Center is open, but could not be focused");
 --- a/plugins/greywardSecure/SecureWidget.qml
 +++ b/plugins/greywardSecure/SecureWidget.qml
 @@ -21,7 +21,7 @@
@@ -31,3 +78,23 @@
 +    readonly property bool motion: !Theme.reduceMotion
      readonly property int inset: popup ? 18 : 14
      radius: popup ? 15 : 12
+--- a/plugins/greywardSecure/SecurityLauncher.qml
++++ b/plugins/greywardSecure/SecurityLauncher.qml
+@@ -21,3 +21,6 @@
+         const match = routes.find(route => route.action === item?.action);
+-        if (match) Quickshell.execDetached(["/usr/bin/greyward-security-center-route", match.action]);
++        if (!match) return;
++        const client = pluginService?.pluginDaemonInstances?.greywardSecure;
++        if (typeof client?.openRoute === "function") client.openRoute(match.action);
++        else Quickshell.execDetached(["/usr/bin/greyward-security-center-route", match.action]);
+     }
+--- a/plugins/greywardSecure/StatusCard.qml
++++ b/plugins/greywardSecure/StatusCard.qml
+@@ -49,3 +49,6 @@
+     border.color: Qt.alpha(root.stateColor, root.confirmedSignal ? (hover.hovered ? 0.65 : 0.38) : 0.22)
+-    onClicked: Quickshell.execDetached(["/usr/bin/greyward-security-center-route", root.route])
++    onClicked: {
++        if (typeof root.provider?.openRoute === "function") root.provider.openRoute(root.route);
++        else Quickshell.execDetached(["/usr/bin/greyward-security-center-route", root.route]);
++    }
+     Accessible.role: Accessible.Button

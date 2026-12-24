@@ -1,6 +1,6 @@
 Name:           greyward-security-context
 Version:        0.1.0
-Release:        206%{?dist}
+Release:        212.1%{?dist}
 Summary:        GREYWARD OpenSnitch control plane and Security Context session bus
 License:        GPL-3.0-only
 Source0:        %{name}-%{version}.tar.gz
@@ -16,6 +16,8 @@ Recommends:     libmaxminddb-utils
 Requires:       python3-dbus
 Requires:       python3-rpm
 Requires:       python3-gobject-base
+Requires:       gtk4
+Requires:       python3-gobject
 Requires:       python3-systemd
 Requires:       python3-maxminddb
 Requires:       python3-grpcio
@@ -83,6 +85,8 @@ for path in Path('security-context').rglob('*'):
 PY
 
 %install
+install -Dm0755 security-context/bin/greyward-privacy-options %{buildroot}%{_bindir}/greyward-privacy-options
+install -Dm0644 security-context/config/62-greyward-ipv6-privacy.conf %{buildroot}%{_prefix}/lib/NetworkManager/conf.d/62-greyward-ipv6-privacy.conf
 install -Dm0644 data/greyward-security-status.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/greyward-security-status.svg
 install -d %{buildroot}%{_prefix}/lib/greyward-security-context
 cp -a security-context/greyward_security_context %{buildroot}%{_prefix}/lib/greyward-security-context/
@@ -92,6 +96,7 @@ install -Dm0644 security-context/systemd/10-greyward-offline-integrity.conf %{bu
 install -Dm0755 security-context/greyward_opensnitch_daemon_configure.py %{buildroot}%{_prefix}/lib/greyward-security-context/greyward_opensnitch_daemon_configure.py
 install -Dm0755 security-context/bin/greyward-opensnitch-control-plane %{buildroot}%{_libexecdir}/greyward-opensnitch-control-plane
 install -Dm0755 security-context/bin/greyward-opensnitch-policy %{buildroot}%{_libexecdir}/greyward-opensnitch-policy
+install -Dm0755 security-context/bin/greyward-port-review %{buildroot}%{_libexecdir}/greyward-port-review
 install -Dm0755 security-context/bin/greyward-opensnitch-daemon-configure %{buildroot}%{_libexecdir}/greyward-opensnitch-daemon-configure
 install -Dm0755 security-context/bin/greyward-security-context-user %{buildroot}%{_libexecdir}/greyward-security-context-user
 install -Dm0755 security-context/bin/greyward-security-context-session10 %{buildroot}%{_libexecdir}/greyward-security-context-session10
@@ -232,6 +237,8 @@ if [ -d /run/systemd/system ] && /usr/bin/systemctl is-enabled --quiet "$timer" 
 fi
 
 %files
+%{_bindir}/greyward-privacy-options
+%{_prefix}/lib/NetworkManager/conf.d/62-greyward-ipv6-privacy.conf
 %license LICENSE
 %{_datadir}/icons/hicolor/scalable/apps/greyward-security-status.svg
 
@@ -240,6 +247,7 @@ fi
 %{_prefix}/lib/greyward-security-context/greyward_opensnitch_daemon_configure.py
 %{_libexecdir}/greyward-opensnitch-control-plane
 %{_libexecdir}/greyward-opensnitch-policy
+%{_libexecdir}/greyward-port-review
 %{_libexecdir}/greyward-opensnitch-daemon-configure
 %{_libexecdir}/greyward-security-context-user
 %{_libexecdir}/greyward-security-context-session10
@@ -310,6 +318,28 @@ fi
 
 
 %changelog
+* Wed Dec 23 2026 MANTIS SYSTEMS - 0.1.0-212.1
+- Require fresh, consistent network status in the desktop and policy views.
+
+* Tue Dec 22 2026 MANTIS SYSTEMS - 0.1.0-212
+- Retain history under WAL pressure and index expiry across all event classes.
+
+* Mon Dec 21 2026 MANTIS SYSTEMS - 0.1.0-211
+- Project local privacy evidence, authorize country download changes and prefer temporary IPv6 on access links.
+
+* Mon Dec 21 2026 MANTIS SYSTEMS - 0.1.0-210
+- Scope network evidence reads to exact processes and avoid empty history pages.
+
+* Mon Dec 21 2026 MANTIS SYSTEMS - 0.1.0-209
+- Cross-check protected and ordinary DMS requirements before offering updates.
+- Reuse validated history and shell samples, recover update reminders and localize port reviews.
+
+* Sat Dec 19 2026 MANTIS SYSTEMS - 0.1.0-208
+- Present account-scoped port denials and offer reviewed, limited responses.
+
+* Sat Dec 19 2026 MANTIS SYSTEMS - 0.1.0-207
+- Batch activity projections outside packet decisions and query live VPN DNS over D-Bus.
+
 * Fri Dec 18 2026 MANTIS SYSTEMS - 0.1.0-206
 - Hold decisions open, verify quarantine follow-up scans and restore to review only.
 

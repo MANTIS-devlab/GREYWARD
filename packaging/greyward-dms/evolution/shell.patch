@@ -123,12 +123,11 @@
 @@ -252,7 +252,11 @@
  
      visible: !_finalized
--    readonly property real contentImplicitWidth: screen ? Math.min(NotificationMetrics.popupWidth, Math.max(NotificationMetrics.popupMinWidth, screen.width * NotificationMetrics.popupScreenRatio)) : NotificationMetrics.popupWidth
 +    readonly property var securityClient: PluginService.pluginDaemonInstances?.greywardSecure ?? null
 +    readonly property var securityEvent: SettingsData.notificationPopupPrivacyMode ? null : notificationData?.greywardEvent ?? null
 +    readonly property bool customNotice: !!securityEvent && securityLoader.status === Loader.Ready
 +    readonly property real noticeHeight: customNotice ? securityLoader.implicitHeight : notificationCard.targetHeight
-+    readonly property real contentImplicitWidth: customNotice ? Math.max(1, Math.min(506, (screen?.width ?? 540) - 32)) : screen ? Math.min(NotificationMetrics.popupWidth, Math.max(NotificationMetrics.popupMinWidth, screen.width * NotificationMetrics.popupScreenRatio)) : NotificationMetrics.popupWidth
+     readonly property real contentImplicitWidth: screen ? Math.min(NotificationMetrics.popupWidth, Math.max(NotificationMetrics.popupMinWidth, screen.width * NotificationMetrics.popupScreenRatio)) : NotificationMetrics.popupWidth
      readonly property real timeoutRailClearance: SettingsData.notificationShowTimeoutBar && notificationData?.timer?.interval > 0 ? Theme.spacingS : 0
 -    readonly property real contentImplicitHeight: Math.min(notificationCard.targetHeight + content.cardInset * 2 + timeoutRailClearance, (screen?.height ?? NotificationMetrics.centerMaxHeight) * NotificationMetrics.screenHeightRatio)
 +    readonly property real contentImplicitHeight: Math.min(win.noticeHeight + content.cardInset * 2 + timeoutRailClearance, (screen?.height ?? NotificationMetrics.centerMaxHeight) * NotificationMetrics.screenHeightRatio)

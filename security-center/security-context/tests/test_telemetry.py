@@ -1,3 +1,4 @@
+from contextlib import closing
 import datetime as dt
 import json
 import tempfile
@@ -29,6 +30,37 @@ def make_event(index, *, retention="investigation", occurred=None, details=None)
 
 
 class TelemetryStoreTests(unittest.TestCase):
+    def test_checkpoints_follow_complete_lines_and_commits_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            spool = Path(tmp) / "events"
+            store = TelemetryStore(Path(tmp) / "history.db")
+            store.record_many([make_event(99)])
+            marks = {}
+            def read():
+                return import_root_spool(store, spool, checkpoints=marks)
+            def line(i):
+                return (json.dumps(make_event(i)) + "\n").encode()
+            spool.write_bytes(line(1) + line(2)[:-1])
+            self.assertEqual(read()["imported"], 1)
+            self.assertEqual(read()["imported"], 0)
+            spool.write_bytes(line(1) + line(2))
+            with patch.object(store, "record_many", side_effect=TelemetryError("busy")):
+                self.assertEqual(read()["state"], "UNAVAILABLE")
+            self.assertEqual(read()["imported"], 2)
+            with spool.open("ab") as stream:
+                stream.write(line(3))
+            self.assertEqual(read()["imported"], 1)
+            spool.write_bytes(line(4) + line(2) + line(3))
+            self.assertEqual(read()["imported"], 3)
+            spool.rename(spool.with_suffix(".old"))
+            spool.write_bytes(line(4) + line(2) + line(3))
+            self.assertEqual(read()["imported"], 3)
+            store.path.rename(store.path.with_suffix(".old"))
+            self.assertEqual(read()["imported"], 3)
+            spool.write_bytes(b"bad\n")
+            self.assertEqual(read()["invalid"], 1)
+            self.assertFalse(marks)
+
     def test_forensic_filters_and_size_limited_pages_keep_every_matching_row(self):
         with tempfile.TemporaryDirectory() as directory:
             store = TelemetryStore(Path(directory) / "events.sqlite3")
@@ -176,6 +208,61 @@ class TelemetryStoreTests(unittest.TestCase):
             store.record(child)
             result = store.related(root["event_id"])
             self.assertEqual({item["event_id"] for item in result["events"]}, {"event-1", "event-2"})
+
+    def test_small_overflow_retains_recent_history_and_decisions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "events.sqlite3"
+            store = TelemetryStore(path)
+            store.record_many([make_event(i, retention="semantic" if i % 10 == 0 else "investigation",
+                                          details={"payload": "x" * 240}) for i in range(1024)])
+            store.max_bytes = int(path.stat().st_size * 0.94)
+            result = store.prune()
+            self.assertGreater(result["size"], 0)
+            self.assertLess(result["size"], 512)
+            self.assertEqual(store.status()["count"], 1024 - result["size"])
+            self.assertLessEqual(path.stat().st_size, store.max_bytes)
+            with closing(store._connect()) as db, db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM events WHERE retention_class='semantic'").fetchone()[0], 103)
+                self.assertEqual(db.execute("PRAGMA quick_check").fetchone()[0], "ok")
+            self.assertEqual(store.prune()["size"], 0)
+
+    def test_pinned_wal_is_not_a_reason_to_discard_history(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "events.sqlite3"
+            store = TelemetryStore(path)
+            store.record_many([make_event(i) for i in range(128)])
+            reader = store._connect()
+            try:
+                reader.execute("BEGIN")
+                reader.execute("SELECT COUNT(*) FROM events").fetchone()
+                with closing(store._connect()) as writer, writer:
+                    for n in range(14):
+                        writer.execute("UPDATE events SET application=?", (str(n),))
+                        writer.commit()
+                store.max_bytes = int(path.stat().st_size * 1.5)
+                self.assertGreater(store._size_bytes(), store.max_bytes)
+                self.assertEqual(store.prune()["size"], 0)
+                self.assertEqual(store.status()["count"], 128)
+            finally:
+                reader.close()
+
+    def test_expiry_upgrade_cleans_links_and_preserves_live_rows(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = TelemetryStore(Path(directory) / "events.sqlite3")
+            store.record_many([make_event(1), make_event(2), make_event(3)])
+            with closing(store._connect()) as db, db:
+                db.execute("DROP INDEX events_expires_at")
+                db.execute("CREATE INDEX events_expiry ON events(retention_class, expires_at)")
+                db.execute("UPDATE events SET expires_at='2000-01-01T00:00:00Z' WHERE event_id='event-1'")
+                for a, b in [(1, 2), (3, 1), (2, 3)]:
+                    db.execute("INSERT INTO event_relations VALUES(?,?,'TEST','EXACT',NULL)", (f"event-{a}",f"event-{b}"))
+            self.assertEqual(store.prune()["expired"], 1)
+            with closing(store._connect()) as db, db:
+                plan = db.execute("EXPLAIN QUERY PLAN DELETE FROM events WHERE expires_at < ?", ("2026",)).fetchone()
+                self.assertIn("SEARCH events", plan[3])
+                self.assertEqual([tuple(r) for r in db.execute("SELECT event_id,related_event_id FROM event_relations")],
+                                 [("event-2","event-3")])
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM events").fetchone()[0], 2)
 
     def test_expired_and_size_pressure_events_are_removed(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -78,13 +78,15 @@ class UpdateHistoryTests(unittest.TestCase):
         row = dict(name="labwc", evr="1-1", arch="x86_64", repo_id="fedora")
         with (patch("greyward_security_context.dms_compatibility.constraints", return_value={"labwc":"1-1"}),
               patch.object(update_center.shutil,"which",return_value="/usr/bin/dnf5"),
-              patch.object(update_center,"dnf5_daemon_upgrades",return_value=[row]),
+              patch.object(update_center,"dnf5_daemon_upgrades",return_value=[row,dict(row,name="qt6-qtbase")]),
               patch.object(update_center,"installed_rpm_versions",return_value={}),
               patch.object(update_center,"essential_driver_records",return_value=([],[])) as scan,
               patch.object(update_center,"compatibility_plan",return_value=[]),
               patch.object(update_center,"run_json",return_value=([],None))):
             _, records = update_center.dnf5()
-            self.assertTrue(records[0]["metadata"]["compatibility_hold"])
+            self.assertEqual({r["name"]:r["metadata"]["hold_source"] for r in records},
+                             {"labwc":"DESKTOP","qt6-qtbase":"DNF5"})
+            self.assertTrue(all(r["metadata"]["compatibility_hold"] and not r["update_available"] for r in records))
             self.assertFalse(records[0]["update_available"])
             scan.assert_called_once()
 

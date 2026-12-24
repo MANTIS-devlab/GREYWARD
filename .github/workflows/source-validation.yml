@@ -54,6 +54,7 @@ jobs:
           node --test tauri/frontend/ux-contract.test.mjs
           node --test tauri/frontend/network-rules.test.mjs
           node --test tauri/frontend/behavioral.test.mjs
+          node --test tauri/frontend/privacy-connections.test.mjs
           node --test tauri/frontend/performance-contract.test.mjs
           node --test ../tests/dms-security-cards.test.mjs
 
@@ -78,7 +79,7 @@ jobs:
       - name: Image source tests
         run: >-
           /usr/bin/python3 -m unittest
-          tests.test_image_baseline tests.test_image_offline tests.test_image_stage_text tests.test_image_installer_contract
+          tests.test_image_baseline tests.test_image_offline tests.test_image_payload_sharing tests.test_image_stage_text tests.test_image_installer_contract
           tests.test_software_explore_recovery tests.test_build_host_mailcraft
           tests.test_vlc_desktop tests.test_auth_dbus_sync tests.test_installer_enrollment
           tests.test_office_integration tests.test_office_upstream tests.test_office_channel tests.test_office_automation

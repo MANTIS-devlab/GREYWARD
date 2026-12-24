@@ -17,18 +17,23 @@ test("private folder shortcut reviews a fixed target without trusting a pathname
     app:{querySelectorAll:()=>[]},setStatus(){},loadPage:async()=>{},confirmAction:async()=>false,
     invokeBounded:async(name,params)=>{
       calls.push([name,params]);
-      return name==="review_folder"?{token:"review",folder:"GREYWARD/Private",entries:2}:"CANCELLED";
+      return name==="review_folder"?{token:"review",folder:params.id==="protected"?"Protected Folder":"GREYWARD/Private",entries:2}:"CANCELLED";
     }};
   const part=source.slice(source.indexOf("let lockBusy"),source.indexOf("async function reviewFolder("));
   const review=source.slice(source.indexOf("async function reviewFolder(")).split("\n}")[0]+"\n}";
   vm.runInNewContext(part+review,context);
   const locks={current:true,rows:[],privateFolder:"GREYWARD/Private"};
+  const direct=context.folderLocksMarkup({locks:{...locks,privateFolder:"Protected Folder"}});
+  assert.match(direct,/data-folder-id="protected"/);
+  assert.match(direct,/~\/Protected Folder/);
   const html=context.folderLocksMarkup({locks});
   assert.match(html,/data-folder-action="LOCK" data-folder-id="private"/);
   assert.doesNotMatch(html,/locks.LOCKED/);
   assert.doesNotMatch(context.folderLocksMarkup({locks:{...locks,current:false}}),/GREYWARD|data-folder-action/);
+  await context.reviewFolder({dataset:{folderAction:"LOCK",folderId:"protected"}});
   await context.reviewFolder({dataset:{folderAction:"LOCK",folderId:"private"}});
   assert.deepEqual(JSON.parse(JSON.stringify(calls)),[
+    ["review_folder",{action:"LOCK",id:"protected"}],["finish_folder_review",{token:"review",approve:false}],
     ["review_folder",{action:"LOCK",id:"private"}],["finish_folder_review",{token:"review",approve:false}]]);
 });
 
@@ -159,7 +164,11 @@ test("empty registration metadata cannot produce a Protected badge",()=>{
   const value={coverage:guardEnvelope({protection:{health:"UNKNOWN",effective_profile:null}}),
     envelope:guardEnvelope({resources:[],policy_revision:1})};
   const rendered=context.guardInventoryMarkup(value,"resources");
-  assert.match(rendered,/guard\.health\.UNKNOWN/);assert.match(rendered,/guard\.empty\.readOnly/);
+  assert.match(rendered,/guard\.health\.UNKNOWN/);assert.match(rendered,/guard\.accessUnknown/);
+  assert.doesNotMatch(rendered,/guard\.empty\.readOnly|guard\.noGrants/);
+  const known = context.guardInventoryMarkup({...value, grants:{policy_revision:1,grants:[],capabilities:{policy_changes:false}}},"resources");
+  assert.match(known,/guard\.empty\.readOnly/);
+  assert.doesNotMatch(known,/guard\.accessUnknown|guard-register-form/);
   assert.doesNotMatch(rendered,/PROTECTED|data-.*allow/);
 });
 
@@ -368,10 +377,20 @@ test("keeps accepted limitations visible without implying active protection", ()
   const french = i18nFor("fr-FR");
   assert.equal(english.t("design.posture.protected"), "Protected");
   assert.equal(french.t("design.posture.protected"), "Protégé");
-  assert.equal(english.t("overview.posture.protected.message"), "Verified protections are active. Accepted limitations remain in System security.");
-  assert.equal(french.t("overview.posture.protected.message"), "Les protections vérifiées sont actives. Les limites acceptées restent visibles dans Sécurité système.");
+  assert.match(english.t("overview.posture.protected.message"), /Verified protections are active.*System security.*any accepted limitations/);
+  assert.match(french.t("overview.posture.protected.message"), /protections vérifiées sont actives.*Sécurité système.*éventuelles limites acceptées/);
   assert.doesNotMatch(english.t("overview.posture.protected.message"), /ignored|exception|deviation/i);
   assert.doesNotMatch(french.t("overview.posture.protected.message"), /ignor|exception|déviation/i);
+});
+
+test("interrupted updates keep the operation warning in both languages", () => {
+  for (const locale of ["en-US", "fr-FR"]) {
+    const t = i18nFor(locale).t;
+    const c = {t,copy:t,currentPage:"updates",pageName:String,pageHeader:()=>"",errorState:(_,detail)=>detail};
+    vm.runInNewContext(source.slice(source.indexOf("function pageFailure("),source.indexOf("function provenanceSummary(")),c);
+    const message = t("updates.readbackLost");
+    assert.equal(c.pageFailure(null, message), message);
+  }
 });
 
 test("keeps startup, DNS, and Network Protection product copy in the semantic catalog", () => {
@@ -408,11 +427,9 @@ test("uses a narrow delta API for live activity without a full-page poll rerende
 });
 
 test("pauses background polling while the Tauri window is hidden", () => {
-  assert.match(source, /function stopNavigationPolling/);
-  assert.match(source, /function startNavigationPolling/);
   assert.match(source, /function handleVisibilityChange/);
   assert.match(source, /document\.addEventListener\("visibilitychange", handleVisibilityChange\)/);
-  assert.match(source, /if \(document\.hidden \|\| navigationRequestBusy/);
+  assert.match(source, /if \(document\.hidden\) \{/);
   assert.match(source, /stopFileSecurityPolling\(\)/);
 });
 
@@ -618,7 +635,7 @@ test("does not claim network protection when freshness, DNS, or firewall zone is
   assert.match(source, /healthFreshness = String\(opensnitch\.health\?\.freshness/);
   assert.match(source, /healthFreshness === "STALE"/);
   assert.match(source, /opensnitchDegraded = linkState === "DEGRADED"/);
-  assert.match(source, /!\["SECUREPROVIDER", "VPNOWNED"\]\.includes\(dnsState\)/);
+  assert.match(source, /!\["SecureProvider", "VPNOwned"\]\.includes\(dnsState\)/);
   assert.match(source, /firewallZone = String\(firewalld\.zone/);
   assert.match(source, /firewallState !== "AVAILABLE"[\s\S]*\.includes\(firewallZone\)/);
   assert.match(source, /network\.protection\.detail\.dnsDegraded/);
@@ -780,7 +797,7 @@ test("packages deliberate Security Center deep-link destinations", () => {
   assert.match(route, /exit 64/);
   assert.match(rust, /const SECURITY_CENTER_ROUTES: &\[&str\]/);
   assert.match(rust, /SECURITY_CENTER_ROUTES\.contains\(&value\.as_str\(\)\)/);
-  assert.match(rust, /app\.emit\("security-navigation", &value\)/);
+  assert.match(rust, /app\.emit\("security-navigation", \(\)\)/);
 });
 
 test("keeps live and historical observations dense while retaining identity cues", () => {
@@ -1424,7 +1441,12 @@ test("recovery queue shows real pending work without inventing an idle checklist
 
 test("file review keeps missing sources unresolved and allows review copies to be scanned again", () => {
   const context = {copy: String, esc: String, icon: () => "", status: String, stateLabel: String, localizedTime: String, pageHeader: () => "", actionButton: (a,b,c,attrs) => `<button ${attrs}>${a}</button>`, emptyState: (a) => a, technicalDisclosure: (title,count,body) => `<details><summary>${title}</summary>${body}</details>`, fileSecurityState: {feedback: ""}, fileSecurityOperationMarkup: () => "ACTIVE_SCAN", activityMarkup: () => ""};
-  vm.runInNewContext(source.slice(source.indexOf("function filesMarkup("), source.indexOf("function privacyMarkup(")), context);
+  context.i18n = {locale:"en"};
+  vm.runInNewContext(source.slice(source.indexOf("function formatDefinitionAge("), source.indexOf("function privacyMarkup(")), context);
+  assert.match(context.formatDefinitionAge(20), /^20\s*s/);
+  assert.match(context.formatDefinitionAge(61), /^1\s*min/);
+  context.i18n.locale = "fr";
+  assert.match(context.formatDefinitionAge(90000), /^1\s*j\s+1\s*h/);
   const data = {state: "AVAILABLE", clamav: {status: "CURRENT", engine_version: "1"}, detections: [{state: "DELETED", detection_name: "Old deleted", detection_id: "old"}, {state: "DETECTED", detection_name: "Unresolved", detection_id: "pending"}, {state: "QUARANTINED", detection_name: "Contained", detection_id: "contained"}]};
   const html = context.filesMarkup({...data, administrator:true});
   const ordinary = context.filesMarkup({...data, administrator:false});
@@ -1551,7 +1573,8 @@ test("privacy IPC dispatch runs off the window thread without changing the typed
 
 test("page collection is dispatched off the window thread", () => {
   const rust = readFileSync(new URL("../src-tauri/src/lib.rs", import.meta.url), "utf8");
-  for (const name of ["get_overview", "get_evidence", "get_filesecurity", "get_devices", "get_applications", "get_updates", "get_network_protection", "get_network_activity", "get_threat_protection", "get_secure_dns", "get_security_center_digest"]) {
+  for (const name of ["get_overview", "get_evidence", "get_filesecurity", "get_devices", "get_applications", "get_updates", "get_network_protection", "get_network_activity", "get_threat_protection", "get_secure_dns", "get_security_center_digest",
+    "get_network_history", "query_telemetry", "get_related_telemetry", "get_file_context", "get_file_security_scan_status", "get_provenance"]) {
     assert.ok(rust.replace(/\r\n/g, "\n").includes(`#[tauri::command(async)]\nfn ${name}(`), name);
   }
 });
@@ -1607,6 +1630,8 @@ test("network observation identifies unavailable evidence and keeps real zeroes 
   state.state = "OPERATING";
   assert.match(context.networkActivityRowsMarkup(), /No recent connections/);
   assert.match(context.networkActivitySummaryMarkup(), /<strong>5<\/strong>/);
+  state.summary = {total:5, allowed:5, blocked:1, unknown:0};
+  assert.match(context.networkActivityRowsMarkup(), /Unavailable/);
 });
 
 test("changing the network risk order keeps the current history page and filters", () => {
@@ -1729,6 +1754,7 @@ test("paused observations cannot present a live health claim or hide the loss of
   state.state="OPERATING";
   state.summary={total:10,blocked:8,allowed:6,unknown:0};
   assert.match(c.networkActivitySummaryMarkup(),/data-state="UNAVAILABLE"/);
+  assert.match(c.networkActivityStatusText(),/Unavailable/i);
 });
 
 test("firmware reviews require device, release and explicit safety requirements", () => {

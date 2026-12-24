@@ -12,7 +12,12 @@ DAY = 86400
 # Options used by the desktop and unattended updater, plus common manual flags.
 FLAGS = {"-y", "--assumeyes", "--offline", "--refresh", "--security",
          "--best", "--no-best", "--quiet", "-q"}
-DESKTOP = {"dms-greeter", "labwc", "quickshell", "uwsm"}
+# Keep the recognised release profiles here: the posture reader executes
+# this file with python3 -I, and history survives a desktop migration.
+NAMES = frozenset(("dms-greeter", "labwc", "quickshell", "uwsm"))
+DUX_NAMES = NAMES | {"qt6-qtbase", "qt6-qtbase-gui", "qt6-qtdeclarative",
+                     "qt6-qtwayland", "qt6-qtshadertools"}
+DESKTOP_PROFILES = (NAMES, DUX_NAMES)
 
 
 def system_upgrade(command):
@@ -25,10 +30,15 @@ def system_upgrade(command):
     if not args or args[0] not in {"dnf", "dnf5", "/usr/bin/dnf", "/usr/bin/dnf5"}:
         return False
     operation = []
+    excluded = False
     for arg in args[1:]:
         if arg in FLAGS or arg.startswith(("--comment=", "--setopt=timeout=", "--setopt=retries=")):
             continue
-        if arg.startswith("--exclude=") and set(arg[10:].split(",")) <= DESKTOP:
+        if arg.startswith("--exclude="):
+            names = arg[10:].split(",")
+            if excluded or len(set(names)) != len(names) or set(names) not in DESKTOP_PROFILES:
+                return False
+            excluded = True
             continue
         operation.append(arg)
     if operation[:4] == ["do", "--action=upgrade", "*", "--action=install"]:

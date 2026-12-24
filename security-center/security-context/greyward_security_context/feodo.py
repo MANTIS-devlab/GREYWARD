@@ -133,7 +133,7 @@ def normalize_feed(payload: Any) -> list[dict[str, Any]]:
 def fetch_feed() -> bytes:
     request = urllib.request.Request(
         FEODO_URL,
-        headers={"Accept": "application/json", "User-Agent": "GREYWARD-Feodo-Updater/1"},
+        headers={"Accept": "application/json", "User-Agent": "Threat-Feed-Client/1"},
     )
     with urllib.request.urlopen(request, timeout=FETCH_TIMEOUT_SECONDS) as response:
         if response.status != 200 or not response.geturl().startswith("https://"):

@@ -1,6 +1,6 @@
 Name: greyward-session
 Version: 0.1.0
-Release: 55%{?dist}
+Release: 55.1%{?dist}
 Summary: GREYWARD static desktop session policy and factory defaults
 License: GPL-3.0-only
 BuildArch: noarch
@@ -149,6 +149,9 @@ fi
 /usr/share/greyward/dms/greyward-obsidian.json
 
 %changelog
+* Mon Dec 21 2026 MANTIS SYSTEMS - 0.1.0-55.1
+- Disable development file watching in the packaged greeter process only.
+
 * Wed Dec 16 2026 MANTIS SYSTEMS - 0.1.0-55
 - Begin bounded Nouveau redetection immediately on authorized hub return.
 

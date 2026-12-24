@@ -1,6 +1,6 @@
 Name: greyward-dms-qualification
 Version: 2.2.1
-Release: 1%{?dist}
+Release: 2%{?dist}
 Summary: Inert GREYWARD 0.6.2 shell for offline qualification
 License: GPL-3.0-only AND MIT
 Source0: payload.tar

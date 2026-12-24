@@ -42,6 +42,13 @@
     "comment": ""
   },
   {
+    "term": "Awaiting face authentication",
+    "translation": "",
+    "context": "",
+    "reference": "",
+    "comment": ""
+  },
+  {
     "term": "Awaiting fingerprint authentication",
     "translation": "",
     "context": "",
@@ -72,8 +79,15 @@
   {
     "term": "Change username",
     "translation": "",
-    "context": "greeter action to correct a manually entered username",
-    "reference": "Modules/Greetd/GreeterContent.qml:1341",
+    "context": "",
+    "reference": "",
+    "comment": ""
+  },
+  {
+    "term": "Choose an available desktop session",
+    "translation": "",
+    "context": "",
+    "reference": "",
     "comment": ""
   },
   {
@@ -92,6 +106,13 @@
   },
   {
     "term": "Password...",
+    "translation": "",
+    "context": "",
+    "reference": "",
+    "comment": ""
+  },
+  {
+    "term": "Select a session",
     "translation": "",
     "context": "",
     "reference": "",

@@ -8,6 +8,18 @@ owns updates and desktop integration through its RPMs. The retained upstream
 binary supplies verified desktop metadata and notices; the manifest records
 its asset digest and build commit separately from the source tag.
 
+Release 16 adds [Lock with GREYWARD](../../docs/architecture/FILE_MANAGER_DESKTOP.md#lock-a-folder-in-strata)
+to the single-folder menu. The protected-folders patch includes the
+menu, descriptor and review tests alongside the native unlock flow.
+
+Run the focused Rust tests in the patched source tree with the RPM build
+environment. The two test features are only for the test binary.
+
+```sh
+cargo test --release --frozen --offline --jobs 3 -p strata-app \
+  --features qa,test-support --lib -- open_failed::greyward menus::tests::greyward_lock
+```
+
 Release 3 uses the GREYWARD Labwc palette for Strata's Rune window controls.
 Minimize is blue, maximize and restore are green, and close is red. The
 window buttons retain their keyboard actions and accessibility labels.

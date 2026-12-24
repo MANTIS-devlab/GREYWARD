@@ -30,6 +30,20 @@ class WindowTests(unittest.TestCase):
             self.assertTrue(rows[0]["metadata"]["compatibility_hold"])
             self.assertFalse(rows[0]["update_available"])
 
+    def test_all_supported_desktop_profiles_survive_switching_release(self):
+        from greyward_security_context import dms_compatibility as policy
+        for profile in (policy.NAMES, policy.DUX_NAMES):
+            with patch.object(policy, "constraints", return_value=dict.fromkeys(profile, "1")):
+                options = policy.dnf_options()
+            for verb in ("upgrade", 'do --action=upgrade "*" --action=install driver'):
+                tx = dict(TX, command_line=f"dnf5 {verb} --offline {options[0]} --setopt=retries=2")
+                for elapsed, state in ((86399, "QUIET"), (86400, "NOTIFY"), (259200, "REVIEW")):
+                    self.assertEqual(clock.classify([tx], NOW + elapsed), state)
+        for arg in ("qt6-qtbase", "quickshell", "kernel*", "labwc,labwc"):
+            self.assertFalse(clock.system_upgrade(f"dnf5 upgrade --exclude={arg}"))
+            self.assertFalse(clock.system_upgrade(f"{CMD} --exclude={arg}"))
+        self.assertFalse(clock.system_upgrade(f"{CMD} {options[0]}"))
+
     def test_deadlines_and_local_updates(self):
         for elapsed, expected in [(0, "QUIET"), (86399, "QUIET"), (86400, "NOTIFY"),
                                   (259199, "NOTIFY"), (259200, "REVIEW")]:

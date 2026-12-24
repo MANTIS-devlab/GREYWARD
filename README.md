@@ -17,14 +17,14 @@ GREYWARD is an independent Linux distribution built on Fedora 45. It brings appl
 
 **GREYWARD Security Center** brings an application’s permissions and observed behavior together. You can trace network connections back to the processes that made them, review related file detections and restrict access from the same interface.
 
-**[GREYWARD 0.6.2 Cicada](docs/patch-notes/0.6.2-cicada.md)** is now on `main`. It brings DMS 2.2.1 to the desktop, keeps protected sign-in separate and puts more file and incident controls in reach from the taskbar.
+**[New in GREYWARD 0.6.3 Cicada](docs/patch-notes/0.6.3-cicada.md)** · Lock a folder from Strata Files, review blocked connections from the taskbar and see which system services contact the internet. The offline installer is nearly 10% smaller and keeps the full application suite.
 
 <p align="center">
-  <a href="https://drive.proton.me/urls/VTQMS62K7G#uAR0SyiJuZwe"><img alt="Download GREYWARD 0.6.0 Cicada" src="https://img.shields.io/badge/Download-0.6.0%20Cicada-C9CCD1?style=for-the-badge&labelColor=24262A"></a>
+  <a href="https://drive.proton.me/urls/VTQMS62K7G#uAR0SyiJuZwe"><img alt="Download GREYWARD 0.6.3 Cicada" src="https://img.shields.io/badge/Download-0.6.3%20Cicada-C9CCD1?style=for-the-badge&labelColor=24262A"></a>
 </p>
 
-<p align="center"><sub>Available download · 0.6.0 Cicada · x86_64 offline installer · 5.53 GiB · Proton Drive</sub><br>
-  <sub><a href="docs/patch-notes/0.6.0-cicada.md">SHA-256 and release notes</a> · <a href="#legacy-downloads">Legacy versions on SourceForge</a></sub></p>
+<p align="center"><sub>Proton Drive folder · GREYWARD - 0.6.3-cicada · x86_64 offline installer · 5.04 GiB</sub><br>
+  <sub><a href="docs/patch-notes/0.6.3-cicada.md">SHA-256 and release notes</a> · <a href="#legacy-downloads">Legacy versions on SourceForge</a></sub></p>
 
 <p align="center">
   <a href="#try-it-in-a-vm">Try it in a VM</a> ·
@@ -40,11 +40,13 @@ GREYWARD is an independent Linux distribution built on Fedora 45. It brings appl
 
 The desktop pairs **Labwc** with **DankMaterialShell**. The bottom bar keeps the clock, workspaces and security controls where you expect them. Camera and microphone notifications are on by default.
 
-In 0.6.2, GREYWARD gives you time to read a warning. A card that needs a decision stays open until you dismiss it or the event clears. You can review a suspicious process or confirm a file action from the card. Dismissing an alert leaves the event in Security History and grants no permission.
+A security card that needs a decision stays open until you dismiss it or the event clears. You can review a suspicious process or confirm a file action from the card. Dismissing an alert leaves the event in Security History and grants no permission.
 
-In **Strata Files**, malware scan results appear alongside file properties. The file manager can also create copies of supported images and PDFs with metadata removed, leaving the originals intact.
+In **Strata Files**, right-click a personal folder and choose **Lock with GREYWARD**. Double-click a locked folder to authenticate and reopen it. Each new account starts with a private `~/Protected Folder`. You decide when to lock it.
 
-**GREYWARD Office** includes Writer, Sheets, Slides and PDF. All four work offline and receive updates through a signed package channel. The desktop also ships with Brave, MailCraft, VLC and Proton VPN, with additional Flatpak applications available through Bazaar.
+Strata also shows scan results in file properties and can save a copy of a supported image or PDF with metadata removed.
+
+**GREYWARD Office** includes Writer, Sheets, Slides and PDF. All four work offline and receive updates through a [signed package channel](https://github.com/MANTIS-devlab/GREYWARD-office-updates). The desktop also ships with Brave, MailCraft, VLC and Proton VPN, with additional Flatpak applications available through Bazaar.
 
 ![Security Center showing live network connections by application alongside Strata Files](docs/assets/gen2/network-activity.png)
 
@@ -86,6 +88,8 @@ Local behavioral analysis looks for suspicious patterns in how programs start, w
 
 **Incident review** explains why GREYWARD flagged a process. For eligible incidents, you can scan the executable or approve a **15-minute block** on new outbound connections. You can lift the block at any time.
 
+When a connection is blocked, the notification identifies the application and destination. You can keep the block or review an eligible exception for that destination and port. The exception requires administrator approval and expires after 15 minutes. [How blocked ports are handled](docs/security-context/OPENSNITCH.md#reviewing-blocked-ports)
+
 Ordinary outbound traffic is allowed by default. Security Center provides per-application rules, incoming firewall controls and DNS settings. Optional **Feodo Tracker** integration blocks connections to known malware command-and-control servers by matching both IP address and port.
 
 <details>
@@ -115,6 +119,8 @@ A folder lock restricts future access. It cannot revoke existing copies or memor
 
 **USB authorization** shows the functions each device advertises before approval. Access can be limited to a single connection or saved as a rule for an eligible device.
 
+**Privacy & data** shows which system features make external requests and why. You can choose a city for weather without sharing your location. [Privacy controls](docs/security-center/PRIVACY.md#system-connections)
+
 [File security](docs/security-center/FILE_SECURITY.md) · [Device approval](docs/security-center/USB_APPROVAL.md) · [Privacy indicators](docs/security-context/LIVE_PRIVACY_CAPSULE.md)
 
 ### Updates and recovery
@@ -133,9 +139,9 @@ Security Center runs without root privileges. Its Rust backend evaluates local o
 
 ## Try it in a VM
 
-[Download GREYWARD 0.6.0 Cicada and its checksum from Proton Drive](https://drive.proton.me/urls/VTQMS62K7G#uAR0SyiJuZwe). This offline installer predates the [0.6.2 source update](docs/patch-notes/0.6.2-cicada.md).
+[Open Proton Drive](https://drive.proton.me/urls/VTQMS62K7G#uAR0SyiJuZwe) and choose **GREYWARD - 0.6.3-cicada**. Download `GREYWARD-0.6.3-cicada-x86_64.iso` and its `.sha256` file. [Release notes and package changes](docs/patch-notes/0.6.3-cicada.md)
 
-**Tested VM configuration** · QEMU/KVM · UEFI · 6 vCPUs · 4.5 GiB RAM · 40 GiB blank disk
+**Tested VM configuration** · QEMU/KVM · UEFI · 6 vCPUs · 4 GiB RAM · 40 GiB blank disk
 
 <details>
 <summary>Verify the ISO on Linux or Windows</summary>
@@ -145,19 +151,19 @@ Compare the result with the SHA-256 below before booting the image.
 **Linux**
 
 ```sh
-sha256sum GREYWARD-0.6.0-cicada-x86_64.iso
+sha256sum GREYWARD-0.6.3-cicada-x86_64.iso
 ```
 
 **Windows PowerShell**
 
 ```powershell
-Get-FileHash .\GREYWARD-0.6.0-cicada-x86_64.iso -Algorithm SHA256
+Get-FileHash .\GREYWARD-0.6.3-cicada-x86_64.iso -Algorithm SHA256
 ```
 
 **Expected SHA-256**
 
 ```text
-c0e3b341bf828ba6da120e3e9bba4eb591d8efe586a0b7c7fd2a92a7b2ccefd7
+d2b58ce33ddbe6cf5c12e436821ebcdb75ee0df9672f2b6574c4ef5d890a7c62
 ```
 
 </details>
@@ -172,6 +178,8 @@ c0e3b341bf828ba6da120e3e9bba4eb591d8efe586a0b7c7fd2a92a7b2ccefd7
 </p>
 
 ## Legacy downloads
+
+[Earlier Cicada installers](https://drive.proton.me/urls/VTQMS62K7G#uAR0SyiJuZwe) · [0.6.2 notes](docs/patch-notes/0.6.2-cicada.md) · [0.6.0 notes](docs/patch-notes/0.6.0-cicada.md)
 
 <details>
 <summary>Previous GREYWARD releases on SourceForge</summary>
@@ -188,11 +196,11 @@ c0e3b341bf828ba6da120e3e9bba4eb591d8efe586a0b7c7fd2a92a7b2ccefd7
 
 ## Project status
 
-**Cicada is a prerelease.** The first 0.6.2 image reached the protected desktop after an offline encrypted installation and a cold boot in QEMU/KVM. The revised image reached the keyboard chooser in Hyper-V with Secure Boot enabled. See the [0.6.2 test record](docs/patch-notes/0.6.2-cicada.md#validation-and-limits) for the remaining checks.
+**Cicada is a prerelease.** We installed 0.6.3 offline on a blank UEFI virtual machine, unlocked the encrypted disk and signed in again after a cold boot. [See the test results and remaining checks](docs/patch-notes/0.6.3-cicada.md#validation-and-limits) before installing on hardware.
 
 Application isolation is opt-in. Screen sharing is restricted in the protected session, and managed DNS cannot cover every encrypted resolver. GREYWARD has not undergone an independent security audit.
 
-[0.6.0 installer validation](docs/patch-notes/0.6.0-cicada.md#validation-and-limits) · [Hardware testing guide](docs/contributing/HARDWARE_TESTING.md) · [Threat model](docs/security/THREAT_MODEL.md)
+[0.6.3 installer validation](docs/patch-notes/0.6.3-cicada.md#validation-and-limits) · [Hardware testing guide](docs/contributing/HARDWARE_TESTING.md) · [Threat model](docs/security/THREAT_MODEL.md)
 
 ## Contributing
 

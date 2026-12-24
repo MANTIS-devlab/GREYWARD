@@ -1,0 +1,316 @@
+--- a/core/internal/geolocation/client.go
++++ b/core/internal/geolocation/client.go
+@@ -1,12 +1,62 @@
+ package geolocation
+ 
+-import "github.com/duxlabs-dev/dux-shell/core/internal/log"
++import (
++	"errors"
++	"sync"
+ 
+-func NewClient() Client {
+-	geoclueClient, err := newGeoClueClient()
++	"github.com/duxlabs-dev/dux-shell/core/internal/log"
++)
++
++// Only the location manager subscribes. Theme and gamma may read an
++// already requested fix, but must never trigger a lookup themselves.
++type demandClient struct {
++	mu     sync.Mutex
++	client *GeoClueClient
++	closed bool
++}
++
++func NewClient() Client { return &demandClient{} }
++
++func (c *demandClient) GetLocation() (Location, error) {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	if c.client == nil {
++		return Location{}, errors.New("no active location request")
++	}
++	return c.client.GetLocation()
++}
++
++func (c *demandClient) Subscribe(id string) chan Location {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	if c.closed || c.client != nil {
++		return nil
++	}
++	client, err := newGeoClueClient()
+ 	if err != nil {
+ 		log.Warnf("GeoClue2 unavailable: %v", err)
+-		return newIpClient()
++		return nil
+ 	}
+-	return geoclueClient
++	c.client = client
++	return client.Subscribe(id)
+ }
++
++func (c *demandClient) release() {
++	if c.client != nil {
++		c.client.Close()
++		c.client = nil
++	}
++}
++
++func (c *demandClient) Unsubscribe(id string) {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	c.release()
++}
++
++func (c *demandClient) Close() {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	c.closed = true
++	c.release()
++}
+--- a/core/internal/geolocation/client_geoclue.go
++++ b/core/internal/geolocation/client_geoclue.go
+@@ -47,7 +47,7 @@
+ }
+ 
+ func newGeoClueClient() (*GeoClueClient, error) {
+-	dbusConn, err := dbus.SystemBus()
++	dbusConn, err := dbus.ConnectSystemBus()
+ 	if err != nil {
+ 		return nil, fmt.Errorf("system bus connection failed: %w", err)
+ 	}
+@@ -64,10 +64,12 @@
+ 	}
+ 
+ 	if err := c.setupClient(); err != nil {
++		dbusConn.Close()
+ 		return nil, err
+ 	}
+ 
+ 	if err := c.startSignalPump(); err != nil {
++		dbusConn.Close()
+ 		return nil, err
+ 	}
+ 
+@@ -79,10 +81,8 @@
+ 
+ 	c.sigWG.Wait()
+ 
+-	if c.signals != nil {
+-		c.dbusConn.RemoveSignal(c.signals)
+-		close(c.signals)
+-	}
++	// This private connection owns the signal channel and closes it once.
++	c.dbusConn.Close()
+ 
+ 	c.subscribers.Range(func(key string, ch chan Location) bool {
+ 		close(ch)
+--- a/core/internal/server/location/types.go
++++ b/core/internal/server/location/types.go
+@@ -17,7 +17,7 @@
+ 	stateMutex sync.RWMutex
+ 
+ 	client    geolocation.Client
+-	startOnce sync.Once
++	demand    chan struct{}
+ 
+ 	stopChan chan struct{}
+ 	sigWG    sync.WaitGroup
+--- a/core/internal/server/location/manager.go
++++ b/core/internal/server/location/manager.go
+@@ -4,13 +4,13 @@
+ 	"time"
+ 
+ 	"github.com/duxlabs-dev/dux-shell/core/internal/geolocation"
+-	"github.com/duxlabs-dev/dux-shell/core/internal/log"
+ 	"github.com/duxlabs-dev/dux-shell/core/internal/server/pubsub"
+ )
+ 
+ func NewManager(client geolocation.Client) (*Manager, error) {
+ 	m := &Manager{
+ 		client:   client,
++		demand:   make(chan struct{}, 1),
+ 		dirty:    make(chan struct{}),
+ 		stopChan: make(chan struct{}),
+ 		state:    &State{},
+@@ -18,24 +18,9 @@
+ 
+ 	m.notifierWg.Add(1)
+ 	go m.notifier()
++	m.sigWG.Go(m.watch)
+ 
+ 	return m, nil
+-}
+-
+-// The geolocation client may fetch IP location on first use, so nothing
+-// touches it until a consumer actually asks for location data.
+-func (m *Manager) ensureStarted() {
+-	m.startOnce.Do(func() {
+-		go func() {
+-			currLocation, err := m.client.GetLocation()
+-			if err != nil {
+-				log.Warnf("Failed to get initial location: %v", err)
+-			} else {
+-				m.handleLocationChange(currLocation)
+-			}
+-			m.startSignalPump()
+-		}()
+-	})
+ }
+ 
+ func (m *Manager) Close() {
+@@ -48,33 +33,56 @@
+ }
+ 
+ func (m *Manager) Subscribe(id string) chan State {
+-	m.ensureStarted()
+-	return m.subscribers.Subscribe(id)
++	ch := m.subscribers.Subscribe(id)
++	m.changed()
++	return ch
+ }
+ 
+ func (m *Manager) Unsubscribe(id string, ch chan State) {
+ 	m.subscribers.Unsubscribe(id, ch)
++	m.changed()
+ }
+ 
+-func (m *Manager) startSignalPump() {
+-	m.sigWG.Go(func() {
++func (m *Manager) changed() {
++	select {
++	case m.demand <- struct{}{}:
++	default:
++	}
++}
+ 
+-		subscription := m.client.Subscribe("locationManager")
+-		defer m.client.Unsubscribe("locationManager")
+-
+-		for {
+-			select {
+-			case <-m.stopChan:
+-				return
+-			case location, ok := <-subscription:
+-				if !ok {
+-					return
++// A single worker owns the provider lifetime. Coalesce overlapping
++// subscriptions across monitors and release the fix on last disconnect.
++func (m *Manager) watch() {
++	var updates chan geolocation.Location
++	stop := func() {
++		if updates != nil {
++			m.client.Unsubscribe("locationManager")
++			updates = nil
++		}
++		m.handleLocationChange(geolocation.Location{})
++	}
++	defer stop()
++	for {
++		select {
++		case <-m.stopChan:
++			return
++		case <-m.demand:
++			if m.subscribers.Len() == 0 {
++				stop()
++			} else if updates == nil {
++				updates = m.client.Subscribe("locationManager")
++				if loc, err := m.client.GetLocation(); err == nil {
++					m.handleLocationChange(loc)
+ 				}
+-
+-				m.handleLocationChange(location)
++			}
++		case loc, ok := <-updates:
++			if !ok {
++				stop()
++			} else if m.subscribers.Len() > 0 {
++				m.handleLocationChange(loc)
+ 			}
+ 		}
+-	})
++	}
+ }
+ 
+ func (m *Manager) handleLocationChange(location geolocation.Location) {
+@@ -95,7 +103,6 @@
+ }
+ 
+ func (m *Manager) GetState() State {
+-	m.ensureStarted()
+ 	m.stateMutex.RLock()
+ 	defer m.stateMutex.RUnlock()
+ 	if m.state == nil {
+--- a/core/internal/server/server.go
++++ b/core/internal/server/server.go
+@@ -949,7 +949,7 @@
+ 		}, mgr.GetState)
+ 	}
+ 
+-	if shouldSubscribe("location") && locationManager != nil {
++	if slices.Contains(services, "location") && locationManager != nil {
+ 		mgr := locationManager
+ 		id := clientID + "-location"
+ 		source := mgr.Subscribe(id)
+--- a/quickshell/Services/DMSService.qml
++++ b/quickshell/Services/DMSService.qml
+@@ -241,7 +241,7 @@
+     }
+ 
+     // The server leaves these out of "all", so they must be named.
+-    readonly property var explicitSubscriptions: ["mpris.command", "firewall"]
++    readonly property var explicitSubscriptions: ["mpris.command", "firewall", "location"]
+ 
+     function addSubscription(service) {
+         if (activeSubscriptions.includes(service))
+@@ -253,7 +253,7 @@
+ 
+     function removeSubscription(service) {
+         if (activeSubscriptions.includes("all") && !explicitSubscriptions.includes(service)) {
+-            const allServices = ["network", "loginctl", "freedesktop", "gamma", "bluetooth", "brightness", "browser", "location"];
++            const allServices = ["network", "loginctl", "freedesktop", "gamma", "bluetooth", "brightness", "browser"];
+             const filtered = allServices.filter(s => s !== service);
+             subscribe(filtered);
+         } else {
+--- a/quickshell/Services/LocationService.qml
++++ b/quickshell/Services/LocationService.qml
+@@ -18,11 +18,17 @@
+ 
+     signal locationChanged(var data)
+ 
++    property int requestGeneration: 0
++
+     onWantsLocationChanged: {
++        requestGeneration++;
+         if (wantsLocation) {
+             ensureSubscription();
+-        } else if (DMSService.activeSubscriptions.includes("location")) {
+-            DMSService.removeSubscription("location");
++        } else {
++            root.latitude = 0;
++            root.longitude = 0;
++            if (DMSService.activeSubscriptions.includes("location"))
++                DMSService.removeSubscription("location");
+         }
+     }
+ 
+@@ -52,8 +58,6 @@
+             return;
+         if (DMSService.activeSubscriptions.includes("location"))
+             return;
+-        if (DMSService.activeSubscriptions.includes("all"))
+-            return;
+ 
+         DMSService.addSubscription("location");
+         if (!valid)
+@@ -77,8 +81,9 @@
+         if (!locationAvailable)
+             return;
+ 
++        const generation = root.requestGeneration;
+         DMSService.sendRequest("location.getState", null, response => {
+-            if (response.result)
++            if (root.wantsLocation && generation === root.requestGeneration && response.result)
+                 handleStateUpdate(response.result);
+         });
+     }

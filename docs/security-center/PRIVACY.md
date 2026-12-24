@@ -110,6 +110,68 @@ local state only. A refresh is a separate visible action that states the owner,
 destination category, expected download, and that results may change. V0 does
 not implement package or firmware application.
 
+## System connections
+
+The ordinary DMS 2.2.1 desktop opens GeoClue only for an explicit location
+subscription. Reading state or subscribing to all services does not open it.
+The normal weather consumer requires both weather and automatic location.
+Selecting a city manually avoids that subscription. Last unsubscribe releases
+the private D-Bus connection and clears the location manager fix. Solar theme
+and night-light consumers can read an existing fix, but must not silently start
+positioning. Check manual schedules and automatic mode during desktop review.
+Other applications can still use the OS location service. This does not change
+protected authentication, the GREYWARD IP widget or a VPN.
+
+The metadata manifest covers common services, not every installed application.
+The Security Context method `GetPrivacyConnections` returns the last matching
+local firewall decision per category within 30 minutes from up to 4096 records.
+No new resolver calls, new background monitor or persistent destination log.
+A shared host does not identify a package. A decision does not prove a transfer.
+Observation can be partial, stale or absent. The IPv6 indicator checks for a
+preferred temporary address on the link named by the current DNS snapshot.
+NetworkManager defaults Ethernet and Wi-Fi to prefer temporary IPv6 addresses
+when no explicit profile or higher-priority override applies. Existing profiles
+are never rewritten or forced down. Temporary addresses do not hide the prefix.
+
+Pausing country downloads affects all users and requires fresh authorization
+on the unlocked local seat. Only the dedicated DB-IP updater is gated by a
+systemd condition. The marker lives in the existing protected resolver state
+directory and is independent of DNS policy and its recovery copy. Active jobs
+can finish. Resume permits the next scheduled check. Existing databases and
+the network filter stay in place. The setting does not remove other databases
+or clear history. Verify authorization, readback and the next scheduled job on
+upgrade, including any local D-Bus or polkit configuration overrides.
+
+Threat feeds, country database and MailCraft requests use functional client
+names. Endpoints, timestamps, distribution repository paths and IP addresses
+can still identify deployments. A legacy standalone MailCraft refresher is
+not updated by changing the signed repository publisher.
+
+### Optional controls
+
+Use the installer boot parameter `greyward.neutral-hostname=1` for a random
+persistent pc-xxxxxxxx hostname when the installer name is still greyward.
+The setting affects the installed host only, not installer traffic.
+
+The following commands are available in Administration. Use `show` to check
+the staged files or `off` to remove matching files only. Reboot normally to
+activate or undo changes. Do not reload firewalld during a remote session.
+
+- `greyward-privacy-options discovery on` stages host mDNS restrictions for
+  public, external, dmz, block, drop, work, FedoraServer, FedoraWorkstation and
+  nm-shared. Home, internal, trusted, custom zones and forwarded traffic retain
+  their policies. This can prevent printer discovery. It does not filter other
+  protocols such as SSDP or Bluetooth.
+- `greyward-privacy-options spread on` widens the random delays on the Feodo,
+  country and legacy MailCraft timers to 3, 45 and 12 minutes respectively.
+  The timer periods do not change. Check feed age during qualification.
+- `greyward-privacy-options vpn proton0 --seconds 60` samples established
+  public TCP sockets every half second by local interface address. Start before
+  connecting and reconnect while it runs. The tool sends no traffic, writes
+  no log and reports no addresses. An outside source may belong to the VPN
+  itself. Short connections, DNS, UDP and actual egress are not established
+  by this check. Validate the kill switch separately with controlled traffic.
+
 ## Logging
 
 Logs use stable event IDs and safe reason codes. They may contain backend name,

@@ -41,19 +41,6 @@ Item {
         return Math.min(maxExpandedHeight, userListFullHeight + manualEntryBlockHeight + autoLoginBlockHeight);
     }
 
-    function encodeFileUrl(path) {
-        if (!path)
-            return "";
-        return "file://" + path.split("/").map(s => encodeURIComponent(s)).join("/");
-    }
-
-    function profileImageSource(username) {
-        const path = GreeterUsersService.profileImagePath(username);
-        if (path)
-            return encodeFileUrl(path);
-        return "";
-    }
-
     implicitHeight: expanded ? expandedContentHeight : collapsedBarHeight
     implicitWidth: parent ? parent.width : 320
 
@@ -134,7 +121,7 @@ Item {
 
                         DankCircularImage {
                             anchors.fill: parent
-                            imageSource: root.profileImageSource(userRow.modelData.username)
+                            imageSource: GreeterUsersService.profileImageSource(userRow.modelData.username)
                             fallbackIcon: "material:person"
                         }
                     }

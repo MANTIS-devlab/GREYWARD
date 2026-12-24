@@ -1,0 +1,153 @@
+#!/usr/bin/python3 -I
+"""Stage optional privacy defaults without touching running connections."""
+import argparse
+import fcntl
+import ipaddress
+import json
+import re
+import time
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+# Match stock untrusted zones explicitly. Never reassign a connection, touch
+# custom zones, or change forwarded traffic. Block discovery in both directions.
+ZONES = ("public", "external", "dmz", "block", "drop", "work",
+         "FedoraServer", "FedoraWorkstation", "nm-shared")
+
+
+def mdns(direction):
+    inbound = direction == "in"
+    before, after = ("ingress", "egress") if inbound else ("egress", "ingress")
+    zones = "".join(f'  <{before}-zone name="{name}"/>\n' for name in ZONES)
+    return (f'<policy target="CONTINUE" priority="-450">\n'
+            f'  <{after}-zone name="HOST"/>\n' + zones +
+            '  <rule><port port="5353" protocol="udp"/><drop/></rule>\n'
+            '  <rule><source-port port="5353" protocol="udp"/><drop/></rule>\n'
+            '</policy>\n')
+
+
+def templates(feature):
+    if feature == "discovery":
+        return {f"firewalld/policies/gw-mdns-{d}.xml": mdns(d) for d in ("in", "out")}
+    return {f"systemd/system/greyward-{unit}.timer.d/62-privacy.conf":
+            f"[Timer]\nRandomizedDelaySec={delay}\n"
+            for unit, delay in (("feodo-update", "3min"), ("geoip-update", "45min"),
+                                ("mailcraft-refresh", "12min"))}
+
+
+def stage(root, feature, enable, verify):
+    planned = []
+    for path, content in templates(feature).items():
+        target = root / path
+        if target.is_symlink() or (target.exists() and target.read_text() != content):
+            raise ValueError(f"Local configuration preserved: {path}")
+        if target.exists() != enable:
+            planned.append((target, content))
+    changed = []
+    try:
+        for path, content in planned:
+            if enable:
+                path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+                with tempfile.NamedTemporaryFile(dir=path.parent, mode="w") as tmp:
+                    tmp.write(content)
+                    tmp.flush()
+                    os.fchmod(tmp.fileno(), 0o644)
+                    os.fsync(tmp.fileno())
+                    os.link(tmp.name, path)
+            else:
+                path.unlink()
+            changed.append((path, content))
+        verify()
+    except Exception:
+        for path, content in reversed(changed):
+            if enable:
+                path.unlink()
+            else:
+                with path.open("x") as tmp:
+                    tmp.write(content)
+        raise
+
+
+def address(endpoint):
+    ip = ipaddress.ip_address(endpoint.rsplit(":", 1)[0].strip("[]").split("%")[0])
+    return getattr(ip, "ipv4_mapped", None) or ip
+
+
+def sockets(name):
+    """Count source addresses only. Never persist destinations or payloads."""
+    links = json.loads(subprocess.check_output(
+        ["/usr/bin/ip", "-j", "addr", "show", "up"], timeout=3))
+    addresses = {}
+    for link in links:
+        for record in link.get("addr_info", []):
+            ip = ipaddress.ip_address(record["local"])
+            addresses.setdefault(ip, set()).add(link["ifname"])
+    result = dict(tunnel=0, other=0, unknown=0)
+    lines = subprocess.check_output(
+        ["/usr/bin/ss", "-Hnt", "state", "established"], timeout=3, text=True)
+    for line in lines.splitlines():
+        try:
+            local, remote = map(address, line.split()[-2:])
+        except (ValueError, TypeError):
+            result["unknown"] += 1
+            continue
+        if not remote.is_global or remote.is_multicast:
+            continue
+        owners = addresses.get(local, set())
+        if len(owners) != 1:
+            result["unknown"] += 1
+        else:
+            result["tunnel" if name in owners else "other"] += 1
+    return (any(name in names for names in addresses.values()), result)
+
+
+def observe(name, seconds):
+    if not re.fullmatch(r"[a-zA-Z0-9._-]{1,15}", name) or not 1 <= seconds <= 300:
+        sys.exit("Specify a tunnel interface and 1 to 300 seconds.")
+    print("Public TCP sockets by local source. Other sources can include the VPN itself.")
+    print("Sampling only. No packet, UDP, DNS or kill-switch verdict.")
+    previous = None
+    start = time.monotonic()
+    while time.monotonic() - start < seconds:
+        sample = sockets(name)
+        if previous != sample:
+            up, counts = sample
+            print(f"+{time.monotonic()-start:.1f}s", "addressed" if up else "absent",
+                  *(f"{key}={value}" for key, value in counts.items()), flush=True)
+            previous = sample
+        time.sleep(0.5)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("option", choices=("discovery", "spread", "vpn"))
+    parser.add_argument("mode", help="on, off, show or VPN interface name")
+    parser.add_argument("--seconds", type=int, default=45)
+    args = parser.parse_args()
+    if args.option == "vpn":
+        return observe(args.mode, args.seconds)
+    if args.mode not in ("on", "off", "show"):
+        parser.error("Choose on, off or show.")
+    root = Path("/etc")
+    if args.mode == "show":
+        for path, content in templates(args.option).items():
+            f = root / path
+            print(path, "absent" if not f.exists() else
+                  "staged" if f.read_text() == content else "custom")
+        return
+    if os.geteuid() != 0:
+        sys.exit("Use Administration to change system preferences.")
+    def verify():
+        if args.option == "discovery":
+            subprocess.run(["/usr/bin/firewall-offline-cmd", "--check-config"], check=True)
+    with open("/run/greyward-privacy-options.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        stage(root, args.option, args.mode == "on", verify)
+    print("Staged for next boot. No service restarted.")
+
+
+if __name__ == "__main__":
+    main()

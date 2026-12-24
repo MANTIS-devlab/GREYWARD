@@ -1,22 +1,26 @@
 .network-rules-product { color-scheme:dark; --rules-obsidian:#0d1012; --rules-raised:#171c1f; --rules-edge:rgba(210,228,237,.13); }
 .network-rules-header { display:flex; align-items:center; justify-content:space-between; gap:24px; margin:18px 0 24px; }
-.network-rules-header h1 { margin:6px 0 8px; font-size:32px; font-weight:580; letter-spacing:-.04em; }
-.network-rules-header p { margin:0; max-width:660px; color:var(--muted); font-size:13px; line-height:1.6; }
+.network-rules-header h1 { margin:6px 0 8px; font-size:30px; font-weight:600; line-height:1.2; letter-spacing:-.035em; }
+.network-rules-header p { margin:0; max-width:660px; color:var(--muted); font-size:14px; line-height:1.55; }
 .network-rules-product button,.network-rules-product input,.network-rules-product select,.network-rules-product textarea { font:inherit; }
-.network-rules-product .primary,.network-rules-product .secondary { display:inline-flex; align-items:center; justify-content:center; gap:8px; min-height:38px; padding:9px 15px; border-radius:8px; font-size:12px; font-weight:580; text-decoration:none; cursor:pointer; white-space:nowrap; }
-.network-rules-product .primary { color:#ecf3f6; border:1px solid #71828b; background:linear-gradient(#46535b,#303b42); box-shadow:inset 0 1px #ffffff18,0 2px 5px #0003; }
+.network-rules-product .primary,.network-rules-product .secondary { display:inline-flex; align-items:center; justify-content:center; gap:8px; min-height:40px; padding:9px 15px; border-radius:8px; font-size:13px; font-weight:580; text-decoration:none; cursor:pointer; white-space:nowrap; }
+.network-rules-product .primary { color:#14212a; border:1px solid #d3dee6; background:linear-gradient(#edf2f5,#cbd9e1); box-shadow:inset 0 1px #fff9,0 2px 4px #0003; }
 .network-rules-product .secondary { color:var(--pearl); border:1px solid var(--rules-edge); background:linear-gradient(#ffffff06,transparent),var(--rules-raised); }
-.network-rules-product .primary:hover:not(:disabled) { border-color:#a5b7c1; background:linear-gradient(#53616a,#39464e); }
+.network-rules-product .primary:hover:enabled { color:#101b23; border-color:#dbe4eb; background:#f3f7fa; }
 .network-rules-product .secondary:hover:not(:disabled) { border-color:#ffffff35; background-color:#252c30; }
 .network-rules-product .text-button { border:0; background:none; color:var(--muted); padding:8px; cursor:pointer; font-size:12px; }
-.network-rules-product button:disabled { opacity:.4; cursor:default; }
+.network-rules-product button:disabled { cursor:not-allowed; color:var(--subtle); background:rgba(var(--muted-rgb),.05); border-color:var(--line); box-shadow:none; }
+.network-rules-product button:enabled:active { box-shadow:inset 0 2px 3px #0005; }
+.network-rule-views button:enabled:hover, .network-rules-filters button:enabled:hover { color:var(--text); background-color:#ffffff0b; }
+.network-rules-product button:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+.network-rules-product button[aria-busy=true] { cursor:progress; }
 .network-rules-product :is(button,input,select,summary,a):focus-visible { outline:2px solid #a4becb; outline-offset:3px; }
 .network-rules-toolbar { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:16px 0 8px; }
 .network-rules-filters { display:flex; gap:2px; padding:3px; margin-right:auto; border:1px solid var(--rules-edge); border-radius:9px; background:#090c0e; }
 .network-rules-filters button { border:0; background:none; color:var(--muted); font-size:11px; padding:8px 11px; border-radius:6px; white-space:nowrap; cursor:pointer; }
 .network-rules-filters button[aria-pressed=true] { color:var(--pearl); background:linear-gradient(#30373b,#202629); box-shadow:inset 0 1px #ffffff10,0 1px 3px #0006; }
 .network-rules-filters button span { margin-left:7px; font-size:10px; color:var(--subtle); }
-.network-rules-toolbar>input { flex:1; min-width:190px; max-width:340px; }
+.network-rules-toolbar>input { flex:1 1 270px; min-width:200px; max-width:480px; }
 .network-rules-toolbar>select { max-width:150px; }
 .network-rules-toolbar :is(input,select),.network-rule-field :is(input,select),.network-service-search input { box-sizing:border-box; min-height:38px; padding:9px 11px; border:1px solid var(--rules-edge); border-radius:7px; background:#0b0e10; color:var(--text); font-size:12px; width:100%; }
 .network-rules-toolbar input::placeholder,.network-rule-field input::placeholder,.network-service-search input::placeholder { color:var(--subtle); }

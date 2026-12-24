@@ -21,6 +21,8 @@ from gi.repository import GLib
 from greyward_security_context.network_rules import POLICY_PATH, MAX_BYTES, PolicyError, PolicyStore, rule_id, policy_digest
 from greyward_security_context.network_rule_transactions import RuleManager
 from greyward_security_context.network_firewall import Firewall
+from greyward_security_context.port_events import recent
+from greyward_security_context.network_merge import current_engine
 from greyward_security_context.desktop_authority import DesktopAuthority
 
 BUS_NAME = "systems.mantis.greyward.OpenSnitchPolicy1"
@@ -61,7 +63,10 @@ def engine_projection():
         raw = stream.read(8 * 1024 * 1024 + 1)
     if info.st_uid != 0 or info.st_mode & 0o022 or len(raw) > 8 * 1024 * 1024:
         raise PolicyError('The network engine projection is not trusted or exceeds its limit.')
-    return json.loads(raw), info.st_mtime
+    value = json.loads(raw)
+    if not isinstance(value, dict) or not isinstance(value.get('opensnitch'), dict):
+        raise PolicyError('Invalid network engine status.')
+    return value, info.st_mtime
 
 
 class OpenSnitchPolicy(DesktopAuthority, dbus.service.Object):
@@ -70,7 +75,7 @@ class OpenSnitchPolicy(DesktopAuthority, dbus.service.Object):
         self.bus = bus
         # Keep lazy firewalld proxies even when its D-Bus name is not present
         # yet.  The daemon may start just after this service during boot.
-        self.manager = RuleManager(PolicyStore(POLICY_PATH), Firewall(bus), resolve_executable)
+        self.manager = RuleManager(PolicyStore(POLICY_PATH), Firewall(bus), resolve_executable, self.engine_ready)
         self.workers = concurrent.futures.ThreadPoolExecutor(max_workers=2)
         self.slots = threading.BoundedSemaphore(2)
         self.authorizations = {}
@@ -216,25 +221,31 @@ class OpenSnitchPolicy(DesktopAuthority, dbus.service.Object):
     @dbus.service.method(BUS_NAME, in_signature='', out_signature='s', sender_keyword='sender')
     def GetPolicySummary(self, sender=None):
         try:
-            self.peer(sender)
+            uid = self.peer(sender)
             policy = self.manager.store.read()
         except (PolicyError, dbus.DBusException):
             return json.dumps({'ok': False, 'state': 'UNAVAILABLE',
                                'recovery_degraded': bool(self.manager.store.error)})
+        requests = []
+        evidence = {}
         state = 'DEGRADED' if self.manager.store.error else 'UNAVAILABLE'
         try:
             projection = self.engine_ready()
+            # Standard accounts cannot read the wheel-only projection directly.
+            requests = recent(projection.get('port_requests', []), uid)
             if self.manager.store.error or self.manager.store.backup_error or projection.get('policy_error'):
                 state = 'DEGRADED'
             else:
-                fresh_until = dt.datetime.fromisoformat(projection['fresh_until'].replace('Z', '+00:00'))
-                fresh = fresh_until > dt.datetime.now(dt.timezone.utc)
+                fresh = current_engine(projection, dt.datetime.now(dt.timezone.utc))
                 same_revision = (projection.get('policy_revision') == policy['revision']
                                  and projection.get('policy_digest') == policy_digest(policy))
-                state = 'LOADED' if fresh and same_revision and projection.get('opensnitch', {}).get('state') == 'OPERATING' else 'STALE'
+                state = 'LOADED' if fresh and same_revision else 'STALE'
+                if state == 'LOADED':
+                    # Supply the original lease without exposing wheel-only activity.
+                    evidence = {k: projection[k] for k in ('generated_at', 'fresh_until')}
         except (PolicyError, OSError, ValueError, KeyError, TypeError, dbus.DBusException):
             pass
-        return json.dumps({'ok': True, 'state': state,
+        return json.dumps({'ok': True, 'state': state, 'port_requests': requests, **evidence,
                            'default_action': policy['default_action'],
                            'custom_rules': len(policy['rules']),
                            'recovery_degraded': bool(self.manager.store.error or self.manager.store.backup_error)})
@@ -255,11 +266,10 @@ class OpenSnitchPolicy(DesktopAuthority, dbus.service.Object):
                 projection = self.engine_ready()
                 result['applications'] = [{'path': a.get('executable'), 'name': a.get('application')}
                                           for a in projection.get('applications', [])[:256] if can_view_all and a.get('executable')]
-                fresh = dt.datetime.fromisoformat(projection['fresh_until'].replace('Z', '+00:00')) > dt.datetime.now(dt.timezone.utc)
+                fresh = current_engine(projection, dt.datetime.now(dt.timezone.utc))
                 loaded = (fresh and digest and projection.get('policy_digest') == digest
                           and projection.get('policy_revision') == result['revision']
-                          and projection.get('opensnitch', {}).get('state') == 'OPERATING'
-                          and not projection.get('policy_error') and not self.manager.store.error)
+                          and not self.manager.store.error and not self.manager.store.backup_error)
                 for rule in result['rules']:
                     if rule['provider'] == 'application' and rule['state'] == 'SAVED' and loaded:
                         rule['state'] = 'LOADED'

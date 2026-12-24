@@ -48,8 +48,8 @@ Rectangle {
     }
     readonly property var localized: fileText ?? sensorText
     readonly property var labels: ({
-        dismiss_incident:local("Dismiss","Fermer"), scan_options:local("Scan…","Analyser…"),
-        open:local("Review", "Examiner"), cancel:local("Cancel","Annuler"),
+        dismiss_incident:channel === "port-request" ? local("Keep blocked","Maintenir le blocage") : local("Dismiss","Fermer"), scan_options:local("Scan…","Analyser…"),
+        open:channel === "port-request" ? local("Review access","Examiner l’accès") : local("Review", "Examiner"), cancel:local("Cancel","Annuler"),
         trust_once:local("Trust once","Autoriser une fois"), trust_always:local("Trust always","Toujours autoriser"),
         allow_day:local("Allow for 24 h","Autoriser 24 h"), quarantine:local("Quarantine","Isoler"),
         scan_system:local("Scan system","Analyser le système"), restore:local("Restore for review","Restaurer pour examen"),
@@ -58,6 +58,7 @@ Rectangle {
     readonly property string section: ({
         usb:local("Device access","Périphériques"), malware:local("File security","Fichiers"),
         "scan-result":local("File scan","Analyse"), "file-review":local("File security","Fichiers"),
+        "port-request":local("Network access","Accès réseau"),
         "application-security":local("App protection","Applications"), network:local("Network","Réseau"),
         behavioral:local("Threat analysis","Menaces"), clipboard:local("Privacy","Confidentialité"),
         "update-notice":local("Updates","Mises à jour"), "sensor-start":local("Privacy","Confidentialité"),
@@ -65,7 +66,7 @@ Rectangle {
     })[channel] ?? "Protection"
     readonly property string glyph: ({
         "usb":"usb", "malware":"bug_report", "file-review":"policy", "scan-result":clean ? "verified" : "document_scanner",
-        "behavioral":"radar", "network":"lan", "application-security":"lock", "clipboard":"content_paste",
+        "port-request":"lan", "behavioral":"radar", "network":"lan", "application-security":"lock", "clipboard":"content_paste",
         "sensor-start":entry.sensor === "camera" ? "videocam" : "mic", "update-notice":"system_update",
         "recovery":"restore", "provider":entry.route === "network" ? "lan" : "shield"
     })[channel] ?? "security"
@@ -80,6 +81,7 @@ Rectangle {
     readonly property bool eligible: fresh && !entry.stale && !reviewing
     readonly property bool incident: channel === "behavioral" && !!provider?.incidentKey?.(entry)
     readonly property var actions: {
+        if (channel === "port-request") return [{id:"open"}, {id:"dismiss_incident"}];
         if (incident) return [{id:"open"}, {id:"scan_options"}, {id:"dismiss_incident"}];
         const list = eligible ? (entry.responses ?? []).concat(entry.actions ?? []).filter(a => a.id !== "dismiss") : [];
         if (entry.route && !list.some(a => a.id === "open")) list.push({id:"open", label:qsTr("Review")});

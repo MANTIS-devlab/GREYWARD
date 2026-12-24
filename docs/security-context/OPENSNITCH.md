@@ -69,6 +69,33 @@ messages, or raw nftables. firewalld remains the system/inbound owner and
 OpenSnitch remains the application interception owner; neither source is used
 as evidence for the other.
 
+### Network status freshness
+
+The daemon can skip statistics while the desktop is idle. The control
+plane samples its live notification stream independently. A current sample
+with no recent connections means idle. The desktop checks the newest
+decisions first. An established socket can help explain missing evidence,
+but cannot refresh an expired sample or override a policy error.
+
+The policy summary and the rules list require a valid 30-second projection,
+a recent engine heartbeat, the matching policy revision and digest, and a
+healthy recovery copy before reporting **Loaded**. An ordinary account gets
+the original issue and expiry times with the authenticated summary. It gets
+no private activity rows. The desktop can show the policy until that deadline
+without treating a missing projection as an empty connection history.
+
+An expired snapshot suppresses actionable port requests and unverified
+feed status until new evidence arrives. History and enforcement remain
+independent. USB refreshes preserve the separate network summary deadline.
+Tests cover the original deadline, clock changes, malformed data, the two
+policy views, recovery, and owner-specific permissions in `test_network_protection.py`
+and `test_network_authorization.py`.
+
+GREYWARD never copies process arguments, environment, cwd, raw protobuf
+messages, or raw nftables. firewalld remains the system/inbound owner and
+OpenSnitch remains the application interception owner; neither source is used
+as evidence for the other.
+
 ### Feodo threat blocking
 
 GREYWARD optionally consumes only the official Feodo Tracker recommended JSON
@@ -155,6 +182,19 @@ the daemon has a timeout/default path; GREYWARD will not present a live
 decision control until request, user decision, authoritative daemon action,
 confirmation, and timeout behavior have all passed real GREYWARD-DEV traffic
 validation.
+
+## Serialized verdicts
+
+The [0.6.3 package](../../packaging/opensnitch-serial-gso23/) returns a decision directly in single-worker mode. This avoids an extra queue handoff that could stall grouped UDP traffic. The packet policy, eBPF programs and service defaults stay in place.
+
+## Reviewing blocked ports
+
+**Keep blocked** dismisses the notice and leaves protection in place. Repeated attempts are grouped. A review uses recent evidence from the signed-in account and expires after five minutes. Neither a notification nor its text grants access.
+
+- **Outgoing connection blocked** identifies the executable, destination IP, protocol and port. For eligible native executables an administrator can authenticate a 15-minute exception for that account and endpoint, then retry in the app. Revoke it under Network security. Managed blocks, threat intelligence, shared runtimes and ambiguous identities have no quick exception.
+- **Listening port blocked** reports a failed SELinux bind confirmed by matching kernel audit records on x86-64. Review suggests a free local port to try. For the standard qBittorrent Flatpak profile, quit the app and confirm the change before reopening it. Other apps can use the copied port in their settings. Fixed ports require a policy review.
+
+A port probe cannot guarantee the app's own confinement allows that port. This workflow leaves inbound firewall rules, router forwarding and VPN bindings alone. A blocked incoming packet without a known application, or a connection that simply times out, does not generate an app permission request.
 
 ## Sources
 

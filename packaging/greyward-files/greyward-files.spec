@@ -1,6 +1,6 @@
 Name: greyward-files
 Version: 1.3.1
-Release: 14%{?dist}
+Release: 16%{?dist}
 Summary: GREYWARD Strata file manager and transparent desktop integration
 License: MIT AND GPL-3.0-only AND GPL-2.0-or-later AND Apache-2.0 AND OFL-1.1 AND ISC AND LGPL-2.0-or-later AND LicenseRef-UnRAR AND LicenseRef-GREYWARD-Branding
 URL: https://github.com/lgse/strata
@@ -126,6 +126,7 @@ patch --directory=source/%{strata_source_root} -p1 --fuzz=0 < packaging/greyward
 patch --directory=source/%{strata_source_root} -p1 --fuzz=0 < packaging/greyward-files/strata-native-icons.patch
 patch --directory=source/%{strata_source_root} -p1 --fuzz=0 < packaging/greyward-files/strata-scan-properties.patch
 patch --directory=source/%{strata_source_root} -p1 --fuzz=0 < packaging/greyward-files/strata-window-controls.patch
+patch --directory=source/%{strata_source_root} -p1 --fuzz=0 < packaging/greyward-files/strata-protected-folders.patch
 
 %build
 export CARGO_HOME="$PWD/cargo-home"
@@ -136,7 +137,7 @@ export PKG_CONFIG=/usr/bin/pkgconf
 export RUSTFLAGS="${RUSTFLAGS:-} -C debuginfo=0"
 export CARGO_PROFILE_RELEASE_LTO=thin
 export STRATA_RELEASE_TAG=v%{version}
-export STRATA_BUILD_COMMIT=%{strata_source_commit}+greyward-files14
+export STRATA_BUILD_COMMIT=%{strata_source_commit}+greyward-files16
 export STRATA_UPDATER=disabled
 export STRATA_INTEGRATIONS=package
 python3 tools/generate-file-icons.py --catalog branding/source/greyward-icon-family.json --upstream source/%{strata_source_root} --destination icons-build
@@ -144,6 +145,7 @@ python3 tools/generate-file-icons.py --catalog branding/source/greyward-icon-fam
 # Keep toolbar/action glyphs on upstream's theme-aware paths.
 icons=source/%{strata_source_root}/crates/strata-kit/icons/greyward
 install -d "$icons"
+install -m 0644 "$icons/strata-folder-protected.svg" "$icons/../lucide-extra/"
 install -C -m 0644 icons-build/strata/icons/catppuccin/*.svg "$icons/"
 for glyph in folder folder-open folder-archive folder-input folder-output folder-plus file-text file-code file-terminal file-spreadsheet file-archive file-type image audio-lines video presentation; do
     install -C -m 0644 "icons-build/strata/icons/scalable/actions/strata-$glyph.svg" "$icons/"
@@ -209,7 +211,7 @@ export PKG_CONFIG=/usr/bin/pkgconf
 export RUSTFLAGS="${RUSTFLAGS:-} -C debuginfo=0"
 export CARGO_PROFILE_RELEASE_LTO=thin
 export STRATA_RELEASE_TAG=v%{version}
-export STRATA_BUILD_COMMIT=%{strata_source_commit}+greyward-files14
+export STRATA_BUILD_COMMIT=%{strata_source_commit}+greyward-files16
 export STRATA_UPDATER=disabled
 export STRATA_INTEGRATIONS=package
 (cd source/%{strata_source_root} && cargo test --release --frozen --offline --jobs 2 -p strata-kit --lib -- icons::lucide)
@@ -244,6 +246,12 @@ PY
 %license %{_licensedir}/%{name}
 
 %changelog
+* Tue Dec 22 2026 MANTIS SYSTEMS - 1.3.1-16
+- Lock a personal folder from the Strata menu through Protected Data.
+
+* Tue Dec 22 2026 MANTIS SYSTEMS - 1.3.1-15
+- Offer a verified GREYWARD unlock on denied local folder activation.
+
 * Thu Dec 17 2026 MANTIS SYSTEMS - 1.3.1-14
 - Draw empty and full Trash as open metal baskets without application tiles.
 

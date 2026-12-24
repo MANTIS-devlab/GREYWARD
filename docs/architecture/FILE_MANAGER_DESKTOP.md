@@ -1,5 +1,29 @@
 # File manager and desktop integration
 
+## Lock a folder in Strata
+
+Close files in the folder. In Strata, right-click a single personal
+folder and choose **Lock with GREYWARD** (**Verrouiller avec GREYWARD**).
+Check the path and item count. **Close** cancels. **Lock** asks for the
+same fresh authentication as **Security Center → Protected Data**.
+After the broker confirms the lock, Strata refreshes the view and shows
+a short confirmation. Double-click the folder to unlock it.
+
+Use a subfolder such as `~/Documents/Contracts` or the special
+`~/Protected Folder`. The limit of 256 items includes the folder itself.
+A lock restricts access on the desktop. It does not encrypt the folder
+or remove copies that an app has already read. The broker checks
+ownership, labels, links, mount boundaries and conflicts with existing
+locks. Use Protected Data to inspect a lock if verification fails.
+
+The native menu uses existing entry metadata. Strata opens a directory
+descriptor off the UI thread only after the user picks the action.
+It passes that descriptor and an empty proof to Folders1.Lock, verifies
+the returned scope, and keeps the same descriptor for confirmation.
+The tab, navigation generation and selected row must still match.
+Closing the review discards the descriptor and token. No shell command,
+new policy, or background watcher is involved.
+
 ## Native browser sign-in callbacks — 30 October 2026
 
 Session 42 owns `environment/session/greyward_oauth_callback.cil`, installed with

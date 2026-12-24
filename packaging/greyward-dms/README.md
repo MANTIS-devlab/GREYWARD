@@ -1,6 +1,6 @@
 # GREYWARD desktop package
 
-For 0.6.2, build the [DMS 2.2.1 ordinary desktop](evolution/) and the protected authentication package separately. The command below builds the protected package.
+For 0.6.3, build the [DMS 2.2.1 ordinary desktop](evolution/) and the protected authentication package separately. The command below builds the protected package.
 
 For Cicada, [staging](../../environment/image/build.sh) selects the [Fedora 45 receipt](../../environment/production/dms-fedora45-release.json). Check the [installer input list](../../docs/architecture/ISO_REBUILD_QUICKSTART.md) and [display integration](../../docs/architecture/DMS_MONITOR_CONFIGURATION.md).
 

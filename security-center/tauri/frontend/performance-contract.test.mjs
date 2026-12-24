@@ -97,7 +97,7 @@ test("restoring Activity restarts the live timer and performs an immediate read"
  const calls=[];
  const c=extract("function handleVisibilityChange()","function bindStateEvents()",{
    currentPage:"activity",document:{hidden:false},networkActivityState:{mode:"live"},
-   startNavigationPolling(){},startNetworkActivityPolling(){calls.push("timer");},
+   consumeNavigationRequest(){},startNetworkActivityPolling(){calls.push("timer");},
    refreshNetworkActivity(){calls.push("read");},loadNetworkHistory(){calls.push("history");}
  });
  c.handleVisibilityChange();
@@ -157,4 +157,58 @@ test("a background webview retains the active subpage on the next mount", () => 
  document.activeElement.closest=()=>null;
  c.mountPage("other view");
  assert.equal(focus.length,1);
+});
+
+
+function navigationHarness(listen, read) {
+  const routes = [], intervals = [];
+  const c = extract("async function consumeNavigationRequest()", "function handleVisibilityChange()", {
+    window: {__TAURI_INTERNALS__: {invoke: true}, __TAURI__: {event: {listen}},
+      setInterval(fn, ms) { intervals.push({fn, ms}); }, setTimeout},
+    navigationRequestBusy: false, navigationPending: false,
+    invokeBounded: read, followSecurityNavigation: async raw => { routes.push(raw); }
+  });
+  return {c, routes, intervals};
+}
+
+test("shell request deposited during subscription opens once without idle IPC", async () => {
+  let subscribed, wake, reads = 0;
+  const {c, routes, intervals} = navigationHarness((name, fn) => {
+    assert.equal(name, "security-navigation");
+    wake = fn;
+    return new Promise(resolve => { subscribed = resolve; });
+  }, async () => ++reads === 1 ? "updates" : null);
+  const started = c.bindNavigation();
+  assert.equal(reads, 0);
+  subscribed();
+  await started;
+  await wake({payload:"privacy"});
+  assert.deepEqual(routes, ["updates"]);
+  assert.equal(intervals.length, 0);
+});
+
+test("shell replacement during claim is read even when the previous page is slow", async () => {
+  let wake, release, reads = 0;
+  const {c, routes} = navigationHarness((name, fn) => { wake = fn; }, async () => {
+    if (++reads === 2) return new Promise(resolve => { release = resolve; });
+    return reads === 3 ? "files" : null;
+  });
+  await c.bindNavigation();
+  c.followSecurityNavigation = route => { routes.push(route); return new Promise(() => {}); };
+  const first = wake();
+  await wake();
+  await wake();
+  release("network");
+  await first;
+  assert.equal(reads, 3);
+  assert.deepEqual(routes, ["network", "files"]);
+});
+
+test("failed event subscription still reads startup and later launcher requests", async () => {
+  const queue = ["overview", "devices"];
+  const {c, routes, intervals} = navigationHarness(async () => { throw Error("offline"); }, async () => queue.shift());
+  await c.bindNavigation();
+  assert.equal(intervals.length, 1);
+  await intervals[0].fn();
+  assert.deepEqual(routes, ["overview", "devices"]);
 });

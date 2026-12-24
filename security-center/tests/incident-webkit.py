@@ -11,16 +11,23 @@ from gi.repository import GLib, Gtk, WebKit2
 
 BRIDGE = r"""
 const actions = [];
+let holdInventory=false, resumeInventory;
 const sample = {event_id:'behavior-'+'c'.repeat(32), file_link:{role:'PARENT',path:'/home/test/QA<img>'},
   review_available:true,binary:'/usr/bin/bash',occurred_at:new Date().toISOString(),
   classification:'HIGH_THREAT',title:'Activity',score:85,channel:'SYSTEM',incident_id:'incident-'+'a'.repeat(24)};
 const rule = {id:'greyward-01234567890123456789',provider:'application',path:'/usr/bin/bash',
   action:'deny',name:'QA',scope:'user',uid:1000,lifetime:'15m',protocols:['any'],destinations:[],ports:[]};
 window.__TAURI_INTERNALS__ = {invoke:async(key,args)=>{
+  if(key==='get_applications'){
+    const inventory={inventory_state:'AVAILABLE',apps:[{name:'Editor'},{name:'Player'}]};
+    return holdInventory ? new Promise(resolve=>{resumeInventory=()=>resolve(inventory);}) : inventory;
+  }
   if(key==='get_updates')return {
     providers:{DNF5:{state:'AVAILABLE'},Flatpak:{state:'AVAILABLE'}},
     records:[
-      {category:'system',provider:'DNF5',name:'Desktop',metadata:{compatibility_hold:true}},
+      {category:'system',provider:'DNF5',name:'Desktop',metadata:{compatibility_hold:true,hold_source:'DESKTOP'}},
+      {category:'system',provider:'DNF5',name:'Qt',metadata:{compatibility_hold:true,hold_source:'DNF5'}},
+      {category:'system',provider:'DNF5',name:'Legacy',metadata:{compatibility_hold:true}},
       {category:'application',provider:'Flatpak',name:'Rebuild',update_available:true,
         current_version:'1.0 · 000000000001',available_version:'1.0 · 000000000002'},
       {category:'system',provider:'DNF5',name:'Package',update_available:true},
@@ -86,6 +93,10 @@ addEventListener('load',async()=>{
   }
   try{
     await until(()=>document.querySelector('.content-frame'));
+    await document.fonts.ready;
+    const nav=document.querySelector('.nav-list');
+    if(innerWidth===980 && innerHeight===650 && (!nav || nav.scrollHeight>nav.clientHeight+1))
+      throw Error('Compact navigation overflows');
     await loadPage('overview',{force:true});
     const brief=await until(()=>document.querySelector('[data-open-case]'));
     if(!brief.getClientRects().length || brief.querySelector('img') ||
@@ -142,6 +153,30 @@ addEventListener('load',async()=>{
     if(!hold || !hold.textContent.includes('Desktop'))throw Error('Missing hold');
     hold.closest('details').querySelector('summary').click();
     if(!hold.getClientRects().length)throw Error('Unreachable hold');
+    const reasons=hold.closest('details').innerText;
+    if(!reasons.includes(locale==='fr'?'groupée du bureau':'coordinated desktop') ||
+       !reasons.includes(locale==='fr'?'DNF n’a pas':'DNF did not') ||
+       !reasons.includes('Legacy'))throw Error('Incomplete hold reasons');
+    await loadPage('applications',{force:true});
+    const search=()=>document.querySelector('[data-permission-search]');
+    const field=await until(search);
+    field.value='editor';
+    field.dispatchEvent(new Event('input'));
+    const matches=()=>document.querySelectorAll('.application-inventory-row:not([hidden])').length;
+    if(matches()!==1)throw Error('Incorrect permission filter');
+    holdInventory=true;
+    await loadPage('applications',{force:true});
+    if(search() || !resumeInventory)throw Error('Slow inventory did not yield to application protection');
+    const launcher=document.querySelector('[data-open-software]');
+    launcher.focus();
+    resumeInventory();
+    await until(search);
+    if(search().value!=='editor' || matches()!==1 || document.activeElement!==launcher)
+      throw Error('Late inventory lost the query or moved focus');
+    const clear=document.querySelector('[data-permission-clear]');
+    clear.click();
+    if(matches()!==2 || !clear.disabled || document.activeElement!==search())
+      throw Error('Permission reset did not restore the full list and focus');
     document.title='QA:passed-'+locale;
   }catch(error){document.title='QA:'+error.message;}
 });
@@ -170,7 +205,7 @@ view = WebKit2.WebView.new_with_user_content_manager(manager)
 view.connect("notify::title", changed)
 window = Gtk.Window()
 window.add(view)
-window.set_default_size(1200, 768)
+window.set_default_size(*((980, 650) if os.environ.get('GREYWARD_TEST_COMPACT') == '1' else (1200, 768)))
 window.show_all()
 view.load_uri((Path(__file__).resolve().parents[1] / "tauri/frontend/index.html").as_uri())
 GLib.timeout_add_seconds(20, Gtk.main_quit)

@@ -4,11 +4,11 @@
 
 | Track | Version | Evidence |
 | --- | --- | --- |
-| Current source | [0.6.2 Cicada](patch-notes/0.6.2-cicada.md) | [Revised image checks](patch-notes/0.6.2-cicada.md#validation-and-limits) · [Desktop sources](../packaging/greyward-dms/evolution/) |
-| Downloadable prerelease | [0.6.0 Cicada](patch-notes/0.6.0-cicada.md) | [Proton Drive](https://drive.proton.me/urls/VTQMS62K7G#uAR0SyiJuZwe) · [Installer checks](patch-notes/0.6.0-cicada.md#validation-and-limits) · [Package changes](patch-notes/0.6.0-cicada-changes.tsv) |
+| Current source | [0.6.3 Cicada](patch-notes/0.6.3-cicada.md) | [Installation checks](patch-notes/0.6.3-cicada.md#validation-and-limits) · [Desktop sources](../packaging/greyward-dms/evolution/) |
+| Downloadable prerelease | [0.6.3 Cicada](https://drive.proton.me/urls/VTQMS62K7G#uAR0SyiJuZwe) | [SHA-256](patch-notes/GREYWARD-0.6.3-cicada-x86_64.iso.sha256) · [94 RPM updates](patch-notes/0.6.3-cicada-changes.tsv) · [Package inventory](patch-notes/0.6.3-cicada-packages.tsv) |
 | Legacy releases | [0.5.8 Sophon](patch-notes/0.5.8-sophon.md) and [earlier versions](../README.md#legacy-downloads) | [SourceForge archive](https://sourceforge.net/projects/greyward/files/) · [Sophon validation](patch-notes/0.5.8-sophon.md#validation-and-limits) |
 
-Match the SHA-256 to the release notes. An earlier test image shares the Cicada filename but reports Sophon after installation.
+Choose **GREYWARD - 0.6.3-cicada** in the shared folder and verify the checksum before installation. Earlier Cicada releases have separate folders and checksums.
 
 ## Where the version comes from
 

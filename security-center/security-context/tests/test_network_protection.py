@@ -171,6 +171,28 @@ class NetworkProtectionTests(unittest.TestCase):
                 connection = SimpleNamespace(process_path=process, dst_host="local-dns", dst_ip=address, dst_port=53, protocol="udp")
                 self.assertEqual(select_policy_rule(connection)[0], expected)
 
+    def test_vpn_dns_transition_with_unreadable_checkpoint_returns_valid_decisions(self):
+        from greyward_security_context import control_plane, secure_dns_reconciler as dns
+        request = SimpleNamespace(process_path="/usr/lib/systemd/systemd-resolved", user_id=193,
+                                  dst_host="", dst_ip="10.2.0.1", dst_port=53, src_port=41122, protocol="udp")
+        policy = {"default_action": "allow", "default_duration": "once", "rules": [],
+                  "dns_policy": {"enforce": True}, "threat_intel": {"enabled": False}}
+        store = Mock()
+        plane = control_plane.ControlPlane(store)
+        with (patch.object(control_plane, "load_policy", return_value=policy),
+              patch.object(control_plane, "_active_private_dns_addresses", return_value=set()),
+              patch.object(control_plane, "_active_vpn_dns_addresses",
+                           side_effect=[{request.dst_ip}, set(), {request.dst_ip}]),
+              patch.object(dns, "_policy", return_value=None),
+              patch.object(dns, "_active_devices") as devices):
+            for expected in ("allow", "deny", "allow"):
+                rule = plane.AskRule(request, None)
+                self.assertEqual((rule.enabled, rule.action, rule.duration), (True, expected, "once"))
+            devices.assert_not_called()
+            store.blocked.assert_called_once()
+            store.network.write.assert_not_called()
+            self.assertEqual(store.network.request_activity_write.call_count, 2)
+
     def test_network_default_exception_requires_explicit_intent_and_live_servers(self):
         from greyward_security_context import control_plane, secure_dns_reconciler as dns
         with patch.object(dns, '_policy', return_value={'desired_policy': 'Automatic'}), patch.object(dns, '_active_devices') as devices:
@@ -194,39 +216,48 @@ class NetworkProtectionTests(unittest.TestCase):
                 connection = SimpleNamespace(process_path=process, dst_host='network-dns', dst_ip=address, dst_port=53, protocol='udp')
                 self.assertEqual(select_policy_rule(connection)[0], expected)
 
-    def test_active_vpn_dns_addresses_come_only_from_connected_vpn_devices(self):
-        results = [
-            SimpleNamespace(
-                returncode=0,
-                stdout="eth0:802-3-ethernet:connected\nproton0:wireguard:connected\nlo:loopback:connected\n",
-            ),
-            SimpleNamespace(
-                returncode=0,
-                stdout="IP4.DNS[1]:10.2.0.1\nIP6.DNS[1]:2a07\\:b944\\:\\:2\\:1\n",
-            ),
-        ]
-        with patch("greyward_security_context.control_plane.subprocess.run", side_effect=results) as run:
-            addresses = _active_vpn_dns_addresses()
-        self.assertEqual(addresses, {"10.2.0.1", "2a07:b944::2:1"})
-        self.assertEqual(run.call_count, 2)
-        self.assertEqual(run.call_args_list[1].args[0][-1], "proton0")
+    def test_vpn_dns_from_single_live_snapshot_without_stale_grants(self):
+        import dbus
+        import ipaddress
+        ns = "org.freedesktop.NetworkManager."
+        def snapshot(kind, state):
+            return {
+                "/device": {ns + "Device": {"State": state, "DeviceType": kind,
+                                             "Ip4Config": "/four", "Ip6Config": "/six"}},
+                "/four": {ns + "IP4Config": {"NameserverData": [
+                    {"address": "10.2.0.1"}, {}, {"address": "bad"}]}},
+                "/six": {ns + "IP6Config": {"Nameservers": [
+                    list(ipaddress.ip_address("2a07:b944::2:1").packed), [1, 2]]}},
+                "/other": {ns + "IP4Config": {"NameserverData": [{"address": "192.168.1.1"}]}},
+            }
+        with patch.object(dbus, "SystemBus") as bus:
+            read = bus.return_value.get_object.return_value.GetManagedObjects
+            read.side_effect = [snapshot(29, 100), snapshot(16, 100), snapshot(29, 110),
+                                snapshot(1, 100), {}, dbus.DBusException("unavailable")]
+            for index in range(6):
+                expected = {"10.2.0.1", "2a07:b944::2:1"} if index < 2 else set()
+                self.assertEqual(_active_vpn_dns_addresses(), expected)
+            self.assertEqual(read.call_count, 6)
 
-    def test_active_vpn_dns_addresses_include_externally_managed_tunnels(self):
-        results = [
-            SimpleNamespace(
-                returncode=0,
-                stdout="eth0:ethernet:connected\ntun0:tun:connected (externally)\n",
-            ),
-            SimpleNamespace(returncode=0, stdout="IP4.DNS[1]:10.96.0.1\n"),
-        ]
-        with patch("greyward_security_context.control_plane.subprocess.run", side_effect=results):
-            self.assertEqual(_active_vpn_dns_addresses(), {"10.96.0.1"})
-
-    def test_active_vpn_dns_addresses_are_empty_without_a_connected_vpn(self):
-        result = SimpleNamespace(returncode=0, stdout="eth0:802-3-ethernet:connected\n")
-        with patch("greyward_security_context.control_plane.subprocess.run", return_value=result) as run:
-            self.assertEqual(_active_vpn_dns_addresses(), set())
-        run.assert_called_once()
+    def test_status_bursts_coalesce_and_retry_without_losing_trailing_update(self):
+        from greyward_security_context import control_plane as plane
+        network = NetworkState()
+        for _ in range(50):
+            network.request_activity_write()
+        def publish():
+            self.assertFalse(network._pending_activity.is_set())
+            if writer.call_count == 1:
+                raise OSError("transient projection failure")
+            if writer.call_count == 2:
+                network.request_activity_write()
+        with (patch.object(network, "write", side_effect=publish) as writer,
+              patch.object(plane.time, "sleep"),
+              patch.object(network._pending_activity, "wait",
+                           side_effect=[True, True, True, False, StopIteration]),
+              self.assertLogs(level="ERROR"), self.assertRaises(StopIteration)):
+            network.follow_policy()
+        self.assertEqual(writer.call_count, 3)
+        self.assertFalse(network._pending_activity.is_set())
 
     def test_ping_normalizes_application_destination_and_decision(self):
         policy_dir = tempfile.TemporaryDirectory()
@@ -325,143 +356,125 @@ class NetworkProtectionTests(unittest.TestCase):
         self.assertFalse(snapshot["opensnitch"]["capabilities"]["activity"])
         self.assertFalse(snapshot["opensnitch"]["health"]["healthy"])
 
-    def test_degraded_without_heartbeat_is_probed(self):
-        now = datetime.now(timezone.utc)
-        value = {
-            "schema": "greyward.security.network/v1",
-            "opensnitch": {"state": "DEGRADED", "detail": "stale", "health": {"state": "DEGRADED"}},
-        }
+    def read_projection(self, data, *, connected=True, policy="LOADED"):
         with tempfile.TemporaryDirectory() as directory:
-            state_path = Path(directory) / "network-protection.json"
-            state_path.write_text(json.dumps(value), encoding="utf-8")
-            with patch.object(user_bus, "NETWORK_STATE_PATH", state_path), patch.object(user_bus, "_network_service_health", return_value=(True, True, True)), patch.object(user_bus, "now", return_value=now):
-                snapshot = user_bus.network_summary()
-        self.assertEqual(snapshot["opensnitch"]["state"], "OPERATING")
-        self.assertIn("connected to GREYWARD", snapshot["opensnitch"]["detail"])
-        self.assertEqual(snapshot["opensnitch"]["health"]["state"], "IDLE")
+            path = Path(directory) / "network-protection.json"
+            if isinstance(data, Exception):
+                path = Mock(read_text=Mock(side_effect=data))
+            else:
+                path.write_bytes(data if isinstance(data, bytes) else json.dumps(data).encode())
+            with patch.object(user_bus, "NETWORK_STATE_PATH", path), \
+                 patch.object(user_bus, "_network_service_health", return_value=(True, True, connected)), \
+                 patch.object(user_bus.dbus, "SystemBus") as bus:
+                lease = self.projection()
+                bus.return_value.call_blocking.return_value = json.dumps({
+                    "ok": True, "state": policy, "recovery_degraded": False,
+                    "generated_at": lease["generated_at"], "fresh_until": lease["fresh_until"]})
+                return user_bus.network_summary()
 
-    def test_recent_stale_reachable_link_stays_operating(self):
-        now = datetime.now(timezone.utc)
-        value = {
-            "schema": "greyward.security.network/v1",
-            "opensnitch": {
-                "state": "OPERATING",
-                "detail": "stale",
-                "last_seen": (now - timedelta(seconds=60)).isoformat().replace("+00:00", "Z"),
-                "health": {"state": "ACTIVE"},
-            },
+    def projection(self, age=0, **changes):
+        issued = user_bus.now() - timedelta(seconds=age)
+        snapshot = {
+            "schema": user_bus.NETWORK_SCHEMA,
+            "generated_at": user_bus.stamp(issued),
+            "fresh_until": user_bus.stamp(issued + timedelta(seconds=30)),
+            "opensnitch": {"state": "OPERATING", "last_seen": user_bus.stamp(issued)},
         }
-        with tempfile.TemporaryDirectory() as directory:
-            state_path = Path(directory) / "network-protection.json"
-            state_path.write_text(json.dumps(value), encoding="utf-8")
-            with patch.object(user_bus, "NETWORK_STATE_PATH", state_path), patch.object(user_bus, "_probe_network_link", return_value=True), patch.object(user_bus, "now", return_value=now):
-                snapshot = user_bus.network_summary()
-        self.assertEqual(snapshot["opensnitch"]["state"], "OPERATING")
-        self.assertEqual(snapshot["opensnitch"]["health"]["state"], "IDLE")
-        self.assertEqual(snapshot["opensnitch"]["health"]["event_stream"], "IDLE")
-        self.assertEqual(snapshot["opensnitch"]["health"]["freshness"], "FRESH")
-        self.assertTrue(snapshot["opensnitch"]["health"]["healthy"])
+        snapshot.update(changes)
+        return snapshot
 
-    def test_stale_heartbeat_with_recent_traffic_keeps_active_visibility(self):
-        now = datetime.now(timezone.utc)
-        value = {
-            "schema": "greyward.security.network/v1",
-            "opensnitch": {
-                "state": "DEGRADED",
-                "detail": "stale",
-                "last_seen": (now - timedelta(minutes=5)).isoformat().replace("+00:00", "Z"),
-                "health": {"state": "DEGRADED"},
-            },
-            "activity": [{"occurred_at": now.isoformat().replace("+00:00", "Z")}],
-        }
-        with tempfile.TemporaryDirectory() as directory:
-            state_path = Path(directory) / "network-protection.json"
-            state_path.write_text(json.dumps(value), encoding="utf-8")
-            with patch.object(user_bus, "NETWORK_STATE_PATH", state_path), patch.object(user_bus, "_probe_network_link", return_value=True), patch.object(user_bus, "now", return_value=now):
-                snapshot = user_bus.network_summary()
-        self.assertEqual(snapshot["opensnitch"]["state"], "OPERATING")
-        self.assertEqual(snapshot["opensnitch"]["health"]["state"], "ACTIVE")
-        self.assertEqual(snapshot["opensnitch"]["health"]["event_stream"], "OBSERVED")
-        self.assertEqual(snapshot["opensnitch"]["health"]["freshness"], "FRESH")
+    def test_expired_evidence_is_never_revived_by_a_live_socket(self):
+        for age in (31, 60, 300):
+            for connected in (False, True):
+                with self.subTest(age=age, connected=connected):
+                    sample = self.projection(age)
+                    before = sample["fresh_until"]
+                    snapshot = self.read_projection(sample, connected=connected, policy="STALE")
+                    op = snapshot["opensnitch"]
+                    self.assertEqual(op["state"], "DEGRADED" if connected or age < 120 else "UNAVAILABLE")
+                    self.assertEqual(snapshot["fresh_until"], before)
+                    self.assertFalse(op["health"]["healthy"])
+                    self.assertEqual(op["health"]["freshness"], "STALE")
+                    self.assertEqual(op["capabilities"]["rule_mutation"], "UNAVAILABLE")
+        self.assertEqual(self.read_projection(self.projection())["opensnitch"]["state"], "OPERATING")
 
-    def test_invalid_heartbeat_timestamp_uses_live_connection_not_stale_alarm(self):
-        now = datetime.now(timezone.utc)
-        value = {
-            "schema": "greyward.security.network/v1",
-            "opensnitch": {
-                "state": "OPERATING",
-                "detail": "stale",
-                "last_seen": "invalid timestamp",
-                "health": {"state": "ACTIVE"},
-            },
-        }
-        with tempfile.TemporaryDirectory() as directory:
-            state_path = Path(directory) / "network-protection.json"
-            state_path.write_text(json.dumps(value), encoding="utf-8")
-            with patch.object(user_bus, "NETWORK_STATE_PATH", state_path), patch.object(user_bus, "_probe_network_link", return_value=True), patch.object(user_bus, "now", return_value=now):
-                snapshot = user_bus.network_summary()
-        self.assertEqual(snapshot["opensnitch"]["state"], "OPERATING")
-        self.assertEqual(snapshot["opensnitch"]["health"]["state"], "IDLE")
-        self.assertEqual(snapshot["opensnitch"]["health"]["freshness"], "FRESH")
+    def test_disconnected_or_unverified_engine_cannot_be_promoted(self):
+        for sample in (self.projection(policy_error="recovery"),
+                       self.projection(opensnitch={"state":"DEGRADED"}),
+                       self.projection(opensnitch={"state":"UNAVAILABLE"}),
+                       self.projection(opensnitch={"state":"OPERATING","last_seen":"invalid"}),
+                       self.projection(opensnitch={"state":"OPERATING","last_seen":user_bus.stamp(user_bus.now()-timedelta(minutes=5))}),
+                       self.projection(age=-120), self.projection(fresh_until=user_bus.stamp(user_bus.now())),
+                       self.projection(fresh_until="2099-01-01T00:00:00Z"),
+                       self.projection(generated_at="2026-10-10T01:02:03")):
+            with self.subTest(sample=sample):
+                op = self.read_projection(sample)["opensnitch"]
+                self.assertNotEqual(op["state"], "OPERATING")
+                self.assertFalse(op["health"]["healthy"])
+                self.assertFalse(op["capabilities"]["rules"])
+        for policy in ("STALE", "DEGRADED"):
+            self.assertEqual(self.read_projection(self.projection(), policy=policy)["opensnitch"]["state"], "DEGRADED")
 
-    def test_recent_stale_unreachable_link_is_degraded(self):
-        now = datetime.now(timezone.utc)
-        value = {
-            "schema": "greyward.security.network/v1",
-            "opensnitch": {
-                "state": "OPERATING",
-                "detail": "stale",
-                "last_seen": (now - timedelta(seconds=60)).isoformat().replace("+00:00", "Z"),
-                "health": {"state": "ACTIVE"},
-            },
-        }
-        with tempfile.TemporaryDirectory() as directory:
-            state_path = Path(directory) / "network-protection.json"
-            state_path.write_text(json.dumps(value), encoding="utf-8")
-            with patch.object(user_bus, "NETWORK_STATE_PATH", state_path), patch.object(user_bus, "_probe_network_link", return_value=False), patch.object(user_bus, "now", return_value=now):
-                snapshot = user_bus.network_summary()
-        self.assertEqual(snapshot["opensnitch"]["state"], "DEGRADED")
-        self.assertEqual(snapshot["opensnitch"]["health"]["state"], "DEGRADED")
-        self.assertIn("not connected", snapshot["opensnitch"]["health"]["detail"])
+    def test_stale_status_disables_decisions_and_retains_historical_blocks(self):
+        import os, time
+        threat = {"state":"READY", "enabled":True, "exceptions":[{"id":"stale"}],
+                  "recent_blocked_connections":[{"event_id":"past"}]}
+        row = {"uid":os.getuid(), "stamp":time.monotonic(), "ref":"request"}
+        for age in (0, 100, 0):
+            snapshot = self.read_projection(self.projection(age, threat_intel=threat, port_requests=[row]))
+            self.assertEqual(snapshot["threat_intel"]["state"], "ERROR" if age else "READY")
+            self.assertEqual(snapshot["port_requests"], [] if age else [row])
+            self.assertEqual(snapshot["threat_intel"]["recent_blocked_connections"], [{"event_id":"past"}])
+            self.assertEqual(snapshot["threat_intel"]["exceptions"], [] if age else [{"id":"stale"}])
 
-    def test_stale_but_reachable_link_stays_operating(self):
-        now = datetime.now(timezone.utc)
-        value = {
-            "schema": "greyward.security.network/v1",
-            "opensnitch": {
-                "state": "DEGRADED",
-                "detail": "stale",
-                "last_seen": (now - timedelta(minutes=5)).isoformat().replace("+00:00", "Z"),
-                "health": {"state": "DEGRADED"},
-            },
-        }
-        with tempfile.TemporaryDirectory() as directory:
-            state_path = Path(directory) / "network-protection.json"
-            state_path.write_text(json.dumps(value), encoding="utf-8")
-            with patch.object(user_bus, "NETWORK_STATE_PATH", state_path), patch.object(user_bus, "_probe_network_link", return_value=True), patch.object(user_bus, "now", return_value=now):
-                snapshot = user_bus.network_summary()
-        self.assertEqual(snapshot["opensnitch"]["state"], "OPERATING")
-        self.assertEqual(snapshot["opensnitch"]["health"]["state"], "IDLE")
-        self.assertEqual(snapshot["opensnitch"]["health"]["freshness"], "FRESH")
+    def test_quiet_link_and_newest_decision_in_busy_window(self):
+        events = [{"occurred_at": user_bus.stamp(user_bus.now()-timedelta(minutes=4))}] * 300
+        idle = self.read_projection(self.projection(activity=events))["opensnitch"]
+        self.assertEqual(idle["state"], "OPERATING")
+        self.assertEqual(idle["health"]["state"], "IDLE")
+        events.insert(0, {"occurred_at":user_bus.stamp(user_bus.now())})
+        live = self.read_projection(self.projection(activity=events))["opensnitch"]
+        self.assertEqual(live["health"]["state"], "ACTIVE")
+        self.assertEqual(live["health"]["event_stream"], "OBSERVED")
 
-    def test_stale_unreachable_link_becomes_unavailable(self):
-        now = datetime.now(timezone.utc)
-        value = {
-            "schema": "greyward.security.network/v1",
-            "opensnitch": {
-                "state": "DEGRADED",
-                "detail": "stale",
-                "last_seen": (now - timedelta(minutes=5)).isoformat().replace("+00:00", "Z"),
-                "health": {"state": "DEGRADED"},
-            },
-        }
-        with tempfile.TemporaryDirectory() as directory:
-            state_path = Path(directory) / "network-protection.json"
-            state_path.write_text(json.dumps(value), encoding="utf-8")
-            with patch.object(user_bus, "NETWORK_STATE_PATH", state_path), patch.object(user_bus, "_probe_network_link", return_value=False), patch.object(user_bus, "now", return_value=now):
-                snapshot = user_bus.network_summary()
-        self.assertEqual(snapshot["opensnitch"]["state"], "UNAVAILABLE")
-        self.assertIn("control connection is unavailable", snapshot["opensnitch"]["detail"])
+    def test_invalid_network_snapshot_and_restricted_account_are_distinct(self):
+        for sample in (b"\xff", b"{", b"[]", self.projection(opensnitch={"health":[]}),
+                       self.projection(activity=[{"destination":1}]), self.projection(port_requests=None),
+                       self.projection(rules=False), self.projection(activity_next_sequence="bad"),
+                       FileNotFoundError()):
+            with self.subTest(sample=sample):
+                result = self.read_projection(sample)
+                self.assertEqual(result["opensnitch"]["state"], "UNAVAILABLE")
+                self.assertFalse(result["opensnitch"]["capabilities"]["activity"])
+        restricted = self.read_projection(PermissionError())
+        self.assertEqual(restricted["opensnitch"]["state"], "OPERATING")
+        self.assertEqual(restricted["activity"], [])
+        self.assertEqual(restricted["fresh_until"], restricted["policy"]["fresh_until"])
+        self.assertGreater(restricted["fresh_until"], user_bus.stamp(user_bus.now()))
+        self.assertFalse(restricted["opensnitch"]["capabilities"]["activity"])
+        with patch.object(user_bus, "network_summary", return_value=restricted):
+            self.assertEqual(user_bus.network_activity()["state"], "UNAVAILABLE")
+        self.assertEqual(self.read_projection(PermissionError(), policy="STALE")["opensnitch"]["state"], "UNAVAILABLE")
+
+    def test_usb_poll_cannot_renew_expired_network_summary(self):
+        context = Mock(events=[])
+        context.devices.return_value = ([], None)
+        with patch.object(user_bus, "STATE_PATH") as path:
+            for age in (10, 121):
+                issued = user_bus.now() - timedelta(seconds=age)
+                expiry = user_bus.stamp(issued+timedelta(seconds=120))
+                path.read_text.return_value = json.dumps({
+                    "schema":user_bus.SCHEMA, "state":"SECURE","generated_at":user_bus.stamp(issued),
+                    "fresh_until":expiry, "review_count":0, "recent_events":[], "live_states":[]})
+                result = user_bus.UsbContext.summary(context)
+                if age == 10:
+                    self.assertEqual(result["fresh_until"], expiry)
+                else:
+                    self.assertEqual(result["state"], "UNAVAILABLE")
+                    self.assertLessEqual(result["fresh_until"], user_bus.stamp(user_bus.now()))
+            path.read_text.return_value = '{"live_states":null}'
+            self.assertEqual(user_bus.UsbContext.summary(context)["state"], "UNAVAILABLE")
+
     def test_policy_projection_is_bounded_and_separate_from_upstream_rules(self):
         state = NetworkState()
         state.connected = True

@@ -274,6 +274,6 @@ class ShellExperienceTests(unittest.TestCase):
         event = {'decision': 'BLOCKED', 'threat': {'ip': '192.0.2.1'}, 'application': 'Test', 'occurred_at': dt.datetime.now(dt.timezone.utc).isoformat()}
         value = self.render(network={'activity': [event, event]})
         self.assertEqual(len(value['items']), 1)
-        self.assertEqual(value['items'][0]['severity'], 'INFO')
+        self.assertEqual(value['items'][0]['severity'], 'WARNING')
         event['occurred_at'] = '2000-01-01T00:00:00Z'
         self.assertEqual(self.render(network={'activity': [event]})['items'], [])

@@ -20,4 +20,13 @@
       <allow_active>auth_self</allow_active>
     </defaults>
   </action>
+  <action id="org.greyward.NetworkRules1.country">
+    <description>Change automatic country database downloads</description>
+    <message>Authenticate to change country database downloads for all users</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_self</allow_active>
+    </defaults>
+  </action>
 </policyconfig>

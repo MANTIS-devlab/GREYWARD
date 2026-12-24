@@ -583,6 +583,7 @@ def dnf5():
             {
                 "arch": arch,
                 "compatibility_hold": held,
+                "hold_source": ("DESKTOP" if name in desktop_constraints else "DNF5") if held else None,
                 "compatibility_reason": ('Held by the desktop compatibility policy' if name in desktop_constraints else 'Not selected by the dependency solver') if held else None,
                 "download_size": int(item.get("download_size") or 0),
                 "install_size": int(item.get("install_size") or 0),

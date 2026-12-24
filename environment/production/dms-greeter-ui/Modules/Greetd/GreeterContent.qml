@@ -34,41 +34,20 @@ Item {
     property string hyprlandCurrentLayout: ""
     property string hyprlandKeyboard: ""
     property int hyprlandLayoutCount: 0
-    property bool isPrimaryScreen: !Quickshell.screens?.length || screenName === Quickshell.screens[0]?.name
+    required property bool isPrimaryScreen
 
     property bool weatherInitialized: false
-    property bool awaitingExternalAuth: false
-    property bool pendingPasswordResponse: false
-    property bool passwordSubmitRequested: false
-    property int defaultAuthTimeoutMs: 10000
-    property int externalAuthTimeoutMs: 30000
-    property int memoryFlushDelayMs: 120
-    property string pendingLaunchCommand: ""
-    property var pendingLaunchEnv: []
-    property int passwordFailureCount: 0
-    property int passwordAttemptLimitHint: 0
-    property string authFeedbackMessage: ""
-    property string greetdPamText: ""
-    property string systemAuthPamText: ""
-    property string commonAuthPamText: ""
-    property string passwordAuthPamText: ""
-    property string systemLoginPamText: ""
-    property string systemLocalLoginPamText: ""
-    property string commonAuthPcPamText: ""
-    property string loginPamText: ""
-    property string faillockConfigText: ""
-    property string externalAuthAutoStartedForUser: ""
-    property bool fprintdProbeComplete: false
-    property bool fprintdHasDevice: false
-    property bool autoLoginOnSuccess: false
-    readonly property bool greeterPamStackHasFprint: greeterPamStackHasModule("pam_fprintd")
-    // Falls back to PAM-only detection until the fprintd D-Bus probe completes.
-    readonly property bool greeterPamHasFprint: greeterPamStackHasFprint && (!fprintdProbeComplete || fprintdHasDevice)
-    readonly property bool greeterPamHasU2f: greeterPamStackHasModule("pam_u2f")
-    readonly property bool greeterPamHasHowdy: greeterPamStackHasModule("pam_howdy")
+    readonly property string authFeedbackMessage: currentAuthMessage()
+    readonly property bool greeterPamHasFprint: GreeterState.hasFingerprint
+    readonly property bool greeterPamHasU2f: GreeterState.hasSecurityKey
+    readonly property bool greeterPamHasHowdy: GreeterState.hasFaceAuth
+    onGreeterExternalAuthAvailableChanged: {
+        if (greeterExternalAuthAvailable && isPrimaryScreen)
+            Qt.callLater(root.maybeAutoStartExternalAuth);
+    }
     readonly property bool greeterExternalAuthAvailable: (greeterPamHasFprint && GreetdSettings.greeterEnableFprint) || (greeterPamHasU2f && GreetdSettings.greeterEnableU2f) || greeterPamHasHowdy
     readonly property bool greeterPamHasExternalAuth: greeterPamHasFprint || greeterPamHasU2f || greeterPamHasHowdy
-    readonly property bool externalAuthInProgress: awaitingExternalAuth || (Greetd.state !== GreetdState.Inactive && passwordSubmitRequested && greeterPamHasExternalAuth && !pendingPasswordResponse)
+    readonly property bool externalAuthInProgress: GreeterState.awaitingExternalAuth || (Greetd.state !== GreetdState.Inactive && GreeterState.passwordSubmitRequested && greeterPamHasExternalAuth && !GreeterState.pendingPasswordResponse)
     readonly property string externalAuthStatusMessage: {
         if (!externalAuthInProgress)
             return "";
@@ -106,172 +85,22 @@ Item {
         WeatherService.forceRefresh();
     }
 
-    function stripPamComment(line) {
-        if (!line)
-            return "";
-        const trimmed = line.trim();
-        if (!trimmed || trimmed.startsWith("#"))
-            return "";
-        const hashIdx = trimmed.indexOf("#");
-        if (hashIdx >= 0)
-            return trimmed.substring(0, hashIdx).trim();
-        return trimmed;
-    }
-
-    function pamModuleEnabled(pamText, moduleName) {
-        if (!pamText || !moduleName)
-            return false;
-        const lines = pamText.split(/\r?\n/);
-        for (let i = 0; i < lines.length; i++) {
-            const line = stripPamComment(lines[i]);
-            if (!line)
-                continue;
-            if (line.includes(moduleName))
-                return true;
-        }
-        return false;
-    }
-
-    function pamTextIncludesFile(pamText, filename) {
-        if (!pamText || !filename)
-            return false;
-        const lines = pamText.split(/\r?\n/);
-        for (let i = 0; i < lines.length; i++) {
-            const line = stripPamComment(lines[i]);
-            if (!line)
-                continue;
-            if (line.includes(filename) && (line.includes("include") || line.includes("substack") || line.startsWith("@include")))
-                return true;
-        }
-        return false;
-    }
-
-    function greeterPamStackHasModule(moduleName) {
-        if (pamModuleEnabled(greetdPamText, moduleName))
-            return true;
-        const includedPamStacks = [["system-auth", systemAuthPamText], ["common-auth", commonAuthPamText], ["password-auth", passwordAuthPamText], ["system-login", systemLoginPamText], ["system-local-login", systemLocalLoginPamText], ["common-auth-pc", commonAuthPcPamText], ["login", loginPamText]];
-        for (let i = 0; i < includedPamStacks.length; i++) {
-            const stack = includedPamStacks[i];
-            if (pamTextIncludesFile(greetdPamText, stack[0]) && pamModuleEnabled(stack[1], moduleName))
-                return true;
-        }
-        return false;
-    }
-
-    function usesPamLockoutPolicy(pamText) {
-        if (!pamText)
-            return false;
-        const lines = pamText.split(/\r?\n/);
-        for (let i = 0; i < lines.length; i++) {
-            const line = stripPamComment(lines[i]);
-            if (!line)
-                continue;
-            if (line.includes("pam_faillock.so") || line.includes("pam_tally2.so") || line.includes("pam_tally.so"))
-                return true;
-        }
-        return false;
-    }
-
-    function parsePamLineDenyValue(pamText) {
-        if (!pamText)
-            return -1;
-        const lines = pamText.split(/\r?\n/);
-        for (let i = 0; i < lines.length; i++) {
-            const line = stripPamComment(lines[i]);
-            if (!line)
-                continue;
-            if (!line.includes("pam_faillock.so") && !line.includes("pam_tally2.so") && !line.includes("pam_tally.so"))
-                continue;
-            const denyMatch = line.match(/\bdeny\s*=\s*(\d+)\b/i);
-            if (!denyMatch)
-                continue;
-            const parsed = parseInt(denyMatch[1], 10);
-            if (!isNaN(parsed))
-                return parsed;
-        }
-        return -1;
-    }
-
-    function parseFaillockDenyValue(configText) {
-        if (!configText)
-            return -1;
-        const lines = configText.split(/\r?\n/);
-        for (let i = 0; i < lines.length; i++) {
-            const line = stripPamComment(lines[i]);
-            if (!line)
-                continue;
-            const denyMatch = line.match(/^deny\s*=\s*(\d+)\s*$/i);
-            if (!denyMatch)
-                continue;
-            const parsed = parseInt(denyMatch[1], 10);
-            if (!isNaN(parsed))
-                return parsed;
-        }
-        return -1;
-    }
-
-    function refreshPasswordAttemptPolicyHint() {
-        const pamSources = [greetdPamText, systemAuthPamText, commonAuthPamText, passwordAuthPamText, systemLoginPamText, systemLocalLoginPamText, commonAuthPcPamText, loginPamText];
-        let lockoutConfigured = false;
-        let denyFromPam = -1;
-        for (let i = 0; i < pamSources.length; i++) {
-            const source = pamSources[i];
-            if (!source)
-                continue;
-            if (usesPamLockoutPolicy(source))
-                lockoutConfigured = true;
-            const denyValue = parsePamLineDenyValue(source);
-            if (denyValue >= 0 && (denyFromPam < 0 || denyValue < denyFromPam))
-                denyFromPam = denyValue;
-        }
-
-        if (!lockoutConfigured) {
-            passwordAttemptLimitHint = 0;
-            return;
-        }
-
-        const denyFromConfig = parseFaillockDenyValue(faillockConfigText);
-        if (denyFromConfig >= 0) {
-            passwordAttemptLimitHint = denyFromConfig;
-            return;
-        }
-
-        if (denyFromPam >= 0) {
-            passwordAttemptLimitHint = denyFromPam;
-            return;
-        }
-
-        // pam_faillock default deny value when no explicit config is set.
-        passwordAttemptLimitHint = 3;
-    }
-
     function isLikelyLockoutMessage(message) {
         const lower = (message || "").toLowerCase();
         return lower.includes("account is locked") || lower.includes("too many") || lower.includes("maximum number of");
     }
 
     function currentAuthMessage() {
+        if (GreeterState.pamState === "session")
+            return I18n.tr("Choose an available desktop session");
         if (GreeterState.pamState === "error")
             return I18n.tr("Authentication error - try again");
         if (GreeterState.pamState === "max")
             return I18n.tr("Too many failed attempts - account may be locked");
-        if (GreeterState.pamState === "fail") {
-            if (passwordAttemptLimitHint > 0) {
-                const attempt = Math.max(1, Math.min(passwordFailureCount, passwordAttemptLimitHint));
-                const remaining = Math.max(passwordAttemptLimitHint - attempt, 0);
-                if (remaining > 0) {
-                    return I18n.tr("Authentication failed - attempt %1 of %2").arg(attempt).arg(passwordAttemptLimitHint);
-                }
-                return I18n.tr("Authentication failed - lockout can occur");
-            }
+        // A per-window counter cannot know the account's PAM lockout state.
+        if (GreeterState.pamState === "fail")
             return I18n.tr("Authentication failed - try again");
-        }
         return "";
-    }
-
-    function clearAuthFeedback() {
-        GreeterState.pamState = "";
-        authFeedbackMessage = "";
     }
 
     Connections {
@@ -279,10 +108,8 @@ Item {
         function onSettingsLoadedChanged() {
             if (GreetdSettings.settingsLoaded) {
                 initWeatherService();
-                if (isPrimaryScreen) {
+                if (isPrimaryScreen && !GreeterState.showPasswordInput)
                     applyLastSuccessfulUser();
-                    finalizeSessionSelection();
-                }
             }
         }
 
@@ -301,155 +128,17 @@ Item {
             if (!GreetdSettings.rememberLastSession && (GreetdMemory.lastSessionId || GreetdMemory.lastSessionDesktopId)) {
                 GreetdMemory.setLastSession("", "");
             }
-            finalizeSessionSelection();
-        }
-    }
-
-    FileView {
-        id: greetdPamWatcher
-        path: "/etc/pam.d/greetd"
-        printErrors: false
-        onLoaded: {
-            root.greetdPamText = text();
-            root.refreshPasswordAttemptPolicyHint();
-            root.maybeAutoStartExternalAuth();
-        }
-        onLoadFailed: {
-            root.greetdPamText = "";
-            root.refreshPasswordAttemptPolicyHint();
-        }
-    }
-
-    FileView {
-        id: systemAuthPamWatcher
-        path: "/etc/pam.d/system-auth"
-        printErrors: false
-        onLoaded: {
-            root.systemAuthPamText = text();
-            root.refreshPasswordAttemptPolicyHint();
-            root.maybeAutoStartExternalAuth();
-        }
-        onLoadFailed: {
-            root.systemAuthPamText = "";
-            root.refreshPasswordAttemptPolicyHint();
-        }
-    }
-
-    FileView {
-        id: commonAuthPamWatcher
-        path: "/etc/pam.d/common-auth"
-        printErrors: false
-        onLoaded: {
-            root.commonAuthPamText = text();
-            root.refreshPasswordAttemptPolicyHint();
-            root.maybeAutoStartExternalAuth();
-        }
-        onLoadFailed: {
-            root.commonAuthPamText = "";
-            root.refreshPasswordAttemptPolicyHint();
-        }
-    }
-
-    FileView {
-        id: passwordAuthPamWatcher
-        path: "/etc/pam.d/password-auth"
-        printErrors: false
-        onLoaded: {
-            root.passwordAuthPamText = text();
-            root.refreshPasswordAttemptPolicyHint();
-            root.maybeAutoStartExternalAuth();
-        }
-        onLoadFailed: {
-            root.passwordAuthPamText = "";
-            root.refreshPasswordAttemptPolicyHint();
-        }
-    }
-
-    FileView {
-        id: systemLoginPamWatcher
-        path: "/etc/pam.d/system-login"
-        printErrors: false
-        onLoaded: {
-            root.systemLoginPamText = text();
-            root.refreshPasswordAttemptPolicyHint();
-            root.maybeAutoStartExternalAuth();
-        }
-        onLoadFailed: {
-            root.systemLoginPamText = "";
-            root.refreshPasswordAttemptPolicyHint();
-        }
-    }
-
-    FileView {
-        id: systemLocalLoginPamWatcher
-        path: "/etc/pam.d/system-local-login"
-        printErrors: false
-        onLoaded: {
-            root.systemLocalLoginPamText = text();
-            root.refreshPasswordAttemptPolicyHint();
-            root.maybeAutoStartExternalAuth();
-        }
-        onLoadFailed: {
-            root.systemLocalLoginPamText = "";
-            root.refreshPasswordAttemptPolicyHint();
-        }
-    }
-
-    FileView {
-        id: commonAuthPcPamWatcher
-        path: "/etc/pam.d/common-auth-pc"
-        printErrors: false
-        onLoaded: {
-            root.commonAuthPcPamText = text();
-            root.refreshPasswordAttemptPolicyHint();
-            root.maybeAutoStartExternalAuth();
-        }
-        onLoadFailed: {
-            root.commonAuthPcPamText = "";
-            root.refreshPasswordAttemptPolicyHint();
-        }
-    }
-
-    FileView {
-        id: loginPamWatcher
-        path: "/etc/pam.d/login"
-        printErrors: false
-        onLoaded: {
-            root.loginPamText = text();
-            root.refreshPasswordAttemptPolicyHint();
-            root.maybeAutoStartExternalAuth();
-        }
-        onLoadFailed: {
-            root.loginPamText = "";
-            root.refreshPasswordAttemptPolicyHint();
-        }
-    }
-
-    FileView {
-        id: faillockConfigWatcher
-        path: "/etc/security/faillock.conf"
-        printErrors: false
-        onLoaded: {
-            root.faillockConfigText = text();
-            root.refreshPasswordAttemptPolicyHint();
-        }
-        onLoadFailed: {
-            root.faillockConfigText = "";
-            root.refreshPasswordAttemptPolicyHint();
         }
     }
 
     Component.onCompleted: {
         initWeatherService();
-        refreshPasswordAttemptPolicyHint();
 
-        if (isPrimaryScreen)
+        if (isPrimaryScreen && !GreeterState.showPasswordInput)
             applyLastSuccessfulUser();
 
         if (CompositorService.isHyprland)
             updateHyprlandLayout();
-
-        fprintdDeviceProbe.running = true;
     }
 
     function applyPickerPreviewTheme() {
@@ -501,14 +190,10 @@ Item {
             return;
         root.manualUsernameEntry = false;
         root.skipAutoSelectUser = true;
-        awaitingExternalAuth = false;
-        pendingPasswordResponse = false;
-        passwordSubmitRequested = false;
-        authTimeout.interval = defaultAuthTimeoutMs;
-        authTimeout.stop();
-        clearAuthFeedback();
-        passwordFailureCount = 0;
-        externalAuthAutoStartedForUser = "";
+        GreeterState.stopPrompt();
+        GreeterState.clearFeedback();
+        GreeterState.externalAuthAutoStartedForUser = "";
+        GreeterState.autoLoginOnSuccess = false;
         if (Greetd.state !== GreetdState.Inactive)
             Greetd.cancelSession();
         const previousUser = GreeterState.username;
@@ -543,9 +228,8 @@ Item {
         if (!user)
             return;
         if (GreeterState.username !== user) {
-            passwordFailureCount = 0;
-            clearAuthFeedback();
-            externalAuthAutoStartedForUser = "";
+            GreeterState.clearFeedback();
+            GreeterState.externalAuthAutoStartedForUser = "";
         }
         root.pickerThemeUsername = user;
         GreeterState.username = user;
@@ -553,22 +237,17 @@ Item {
         GreeterState.showPasswordInput = true;
         root.userListOpen = false;
         GreeterState.passwordBuffer = "";
-        pendingPasswordResponse = false;
-        passwordSubmitRequested = false;
+        GreeterState.pendingPasswordResponse = false;
+        GreeterState.passwordSubmitRequested = false;
         maybeAutoStartExternalAuth();
     }
 
     function submitBufferedPassword() {
-        pendingPasswordResponse = false;
-        passwordSubmitRequested = false;
-        awaitingExternalAuth = false;
-        authTimeout.interval = defaultAuthTimeoutMs;
-        authTimeout.restart();
+        GreeterState.stopPrompt();
+        GreeterState.waitForPrompt(false);
         // Some PAM stacks expect an explicit empty response to advance U2F/fprint or fail normally.
         Greetd.respond(GreeterState.passwordBuffer || "");
         GreeterState.passwordBuffer = "";
-        inputField.text = "";
-        return true;
     }
 
     function startAuthSession(submitPassword) {
@@ -579,21 +258,20 @@ Item {
             return;
         const hasPasswordBuffer = GreeterState.passwordBuffer && GreeterState.passwordBuffer.length > 0;
         if (Greetd.state !== GreetdState.Inactive) {
-            if (pendingPasswordResponse && submitPassword)
+            if (GreeterState.pendingPasswordResponse && submitPassword)
                 submitBufferedPassword();
             else if (submitPassword)
-                passwordSubmitRequested = true;
+                GreeterState.passwordSubmitRequested = true;
             return;
         }
         if (!submitPassword && !hasPasswordBuffer && !root.greeterExternalAuthAvailable)
             return;
-        pendingPasswordResponse = false;
-        passwordSubmitRequested = submitPassword;
-        awaitingExternalAuth = !submitPassword && !hasPasswordBuffer && root.greeterExternalAuthAvailable;
+        GreeterState.pendingPasswordResponse = false;
+        GreeterState.passwordSubmitRequested = submitPassword;
+        GreeterState.awaitingExternalAuth = !submitPassword && !hasPasswordBuffer && root.greeterExternalAuthAvailable;
         // Let the effective PAM stack finish external authentication.
         const waitingOnPamExternalBeforePassword = submitPassword && root.greeterPamHasExternalAuth;
-        authTimeout.interval = (awaitingExternalAuth || waitingOnPamExternalBeforePassword) ? externalAuthTimeoutMs : defaultAuthTimeoutMs;
-        authTimeout.restart();
+        GreeterState.waitForPrompt(GreeterState.awaitingExternalAuth || waitingOnPamExternalBeforePassword);
         Greetd.createSession(GreeterState.username);
     }
 
@@ -604,14 +282,14 @@ Item {
             return;
         if (GreeterState.unlocking || Greetd.state !== GreetdState.Inactive)
             return;
-        if (passwordSubmitRequested)
+        if (GreeterState.passwordSubmitRequested)
             return;
         if (GreeterState.passwordBuffer && GreeterState.passwordBuffer.length > 0)
             return;
-        if (externalAuthAutoStartedForUser === GreeterState.username)
+        if (GreeterState.externalAuthAutoStartedForUser === GreeterState.username)
             return;
 
-        externalAuthAutoStartedForUser = GreeterState.username;
+        GreeterState.externalAuthAutoStartedForUser = GreeterState.username;
         startAuthSession(false);
     }
 
@@ -661,28 +339,6 @@ Item {
         }
     }
 
-    // Probe fprintd D-Bus for physically enrolled scanners to eliminate PAM stack false-positives.
-    Process {
-        id: fprintdDeviceProbe
-        running: false
-        // sh wrapper: emits PROBE_UNAVAILABLE if gdbus is absent or fprintd unreachable,
-        // keeping the PAM-only fallback active in those cases.
-        command: ["sh", "-c", "command -v gdbus >/dev/null 2>&1 || { echo PROBE_UNAVAILABLE; exit 0; }; " + "gdbus call --system " + "--dest net.reactivated.Fprint " + "--object-path /net/reactivated/Fprint/Manager " + "--method net.reactivated.Fprint.Manager.GetDevices 2>/dev/null " + "|| echo PROBE_UNAVAILABLE"]
-        stdout: StdioCollector {
-            onStreamFinished: {
-                if (text.includes("PROBE_UNAVAILABLE"))
-                    return; // PAM-only fallback stays active
-                root.fprintdHasDevice = text.includes("objectpath");
-                root.fprintdProbeComplete = true;
-                root.maybeAutoStartExternalAuth();
-            }
-        }
-        onExited: function (exitCode, exitStatus) {
-            if (!root.fprintdProbeComplete)
-                root.maybeAutoStartExternalAuth(); // PAM-only fallback stays active
-        }
-    }
-
     Connections {
         target: CompositorService.isHyprland ? Hyprland : null
         enabled: CompositorService.isHyprland
@@ -698,9 +354,6 @@ Item {
         enabled: isPrimaryScreen
         function onLastSuccessfulUserChanged() {
             applyLastSuccessfulUser();
-        }
-        function onMemoryReadyChanged() {
-            finalizeSessionSelection();
         }
     }
 
@@ -967,15 +620,7 @@ Item {
 
                         DankCircularImage {
                             anchors.fill: parent
-                            imageSource: {
-                                const displayUser = GreeterState.username || root.pickerThemeUsername;
-                                if (!displayUser)
-                                    return "";
-                                const cachedPath = GreeterUsersService.profileImagePath(displayUser);
-                                if (!cachedPath)
-                                    return "";
-                                return encodeFileUrl(cachedPath);
-                            }
+                            imageSource: GreeterUsersService.profileImageSource(GreeterState.username || root.pickerThemeUsername)
                             fallbackIcon: "material:person"
                         }
 
@@ -1059,11 +704,11 @@ Item {
                             visible: root.showUserPicker && !GreeterState.showPasswordInput
                             expanded: root.userListOpen
                             autoLoginVisible: root.autoLoginAvailable
-                            autoLoginChecked: root.autoLoginOnSuccess
+                            autoLoginChecked: GreeterState.autoLoginOnSuccess
                             manualEntryVisible: true
                             onUserSelected: username => root.selectUser(username)
                             onToggleRequested: root.userListOpen = !root.userListOpen
-                            onAutoLoginToggled: root.autoLoginOnSuccess = !root.autoLoginOnSuccess
+                            onAutoLoginToggled: GreeterState.autoLoginOnSuccess = !GreeterState.autoLoginOnSuccess
                             onManualEntryRequested: root.enterManualUsernameEntry()
                         }
 
@@ -1083,6 +728,20 @@ Item {
                             id: inputField
 
                             property bool syncingFromState: false
+                            readonly property string sharedText: GreeterState.showPasswordInput ? GreeterState.passwordBuffer : GreeterState.usernameInput
+
+                            // Another display or the login service may have changed
+                            // the field. Do not feed that change back as a local edit.
+                            function syncInput() {
+                                if (text === sharedText)
+                                    return;
+                                parent.showPassword = false;
+                                syncingFromState = true;
+                                text = sharedText;
+                                cursorPosition = text.length;
+                                syncingFromState = false;
+                            }
+                            onSharedTextChanged: syncInput()
 
                             anchors.fill: parent
                             anchors.leftMargin: lockIcon.width + Theme.spacingM * 2
@@ -1124,7 +783,7 @@ Item {
                                 if (GreeterState.showPasswordInput) {
                                     GreeterState.passwordBuffer = text;
                                     if (!text || text.length === 0)
-                                        root.passwordSubmitRequested = false;
+                                        GreeterState.passwordSubmitRequested = false;
                                 } else {
                                     GreeterState.usernameInput = text;
                                 }
@@ -1143,9 +802,7 @@ Item {
                             }
 
                             Component.onCompleted: {
-                                syncingFromState = true;
-                                text = GreeterState.showPasswordInput ? GreeterState.passwordBuffer : GreeterState.usernameInput;
-                                syncingFromState = false;
+                                syncInput();
                                 if (isPrimaryScreen && !powerMenu.isVisible)
                                     forceActiveFocus();
                             }
@@ -1173,7 +830,7 @@ Item {
                                 if (GreeterState.unlocking) {
                                     return I18n.tr("Logging in...");
                                 }
-                                if (Greetd.state !== GreetdState.Inactive && !awaitingExternalAuth && !pendingPasswordResponse) {
+                                if (Greetd.state !== GreetdState.Inactive && !GreeterState.awaitingExternalAuth && !GreeterState.pendingPasswordResponse) {
                                     return I18n.tr("Authenticating...");
                                 }
                                 if (GreeterState.showPasswordInput) {
@@ -1184,7 +841,7 @@ Item {
                                 }
                                 return I18n.tr("Username...");
                             }
-                            color: (GreeterState.unlocking || (Greetd.state !== GreetdState.Inactive && !awaitingExternalAuth && !pendingPasswordResponse)) ? Theme.primary : Theme.outline
+                            color: (GreeterState.unlocking || (Greetd.state !== GreetdState.Inactive && !GreeterState.awaitingExternalAuth && !GreeterState.pendingPasswordResponse)) ? Theme.primary : Theme.outline
                             font.pixelSize: Theme.fontSizeMedium
                             opacity: (GreeterState.showPasswordInput ? GreeterState.passwordBuffer.length === 0 : (root.showUserPicker ? false : GreeterState.usernameInput.length === 0)) ? 1 : 0
 
@@ -1241,8 +898,12 @@ Item {
                             anchors.verticalCenter: parent.verticalCenter
                             iconName: parent.showPassword ? "visibility_off" : "visibility"
                             buttonSize: 32
-                            visible: GreeterState.showPasswordInput && GreeterState.passwordBuffer.length > 0 && (Greetd.state === GreetdState.Inactive || awaitingExternalAuth || pendingPasswordResponse) && !GreeterState.unlocking
+                            visible: GreeterState.showPasswordInput && GreeterState.passwordBuffer.length > 0 && (Greetd.state === GreetdState.Inactive || GreeterState.awaitingExternalAuth || GreeterState.pendingPasswordResponse) && !GreeterState.unlocking
                             enabled: visible
+                            onVisibleChanged: {
+                                if (!visible)
+                                    parent.showPassword = false;
+                            }
                             onClicked: parent.showPassword = !parent.showPassword
                         }
                         DankActionButton {
@@ -1253,7 +914,7 @@ Item {
                             anchors.verticalCenter: parent.verticalCenter
                             iconName: root.greeterPamHasFprint ? "fingerprint" : "key"
                             buttonSize: 32
-                            visible: GreeterState.showPasswordInput && root.greeterExternalAuthAvailable && GreeterState.passwordBuffer.length === 0 && (Greetd.state === GreetdState.Inactive || awaitingExternalAuth || pendingPasswordResponse) && !GreeterState.unlocking
+                            visible: GreeterState.showPasswordInput && root.greeterExternalAuthAvailable && GreeterState.passwordBuffer.length === 0 && (Greetd.state === GreetdState.Inactive || GreeterState.awaitingExternalAuth || GreeterState.pendingPasswordResponse) && !GreeterState.unlocking
                             enabled: visible
                             onClicked: root.startAuthSession(false)
                         }
@@ -1265,7 +926,7 @@ Item {
                             anchors.verticalCenter: parent.verticalCenter
                             iconName: "keyboard"
                             buttonSize: 32
-                            visible: (Greetd.state === GreetdState.Inactive || awaitingExternalAuth || pendingPasswordResponse) && !GreeterState.unlocking && (!root.showUserPicker || GreeterState.showPasswordInput)
+                            visible: (Greetd.state === GreetdState.Inactive || GreeterState.awaitingExternalAuth || GreeterState.pendingPasswordResponse) && !GreeterState.unlocking && (!root.showUserPicker || GreeterState.showPasswordInput)
                             enabled: visible
                             onClicked: {
                                 if (keyboard_controller.isKeyboardActive) {
@@ -1284,7 +945,7 @@ Item {
                             anchors.verticalCenter: parent.verticalCenter
                             iconName: "keyboard_return"
                             buttonSize: 36
-                            visible: (Greetd.state === GreetdState.Inactive || awaitingExternalAuth || pendingPasswordResponse) && !GreeterState.unlocking && (!root.showUserPicker || GreeterState.showPasswordInput)
+                            visible: (Greetd.state === GreetdState.Inactive || GreeterState.awaitingExternalAuth || GreeterState.pendingPasswordResponse) && !GreeterState.unlocking && (!root.showUserPicker || GreeterState.showPasswordInput)
                             enabled: true
                             onClicked: {
                                 if (GreeterState.showPasswordInput) {
@@ -1742,52 +1403,33 @@ Item {
                     const idx = GreeterState.sessionList.indexOf(value);
                     if (idx < 0)
                         return;
-                    GreeterState.sessionManuallySelected = true;
-                    GreeterState.currentSessionIndex = idx;
-                    GreeterState.selectedSession = GreeterState.sessionExecs[idx];
-                    GreeterState.selectedSessionPath = GreeterState.sessionPaths[idx];
-                    GreeterState.selectedSessionDesktopId = GreeterState.sessionDesktopIds[idx];
-                    GreeterState.selectedSessionDesktopNames = GreeterState.sessionDesktopNames[idx] || "";
+                    GreeterState.manualSessionPath = GreeterState.sessions[idx].path;
                 }
             }
         }
     }
 
-    property string currentSessionName: GreeterState.sessionList[GreeterState.currentSessionIndex] || ""
-
-    function finalizeSessionSelection() {
-        if (GreeterState.sessionManuallySelected)
-            return;
-        if (GreeterState.sessionList.length === 0)
-            return;
-        if (!GreetdMemory.memoryReady)
-            return;
-        if (!GreetdSettings.settingsLoaded)
-            return;
-
-        const savedSession = GreetdSettings.rememberLastSession ? GreetdMemory.lastSessionId : "";
-        const savedDesktopId = GreetdSettings.rememberLastSession ? (GreetdMemory.lastSessionDesktopId || desktopIdFromPath(GreetdMemory.lastSessionId)) : "";
-        if ((savedSession || savedDesktopId) && GreetdSettings.rememberLastSession) {
-            for (var i = 0; i < GreeterState.sessionPaths.length; i++) {
-                if ((savedDesktopId && GreeterState.sessionDesktopIds[i] === savedDesktopId) || (savedSession && GreeterState.sessionPaths[i] === savedSession)) {
-                    GreeterState.currentSessionIndex = i;
-                    GreeterState.selectedSession = GreeterState.sessionExecs[i] || "";
-                    GreeterState.selectedSessionPath = GreeterState.sessionPaths[i];
-                    GreeterState.selectedSessionDesktopId = GreeterState.sessionDesktopIds[i] || "";
-                    GreeterState.selectedSessionDesktopNames = GreeterState.sessionDesktopNames[i] || "";
-                    return;
-                }
-            }
+    // Desktop files finish loading in arbitrary order. Always derive the
+    // displayed label and the launch request from the same complete entry.
+    readonly property string defaultSessionPath: "/usr/share/wayland-sessions/greyward-labwc.desktop"
+    readonly property var currentSession: {
+        const entries = GreeterState.sessions;
+        const chosen = GreeterState.manualSessionPath;
+        if (chosen)
+            return entries.find(item => item.path === chosen) ?? null;
+        if (GreetdMemory.memoryReady && GreetdSettings.settingsLoaded && GreetdSettings.rememberLastSession) {
+            const saved = GreetdMemory.lastSessionId;
+            const id = GreetdMemory.lastSessionDesktopId || desktopIdFromPath(saved);
+            const match = entries.find(item => item.path === saved)
+                || (!saved && entries.find(item => item.id === id));
+            if (match)
+                return match;
         }
-
-        GreeterState.currentSessionIndex = 0;
-        GreeterState.selectedSession = GreeterState.sessionExecs[0] || "";
-        GreeterState.selectedSessionPath = GreeterState.sessionPaths[0] || "";
-        GreeterState.selectedSessionDesktopId = GreeterState.sessionDesktopIds[0] || "";
-        GreeterState.selectedSessionDesktopNames = GreeterState.sessionDesktopNames[0] || "";
+        return entries.find(item => item.path === defaultSessionPath) ?? null;
     }
+    readonly property string currentSessionName: currentSession?.name ?? I18n.tr("Select a session")
 
-    property var sessionDirs: {
+    readonly property var sessionDirs: {
         const homeDir = Quickshell.env("HOME") || "";
         const dirs = ["/usr/share/wayland-sessions", "/usr/share/xsessions", "/usr/local/share/wayland-sessions", "/usr/local/share/xsessions"];
 
@@ -1805,23 +1447,29 @@ Item {
             });
         }
 
-        // _addSession guards against a session name already existing
-        // so we have to load from the user directories first so they
-        // correctly override a system configuration
-        return dirs.reverse();
+        return Array.from(new Set(dirs.reverse()));
     }
 
-    property var _pendingFiles: ({})
-    property int _pendingCount: 0
+    property var requestedFiles: ({})
 
     function _addSession(path, name, exec, desktopNames) {
-        if (!name || !exec || GreeterState.sessionList.includes(name))
+        if (!name || !exec)
             return;
-        GreeterState.sessionList = GreeterState.sessionList.concat([name]);
-        GreeterState.sessionExecs = GreeterState.sessionExecs.concat([exec]);
-        GreeterState.sessionPaths = GreeterState.sessionPaths.concat([path]);
-        GreeterState.sessionDesktopIds = GreeterState.sessionDesktopIds.concat([desktopIdFromPath(path)]);
-        GreeterState.sessionDesktopNames = GreeterState.sessionDesktopNames.concat([desktopNames]);
+        const entries = GreeterState.sessions.slice();
+        const index = entries.findIndex(item => item.name === name);
+        const item = {path, name, exec, desktopNames, id: desktopIdFromPath(path)};
+        if (index >= 0) {
+            if (path !== defaultSessionPath)
+                return;
+            entries[index] = item;
+        } else {
+            entries.push(item);
+        }
+        entries.sort((a, b) => {
+            const priority = Number(b.path === defaultSessionPath) - Number(a.path === defaultSessionPath);
+            return priority || a.name.localeCompare(b.name);
+        });
+        GreeterState.sessions = entries;
     }
 
     function _parseDesktopFile(content, path) {
@@ -1853,20 +1501,12 @@ Item {
     }
 
     function _loadDesktopFile(filePath) {
-        if (_pendingFiles[filePath])
+        if (requestedFiles[filePath])
             return;
-        _pendingFiles[filePath] = true;
-        _pendingCount++;
-
-        const loader = desktopFileLoader.createObject(root, {
+        requestedFiles[filePath] = true;
+        desktopFileLoader.createObject(root, {
             "filePath": filePath
         });
-    }
-
-    function _onFileLoaded(filePath) {
-        _pendingCount--;
-        if (_pendingCount === 0)
-            Qt.callLater(finalizeSessionSelection);
     }
 
     Component {
@@ -1879,12 +1519,10 @@ Item {
 
             onLoaded: {
                 root._parseDesktopFile(text(), filePath);
-                root._onFileLoaded(filePath);
                 fv.destroy();
             }
 
             onLoadFailed: {
-                root._onFileLoaded(filePath);
                 fv.destroy();
             }
         }
@@ -1922,65 +1560,41 @@ Item {
 
         function onAuthMessage(message, error, responseRequired, echoResponse) {
             if (responseRequired) {
-                awaitingExternalAuth = false;
-                pendingPasswordResponse = true;
-                const hasPasswordBuffer = GreeterState.passwordBuffer && GreeterState.passwordBuffer.length > 0;
-                if (!passwordSubmitRequested && hasPasswordBuffer)
-                    passwordSubmitRequested = true;
-                if (passwordSubmitRequested && !root.submitBufferedPassword())
-                    passwordSubmitRequested = false;
-                if (passwordSubmitRequested || hasPasswordBuffer) {
-                    authTimeout.interval = defaultAuthTimeoutMs;
-                    authTimeout.restart();
-                } else {
-                    authTimeout.stop();
-                }
+                GreeterState.awaitingExternalAuth = false;
+                GreeterState.pendingPasswordResponse = true;
+                // An external method may fall back while the user is still
+                // typing. Only an explicit submission may answer this prompt.
+                if (GreeterState.passwordSubmitRequested)
+                    root.submitBufferedPassword();
+                else
+                    GreeterState.pausePrompt();
                 return;
             }
-            pendingPasswordResponse = false;
-            if (!passwordSubmitRequested)
-                awaitingExternalAuth = root.greeterExternalAuthAvailable;
-            if (awaitingExternalAuth || (passwordSubmitRequested && root.greeterPamHasExternalAuth))
-                authTimeout.interval = externalAuthTimeoutMs;
-            else
-                authTimeout.interval = defaultAuthTimeoutMs;
-            authTimeout.restart();
+            GreeterState.pendingPasswordResponse = false;
+            if (!GreeterState.passwordSubmitRequested)
+                GreeterState.awaitingExternalAuth = root.greeterExternalAuthAvailable;
+            GreeterState.waitForPrompt(GreeterState.awaitingExternalAuth || (GreeterState.passwordSubmitRequested && root.greeterPamHasExternalAuth));
             Greetd.respond("");
         }
 
         function onStateChanged() {
-            if (Greetd.state === GreetdState.Inactive) {
-                awaitingExternalAuth = false;
-                pendingPasswordResponse = false;
-                authTimeout.interval = defaultAuthTimeoutMs;
-                authTimeout.stop();
-                passwordSubmitRequested = false;
-            }
+            if (Greetd.state === GreetdState.Inactive)
+                GreeterState.stopPrompt();
         }
 
         function onReadyToLaunch() {
-            awaitingExternalAuth = false;
-            pendingPasswordResponse = false;
-            passwordSubmitRequested = false;
-            authTimeout.interval = defaultAuthTimeoutMs;
-            authTimeout.stop();
-            passwordFailureCount = 0;
-            clearAuthFeedback();
-            const sessionCmd = GreeterState.selectedSession || GreeterState.sessionExecs[GreeterState.currentSessionIndex];
-            const sessionPath = GreeterState.selectedSessionPath || GreeterState.sessionPaths[GreeterState.currentSessionIndex];
-            const sessionDesktopId = GreeterState.selectedSessionDesktopId || GreeterState.sessionDesktopIds[GreeterState.currentSessionIndex] || desktopIdFromPath(sessionPath);
-            const sessionDesktopNames = GreeterState.selectedSessionDesktopNames || GreeterState.sessionDesktopNames[GreeterState.currentSessionIndex] || "";
-            if (!sessionCmd) {
-                GreeterState.pamState = "error";
-                authFeedbackMessage = currentAuthMessage();
-                placeholderDelay.restart();
+            GreeterState.stopPrompt();
+            GreeterState.passwordBuffer = "";
+            GreeterState.clearFeedback();
+            const selected = root.currentSession;
+            if (!selected) {
+                GreeterState.fail("session");
                 return;
             }
 
             GreeterState.unlocking = true;
-            launchTimeout.restart();
             if (GreetdSettings.rememberLastSession) {
-                GreetdMemory.setLastSession(sessionPath, sessionDesktopId);
+                GreetdMemory.setLastSession(selected.path, selected.id);
             } else if (GreetdMemory.lastSessionId || GreetdMemory.lastSessionDesktopId) {
                 GreetdMemory.setLastSession("", "");
             }
@@ -1989,109 +1603,21 @@ Item {
             } else if (GreetdMemory.lastSuccessfulUser) {
                 GreetdMemory.setLastSuccessfulUser("");
             }
-            if (root.autoLoginOnSuccess)
+            if (GreeterState.autoLoginOnSuccess)
                 greeterAutoLoginPendingProcess.running = true;
-            pendingLaunchCommand = sessionCmd;
-            pendingLaunchEnv = sessionLaunchEnv(sessionDesktopId, sessionDesktopNames).concat(["DMS_GREETER_AUTH_TIME=" + Math.floor(Date.now() / 1000)]);
+            const env = sessionLaunchEnv(selected.id, selected.desktopNames).concat(["DMS_GREETER_AUTH_TIME=" + Math.floor(Date.now() / 1000)]);
             if (Quickshell.env("DMS_VOID") === "1")
-                pendingLaunchEnv.push("LIBSEAT_BACKEND=logind");
-            memoryFlushTimer.restart();
+                env.push("LIBSEAT_BACKEND=logind");
+            GreeterState.scheduleLaunch(selected.exec, env);
         }
 
         function onAuthFailure(message) {
-            awaitingExternalAuth = false;
-            pendingPasswordResponse = false;
-            passwordSubmitRequested = false;
-            authTimeout.interval = defaultAuthTimeoutMs;
-            authTimeout.stop();
-            launchTimeout.stop();
-            GreeterState.unlocking = false;
-            if (isLikelyLockoutMessage(message)) {
-                GreeterState.pamState = "max";
-            } else {
-                GreeterState.pamState = "fail";
-                passwordFailureCount = passwordFailureCount + 1;
-            }
-            authFeedbackMessage = currentAuthMessage();
-            GreeterState.passwordBuffer = "";
-            inputField.text = "";
-            placeholderDelay.restart();
-            Greetd.cancelSession();
+            GreeterState.fail(root.isLikelyLockoutMessage(message) ? "max" : "fail");
         }
 
         function onError(error) {
-            awaitingExternalAuth = false;
-            pendingPasswordResponse = false;
-            passwordSubmitRequested = false;
-            authTimeout.interval = defaultAuthTimeoutMs;
-            authTimeout.stop();
-            launchTimeout.stop();
-            GreeterState.unlocking = false;
-            GreeterState.pamState = "error";
-            authFeedbackMessage = currentAuthMessage();
-            GreeterState.passwordBuffer = "";
-            inputField.text = "";
-            placeholderDelay.restart();
-            Greetd.cancelSession();
+            GreeterState.fail("error");
         }
-    }
-
-    Timer {
-        id: memoryFlushTimer
-        interval: memoryFlushDelayMs
-        onTriggered: {
-            if (!pendingLaunchCommand)
-                return;
-            const sessionCommand = pendingLaunchCommand;
-            const launchEnv = pendingLaunchEnv;
-            pendingLaunchCommand = "";
-            pendingLaunchEnv = [];
-            const sessionArgs = sessionCommand.trim().split(/\s+/);
-            const needsVoidDbusSession = Quickshell.env("DMS_VOID") === "1" && !Quickshell.env("DBUS_SESSION_BUS_ADDRESS") && sessionArgs[0] !== "dbus-run-session";
-            const launchArgs = needsVoidDbusSession ? ["dbus-run-session"].concat(sessionArgs) : sessionArgs;
-            Greetd.launch(launchArgs, launchEnv);
-        }
-    }
-
-    Timer {
-        id: authTimeout
-        interval: defaultAuthTimeoutMs
-        onTriggered: {
-            if (GreeterState.unlocking || Greetd.state === GreetdState.Inactive)
-                return;
-            awaitingExternalAuth = false;
-            pendingPasswordResponse = false;
-            passwordSubmitRequested = false;
-            authTimeout.interval = defaultAuthTimeoutMs;
-            GreeterState.pamState = "error";
-            authFeedbackMessage = currentAuthMessage();
-            GreeterState.passwordBuffer = "";
-            inputField.text = "";
-            placeholderDelay.restart();
-            Greetd.cancelSession();
-        }
-    }
-
-    Timer {
-        id: launchTimeout
-        interval: 8000
-        onTriggered: {
-            if (!GreeterState.unlocking)
-                return;
-            pendingPasswordResponse = false;
-            passwordSubmitRequested = false;
-            GreeterState.unlocking = false;
-            GreeterState.pamState = "error";
-            authFeedbackMessage = currentAuthMessage();
-            placeholderDelay.restart();
-            Greetd.cancelSession();
-        }
-    }
-
-    Timer {
-        id: placeholderDelay
-        interval: 4000
-        onTriggered: clearAuthFeedback()
     }
 
     LockPowerMenu {

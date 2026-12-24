@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import tempfile
@@ -153,6 +154,7 @@ rpm_query() {
             offline.verify_installer_repository(Path(temp) / "repo", Path(temp) / "empty-root")
             args = run.call_args.args
             self.assertEqual(args[:3], ("unshare", "--net", "dnf5"))
+            self.assertIn("--setopt=optional_metadata_types=filelists", args)
             self.assertIn("@core", args)
             self.assertIn("grub2-tools-extra", args)
             self.assertIn("mtools", args)
@@ -234,6 +236,7 @@ rpm_query() {
         self.assertIn("GREYWARD_OFFLINE_INSTALL=1", source)
         provision = (ROOT / "environment/production/provision.sh").read_text()
         self.assertIn("unshare --net -- /usr/bin/dnf", provision)
+        self.assertIn("--setopt=optional_metadata_types=filelists", provision)
         self.assertIn('unshare --net -- bash "$stage/install-offline-flatpaks.sh"', provision)
         self.assertNotIn("nm-online", source)
         self.assertIn("preflight_check 'staged offline manifest'", source)
@@ -671,18 +674,38 @@ rpm_query() {
         self.assertIn("rebuild it from this checkout before ISO staging", stager)
         appsec_source = ROOT / "security-center/packaging/application-security/greyward-application-security-experimental.spec"
         appsec_spec = appsec_source.read_text()
-        release = lambda content: next(int(line.split()[1].split("%")[0])
-                                      for line in content.splitlines() if line.startswith("Release:"))
+        def release(content):
+            return next(line.split()[1].split("%")[0] for line in content.splitlines()
+                        if line.startswith("Release:"))
+
+        def revision(value):
+            # A maintenance release such as 212.10 must sort above 212.9.
+            self.assertRegex(value, r"^[0-9]+(?:\.[0-9]+)*$")
+            return tuple(map(int, value.split(".")))
+
         candidate = json.loads((ROOT / "environment/production/dms-fedora45-release.json").read_text())
         # Keep the pre-recovery floor independent of the current candidate.
-        self.assertGreater(release(spec), 126)
+        self.assertGreater(revision(release(spec)), (126,))
         packages = candidate["candidatePackages"]
-        self.assertEqual(packages["dms"], f"greyward-dms-{candidate['releaseId'][1:]}.fc45.x86_64")
-        self.assertEqual(packages["enrollment"], f"0.1.0-{release(spec)}")
-        self.assertEqual(packages["applicationSecurity"], f"0.1.0-{release(appsec_spec)}")
-        for key, name in (("securityCenter", "center"), ("securityContext", "context")):
-            rpm_spec = ROOT / f"security-center/packaging/greyward-security-{name}.spec"
-            self.assertEqual(packages[key], f"0.1.0-{release(rpm_spec.read_text())}")
+        # The signed DMS build records the initial companions. Current
+        # maintenance RPMs can advance independently without changing the
+        # protected shell digest. Their exact installed identities are checked
+        # against the composed RPM headers in production-acceptance.sh.
+        identity = runpy.run_path(str(ROOT / "environment/image/build-components.py"))["dms_package_identity"]
+        self.assertEqual(packages["dms"], identity(candidate) + ".fc45.x86_64")
+        with self.assertRaises(SystemExit):
+            identity({**candidate, "build": {"rpmRelease": "9999.bad"}})
+        for key, text in (
+            ("enrollment", spec), ("applicationSecurity", appsec_spec),
+            ("securityCenter", (ROOT / "security-center/packaging/greyward-security-center.spec").read_text()),
+            ("securityContext", (ROOT / "security-center/packaging/greyward-security-context.spec").read_text()),
+        ):
+            version = next(line.split()[1] for line in text.splitlines() if line.startswith("Version:"))
+            start_version, start_release = packages[key].rsplit("-", 1)
+            self.assertEqual(version, start_version, key)
+            self.assertGreaterEqual(revision(release(text)), revision(start_release), key)
+        acceptance = (ROOT / "environment/production/production-acceptance.sh").read_text()
+        self.assertIn('test "$actual_header" = "$expected_header"', acceptance)
         self.assertIn(f"Requires: greyward-application-security-experimental = 0.1.0-{release(appsec_spec)}%{{?dist}}", spec)
 
     def test_files_is_a_first_party_offline_package_and_desktop_default(self):

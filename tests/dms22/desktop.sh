@@ -58,15 +58,7 @@ hosts() {
             [[ $count == 0 ]] && return 0
             local ready=0
             for output in HEADLESS-1 HEADLESS-2; do
-                if timeout 2 grim -o "$output" -t ppm /tmp/desktop.ppm 2>/dev/null && python3 -IB - <<'PYBAR'
-from pathlib import Path
-header, size, maximum, data = Path('/tmp/desktop.ppm').read_bytes().split(b'\n', 3)
-w, h = map(int, size.split())
-assert header == b'P6' and maximum == b'255'
-# Silver launcher mark on the dark bar, isolated from the wallpaper.
-pixels = b''.join(data[y*w*3:y*w*3+180] for y in range(h-55,h-6))
-raise SystemExit(sum(c>145 for c in pixels[1::3]) < 40)
-PYBAR
+                if timeout 2 grim -o "$output" -t ppm /tmp/desktop.ppm 2>/dev/null && python3 -IB /exercise/launcher.py /tmp/desktop.ppm
                 then ready=$((ready+1)); fi
                 [[ $ready == "$1" ]] && return 0
             done

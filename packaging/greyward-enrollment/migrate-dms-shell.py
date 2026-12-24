@@ -50,6 +50,45 @@ def trusted_file(path, maximum=128 * 1024 * 1024):
     return path.read_bytes()
 
 
+def check_qt_loader(executable):
+    """Check all ELF version requirements, including Qt private symbols.
+
+    The dynamic loader can return zero even when a symbol version is absent.
+    Do not execute QML, consult user settings or inherit library overrides.
+    """
+    result = subprocess.run(['/usr/lib64/ld-linux-x86-64.so.2', '--list', str(executable)],
+                            capture_output=True, timeout=10, check=True,
+                            env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'})
+    if result.stderr.strip() or b'not found' in result.stdout or b'libQt6Core.so.6' not in result.stdout:
+        raise RuntimeError(f'Incompatible protected Qt runtime: {executable}')
+
+
+def verified_quickshell():
+    """Only import the installed RPM payload of the selected authentication release."""
+    source = Path('/usr/bin/quickshell')
+    if Path('/usr/bin/qs').resolve(strict=True) != source:
+        raise RuntimeError('Unexpected Quickshell launcher')
+    data = trusted_file(source)
+    subprocess.run(['/usr/bin/rpm', '-V', '--noscripts', 'quickshell.x86_64'],
+                   check=True, timeout=30)
+    files = subprocess.check_output(['/usr/bin/rpm', '-q', '--qf',
+                                     '[%{FILENAMES}|%{FILEDIGESTS}\n]', 'quickshell.x86_64'],
+                                    text=True, timeout=10).splitlines()
+    if [row for row in files if row.startswith(str(source) + '|')] != [f'{source}|{digest(data)}']:
+        raise RuntimeError('Quickshell RPM digest mismatch')
+    check_qt_loader(source)
+    return data
+
+
+def check_private_quickshell(desktop):
+    """A valid file receipt is insufficient when shared libraries have changed."""
+    private = desktop / 'bin/qs'
+    expected = json.loads(trusted_file(desktop / 'desktop.json', 1024 * 1024))['files']['bin/qs']
+    if digest(trusted_file(private)) != expected or digest(verified_quickshell()) != expected:
+        raise RuntimeError('Protected Quickshell requires a coordinated desktop upgrade')
+    check_qt_loader(private)
+
+
 def trusted_tree(root, manifest):
     root = Path(root)
     metadata = root.lstat()
@@ -678,6 +717,7 @@ def migrate(assembler=ASSEMBLER, base=BASE, admin=ADMIN,
         admin_payload = admin_inputs(admin_manifest)
         admin_hashes = {name: digest(data) for name, data in admin_payload.items()}
         dms = selected_dms()
+        qs = verified_quickshell()
         if not assembler.is_file() or assembler.is_symlink():
             raise RuntimeError('Trusted authentication assembler is missing')
         trusted_file(assembler, 1024 * 1024)
@@ -754,7 +794,8 @@ def migrate(assembler=ASSEMBLER, base=BASE, admin=ADMIN,
                     or packaged.get('labwcSha256') != digest(compositor)
                     or 'bin/labwc' not in desktop['files']):
                 raise RuntimeError('Unexpected protected compositor receipt')
-            same_seat = (admin_hashes.items() <= admin_manifest['files'].items()
+            same_seat = (desktop['files'].get('bin/qs') == digest(qs)
+                         and admin_hashes.items() <= admin_manifest['files'].items()
                          and desktop['files']['bin/labwc'] == digest(compositor)
                          and admin_manifest['desktop'] == digest(desktop_bytes)
                          and json.loads(trusted_file(RECEIPT))['inputs'] == seat_inputs(base, admin))
@@ -776,6 +817,7 @@ def migrate(assembler=ASSEMBLER, base=BASE, admin=ADMIN,
                                                   keyboard_config_bytes, session_bytes,
                                                   verifier_bytes)
             new_desktop['files']['bin/labwc'] = digest(compositor)
+            new_desktop['files']['bin/qs'] = digest(qs)
             if layout_update is not None:
                 new_desktop['files']['labwc/rc.xml'] = digest(layout_update)
             new_desktop_bytes = (json.dumps(new_desktop, indent=2) + '\n').encode()
@@ -789,6 +831,11 @@ def migrate(assembler=ASSEMBLER, base=BASE, admin=ADMIN,
                 shutil.rmtree(base / 'shell')
                 os.rename(new_shell, base / 'shell')
                 os.replace(new_binary, base / 'bin/dms')
+                if verified_quickshell() != qs:
+                    raise RuntimeError('Quickshell changed during protected migration')
+                if trusted_file(base / 'bin/qs') != qs:
+                    atomic_write(base / 'bin/qs', qs, 0o555, base / 'bin/qs')
+                check_qt_loader(base / 'bin/qs')
                 atomic_write(base / 'bin/labwc', compositor, 0o555, base / 'bin/labwc')
                 desktop_path, admin_path = base / 'desktop.json', admin / 'manifest.json'
                 layout = base / 'labwc/rc.xml'
@@ -879,6 +926,7 @@ def apply_pending_upgrade():
                 raise RuntimeError('Enrollment changed during the protected desktop upgrade')
     # A power failure after publication leaves only the live verification to do.
     if installed:
+        check_private_quickshell(BASE)
         refresh_installed_broker()
     with seat_lock():
         subprocess.run(check, check=True, timeout=90)

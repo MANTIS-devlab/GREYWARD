@@ -158,7 +158,7 @@ pub enum PrivacyError {
 }
 
 pub fn external_service_manifest() -> Vec<ExternalServiceDisclosure> {
-    vec![
+    let mut services = vec![
         ExternalServiceDisclosure {
             component: "DMS greywardPublicIp plugin".into(),
             purpose: "Public and local network-identity display".into(),
@@ -179,7 +179,85 @@ pub fn external_service_manifest() -> Vec<ExternalServiceDisclosure> {
             local_only: true,
             disable_route: "Not applicable; local-only by design".into(),
         },
-    ]
+    ];
+    for (name, hosts, purpose, trigger, data, route) in [
+        (
+            "GeoClue",
+            "api.beacondb.net",
+            "Desktop location",
+            "Automatic weather location or another requesting app",
+            "Possible nearby Wi-Fi identifiers. Turning off weather does not control other apps.",
+            "Choose a city manually in desktop weather settings.",
+        ),
+        (
+            "DB-IP",
+            "download.db-ip.com",
+            "Country labels",
+            "Monthly database, checked daily",
+            "Database month. Addresses are looked up locally.",
+            "Pause downloads here. Existing labels may age. Filtering stays active.",
+        ),
+        (
+            "DNS",
+            "dns.quad9.net, p2.freedns.controld.com, dns.adguard-dns.com",
+            "Name resolution",
+            "On lookup and during resolver checks",
+            "Queried names. A VPN or custom resolver can change the recipient.",
+            "Choose a resolver in Network security.",
+        ),
+        (
+            "Feodo",
+            "feodotracker.abuse.ch",
+            "Threat intelligence",
+            "Every 15 minutes with a variable delay",
+            "Public blocklist request. Matching stays on the device.",
+            "Kept active for protection.",
+        ),
+        (
+            "ClamAV",
+            "current.cvd.clamav.net, database.clamav.net",
+            "Antivirus signatures",
+            "Scheduled signature checks",
+            "Database version query and signature downloads. Scanned files stay local.",
+            "Kept active for protection.",
+        ),
+        (
+            "GitHub",
+            "api.github.com, raw.githubusercontent.com",
+            "Office and MailCraft",
+            "Office repository checks and MailCraft release checks where configured",
+            "Release or repository path. Other apps also contact these hosts.",
+            "Managed with software updates.",
+        ),
+        (
+            "Flathub",
+            "dl.flathub.org",
+            "Flatpak applications",
+            "Catalogue, installation and updates",
+            "Requested repository objects and metadata.",
+            "Manage software sources in the app store.",
+        ),
+        (
+            "NTP",
+            "2.fedora.pool.ntp.org",
+            "Clock synchronization",
+            "Periodically while online",
+            "Time synchronization packets. Servers vary.",
+            "Accurate time is needed for certificate checks.",
+        ),
+    ] {
+        services.push(ExternalServiceDisclosure {
+            component: name.into(),
+            purpose: purpose.into(),
+            endpoints: hosts.split(", ").map(String::from).collect(),
+            trigger: trigger.into(),
+            data_disclosed: format!("Source IP and request time. {data}"),
+            retention: "Provider-specific. No additional local connection history.".into(),
+            local_only: false,
+            disable_route: route.into(),
+        });
+    }
+    services
 }
 
 pub fn state_directory() -> Result<PathBuf, PrivacyError> {
@@ -364,7 +442,16 @@ mod tests {
     #[test]
     fn manifest_is_local_and_endpoint_allowlisted() {
         let manifest = external_service_manifest();
-        assert_eq!(manifest.len(), 2);
+        for provider in [
+            "GeoClue", "DB-IP", "Feodo", "DNS", "ClamAV", "GitHub", "Flathub", "NTP",
+        ] {
+            let item = manifest
+                .iter()
+                .find(|row| row.component == provider)
+                .unwrap();
+            assert!(!item.endpoints.is_empty() && !item.local_only);
+            assert!(!item.data_disclosed.is_empty() && !item.disable_route.is_empty());
+        }
         assert!(manifest[1].local_only);
         assert!(
             manifest[0]

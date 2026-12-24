@@ -112,23 +112,60 @@ pub(crate) fn devices() -> Result<String, StoreError> {
     String::from_utf8(output.stdout).map_err(|_| StoreError::InvalidPolicyIntent)
 }
 
+// Keep this protocol in sync with worker.py. Never pass a broker pipe
+// through the system bus, or treat a timeout or spawn failure as availability.
+fn administration_status(code: Option<i32>) -> Result<String, StoreError> {
+    let (available, active) = match code {
+        Some(0) => (true, false),
+        Some(20) => (false, false),
+        Some(21) => (false, true),
+        Some(22) => (true, true),
+        _ => return Err(StoreError::InvalidPolicyIntent),
+    };
+    Ok(serde_json::json!({
+        "schema": "greyward.administration/v1",
+        "available": available,
+        "active": active,
+        "authentication_window_seconds": 120,
+    })
+    .to_string())
+}
+
 pub(crate) fn state(uid: u32) -> Result<String, StoreError> {
-    let output = Command::new("/usr/bin/timeout")
-        .env_clear()
+    let status = crate::desktop::readback()
         .args([
-            "--kill-after=1",
-            "4",
+            "--",
             "/usr/bin/python3",
             "-I",
             "/usr/lib/greyward/application-security/administration/worker.py",
-            "--status",
+            "--systemd-status",
         ])
         .arg(uid.to_string())
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()?;
-    if !output.status.success() || output.stdout.len() > 4096 {
-        return Err(StoreError::InvalidPolicyIntent);
+        .stdout(Stdio::null())
+        .status()?;
+    administration_status(status.code())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_verified_idle_terminal_can_be_opened() {
+        for (code, available, active) in [
+            (0, true, false),
+            (20, false, false),
+            (21, false, true),
+            (22, true, true),
+        ] {
+            let result = administration_status(Some(code)).unwrap();
+            let state: serde_json::Value = serde_json::from_str(&result).unwrap();
+            assert_eq!(state["available"], available);
+            assert_eq!(state["active"], active);
+            assert_eq!(state["authentication_window_seconds"], 120);
+        }
+        for error in [None, Some(1), Some(2), Some(124), Some(137), Some(203)] {
+            assert!(administration_status(error).is_err());
+        }
     }
-    String::from_utf8(output.stdout).map_err(|_| StoreError::InvalidPolicyIntent)
 }

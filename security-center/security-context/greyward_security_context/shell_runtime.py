@@ -12,8 +12,10 @@ from gi.repository import GLib
 from .notification_router import NotificationRouter, open_route
 from .intelligence_client import snapshot as intelligence_snapshot
 from .intelligence_notices import incident_notices
+from .port_events import notices as port_notices
 from .shell_experience import build_experience, RANK
 from .usbguard import USB_SERVICE, DEVICES_INTERFACE
+from .update_center import SCHEMA as UPDATE_SCHEMA
 from .security_notices import NoticePreferences, SensorStarts, update_notices
 
 
@@ -36,7 +38,6 @@ class ShellRuntime:
         self.sensor_starts = SensorStarts()
         self.update_snapshot = {}
         self.next_update_check = 0
-        self.update_check_deadline = 0
         self.boot_id = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
         if not active:
             self.snapshot['reason'] = 'No eligible graphical session; background collectors are inactive.'
@@ -53,6 +54,7 @@ class ShellRuntime:
     def invalidate(self, *args):
         if not self.active:
             return
+        self.service.usb.invalidate_devices()
         self.dirty = True
         if not getattr(self, 'invalidate_pending', False):
             self.invalidate_pending = True
@@ -95,16 +97,15 @@ class ShellRuntime:
                 if workflows is not None:
                     workflows.reconcile_access_events()
                 self.service.reconcile_history()
-                self.shell = json.loads(self.service.GetShellSummary())
-                from .user_bus import network_summary
-                self.network = network_summary()
+                encoded, self.network = self.service.shell_sample()
+                self.shell = json.loads(encoded)
                 self._read_updates()
                 self.last_full = time.monotonic()
             if full or getattr(self, 'files_dirty', True):
                 self.files_dirty = False
                 self.files = json.loads(self.service.GetFileSecuritySummary())
-            capsule = json.loads(self.service.GetPrivacyCapsule())
-            devices, error = self.service.usb.devices()
+            devices, error = self.service.usb.devices(background=True)
+            capsule = self.service.privacy_snapshot((devices, error))
             connected = {x.get('connection_ref') for x in devices} if not error else None
             for ref, op in tuple(self.operations.items()):
                 if connected is not None and ref not in connected:
@@ -120,7 +121,9 @@ class ShellRuntime:
             blocks = workflows.recent_access_blocks() if workflows is not None else []
             value = build_experience(self.shell, capsule, devices, error, self.files, self.network, self.operations, previous, blocks)
             notices = update_notices(self.update_snapshot, time.time(), self.boot_id)
-            notices.extend(incident_notices(intelligence_snapshot({'limit':16, 'channel':'NETWORK'})))
+            evidence = intelligence_snapshot({'limit':16, 'channel':'NETWORK'})
+            notices.extend(incident_notices(evidence))
+            notices.extend(port_notices(evidence.get('listeners', []), self.network))
             notices.extend(self.sensor_starts.collect(capsule, self.notice_preferences.read()['sensor_start'], time.monotonic()))
             # Informational starts/updates do not change protection posture.
             value['notices'] = notices
@@ -133,24 +136,34 @@ class ShellRuntime:
             GLib.idle_add(self._failed)
 
     def _read_updates(self):
-        # Reuse Update Center, never run package tools in the notification
-        # collector. Metadata checks are at most every 15 minutes, with bounded
-        # polling while its initial asynchronous refresh is completing.
+        # One request per full collection. Follow an in-flight check even
+        # on slow links; the service coalesces reads of that same operation.
         current = time.monotonic()
         try:
             proxy = dbus.Interface(self.bus.get_object('org.greyward.Update1', '/org/greyward/Update1'), 'org.greyward.Update1')
-            if current >= self.next_update_check:
-                self.next_update_check = current + 900
-                self.update_check_deadline = current + 60
-            if current < self.update_check_deadline:
+            if current >= self.next_update_check or self.update_snapshot.get('snapshot_refreshing'):
                 snapshot = json.loads(str(proxy.GetSnapshot(timeout=3)))
-                self.update_snapshot = snapshot if isinstance(snapshot, dict) else {}
-                if not self.update_snapshot.get('snapshot_refreshing'):
-                    self.update_check_deadline = 0
+                if (not isinstance(snapshot, dict) or snapshot.get('schema') != UPDATE_SCHEMA
+                        or not isinstance(snapshot.get('transaction', {}), dict)):
+                    raise ValueError('Invalid update snapshot')
+                self.update_snapshot = snapshot
+                self.next_update_check = current + 900
             else:
-                self.update_snapshot['transaction'] = json.loads(str(proxy.GetTransactionStatus(timeout=3)))
+                transaction = json.loads(str(proxy.GetTransactionStatus(timeout=3)))
+                if not isinstance(transaction, dict):
+                    raise ValueError('Invalid update transaction')
+                previous = self.update_snapshot.get('transaction') or {}
+                self.update_snapshot['transaction'] = transaction
+                if (transaction.get('phase') in ('COMPLETE', 'CANCELLED', 'FAILED')
+                        and any(previous.get(k) != transaction.get(k) for k in ('id', 'phase'))):
+                    # A pre-install offer is no longer evidence after completion.
+                    self.update_snapshot.pop('records', None)
+                    self.next_update_check = 0
         except (dbus.DBusException, ValueError):
+            # A bare transaction cannot restore the versioned snapshot.
+            # Reacquire it on the next normal tick, never spin in this call.
             self.update_snapshot = {}
+            self.next_update_check = 0
 
     def _failed(self):
         self.running = False
@@ -192,4 +205,7 @@ class ShellRuntime:
 
     def dispatch(self, current, selected):
         if selected == 'open':
+            if current.get('kind') == 'port-request':
+                open_route('port-review', current.get('review_ref'))
+                return
             open_route(current.get('route', 'overview'), current.get('incident_ref') or current.get('resource_ref'))

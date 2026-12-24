@@ -97,8 +97,12 @@ fn open_dir(base: &File, relative: &Path) -> Result<File> {
         RESOLVE,
     )?))
 }
+fn supported_root(relative: &str) -> bool {
+    visible_path(relative) && (relative == "Protected Folder" || relative.contains('/'))
+}
+
 fn root(account: &LocalAccount, relative: &str) -> Result<File> {
-    if !visible_path(relative) || !relative.contains('/') {
+    if !supported_root(relative) {
         return Err(Error::UnsupportedTree);
     }
     let base = rustix::fs::open(
@@ -656,11 +660,31 @@ fn handle(
     Ok(json!({"state":"VERIFIED"}))
 }
 
+// Leave the 5 min systemd backstop in place. A last request can arrive
+// after a full idle wait, then spend 2 + 5 + 30 + 2 + 8 seconds in owner
+// lookup, planning, authorization, revalidation and application. Retire
+// between replies only. A preview is already revalidated from the ledger
+// on submission, even when the bus reactivates a different process.
+const IDLE_WAIT: Duration = Duration::from_secs(30);
+const ACCEPT_WINDOW: Duration = Duration::from_secs(210);
+
+fn serve_queue(
+    connection: &dbus::blocking::Connection,
+    accept_until: Instant,
+) -> std::result::Result<(), dbus::Error> {
+    while Instant::now() < accept_until && connection.process(IDLE_WAIT)? {}
+    // send() only queues the reply. A busy client must receive the final
+    // result before the process drops its bus connection.
+    connection.channel().flush();
+    Ok(())
+}
+
 /// Serve one serialized, on-demand owner queue. There is no daemon watching
 /// the home directory and no automatic completion of interrupted releases.
 /// # Errors
 /// Missing policy, storage, dedicated domain or system bus refuses activation.
 pub fn serve() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let started = Instant::now();
     if rustix::process::geteuid().as_raw() != 0
         || fs::read_to_string("/proc/self/attr/current")?.trim_end_matches(['\0', '\n'])
             != "system_u:system_r:greyward_folders_t:s0"
@@ -695,13 +719,43 @@ pub fn serve() -> std::result::Result<(), Box<dyn std::error::Error>> {
             true
         }),
     );
-    while connection.process(Duration::from_secs(30))? {}
+    serve_queue(&connection, started + ACCEPT_WINDOW)?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "run under dbus-run-session with a private test bus"]
+    fn last_request_gets_its_reply_before_retirement() {
+        let connection = dbus::blocking::Connection::new_session().unwrap();
+        let name = connection.unique_name().to_string();
+        let (ready, wait) = std::sync::mpsc::channel();
+        connection.start_receive(
+            dbus::message::MatchRule::new_method_call(),
+            Box::new(move |msg, transport| {
+                // Simulate an operation crossing the retirement boundary.
+                std::thread::sleep(Duration::from_millis(350));
+                transport.send(msg.return_with_args((37u32,))).unwrap();
+                true
+            }),
+        );
+        let client = std::thread::spawn(move || {
+            let client = dbus::blocking::Connection::new_session().unwrap();
+            let proxy = client.with_proxy(name, PATH, Duration::from_secs(3));
+            ready.send(()).unwrap();
+            let reply: (u32,) = proxy.method_call(BUS, "List", ()).unwrap();
+            assert_eq!(reply, (37,));
+        });
+        wait.recv_timeout(Duration::from_secs(3)).unwrap();
+        let start = Instant::now();
+        serve_queue(&connection, start + Duration::from_millis(250)).unwrap();
+        drop(connection);
+        client.join().unwrap();
+        assert!(start.elapsed() < Duration::from_secs(3));
+    }
+
     fn entry(phase: Phase, revision: u64) -> Entry {
         Entry {
             phase,
@@ -755,6 +809,18 @@ mod tests {
     }
     #[test]
     fn protect_only_unambiguous_names_and_normal_labels() {
+        assert!(supported_root("Protected Folder"));
+        assert!(supported_root("Documents/Données personnelles"));
+        assert!(supported_root("GREYWARD/Private"));
+        for invalid in [
+            "Documents",
+            "Desktop",
+            ".config",
+            "Protected Folder ",
+            "../Private",
+        ] {
+            assert!(!supported_root(invalid));
+        }
         for unsafe_path in [
             "../folder",
             "a/../b",

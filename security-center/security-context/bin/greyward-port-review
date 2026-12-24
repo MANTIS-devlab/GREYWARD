@@ -1,0 +1,5 @@
+#!/usr/bin/python3 -I
+import sys
+sys.path.insert(0, '/usr/lib/greyward-security-context')
+from greyward_security_context.port_review import main
+main(sys.argv[1:])

@@ -207,6 +207,16 @@ ln -sfn /usr/lib/systemd/system/multi-user.target /mnt/sysroot/etc/systemd/syste
 # Do not mask Initial Setup in this post section: Anaconda must finish its
 # account workflow first. The first-boot finalizer masks any residual setup
 # path only after reboot and before it releases the GREYWARD login boundary.
+# Opt in at install only. Preserve the hostname chosen in Anaconda and
+# never regenerate it on a second pass. Do not copy the flag into GRUB.
+if grep -qwF 'greyward.neutral-hostname=1' /proc/cmdline &&
+   [[ -f /mnt/sysroot/etc/hostname && ! -L /mnt/sysroot/etc/hostname ]] &&
+   [[ "$(< /mnt/sysroot/etc/hostname)" == greyward ]]; then
+  read -r nonce </proc/sys/kernel/random/uuid
+  if [[ "$nonce" =~ ^[0-9a-f]{8}- ]]; then
+    printf 'pc-%s\n' "${nonce:0:8}" > /mnt/sysroot/etc/hostname
+  fi
+fi
 # Record the hand-off immediately before leaving the installer. The Kickstart
 # reboot directive above is the only reboot owner; the first-boot service
 # confirms this marker after the installed system has actually booted.

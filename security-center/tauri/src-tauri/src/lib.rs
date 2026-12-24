@@ -191,14 +191,6 @@ pub struct StatusRow {
     pub tone: String,
 }
 #[derive(Clone, Serialize)]
-pub struct NetworkPayload {
-    pub connection: Vec<StatusRow>,
-    pub controls: Vec<StatusRow>,
-    pub evidence: Vec<StatusRow>,
-    pub interface: Option<String>,
-    pub zone: String,
-}
-#[derive(Clone, Serialize)]
 pub struct ApplicationPayload {
     pub overview: Vec<StatusRow>,
     pub portal: Vec<StatusRow>,
@@ -307,7 +299,6 @@ pub struct DisclosureSummary {
 pub struct ActionResult {
     pub ok: bool,
     pub message: String,
-    pub refreshed: Option<NetworkPayload>,
     pub profile: Option<String>,
     pub path: Option<String>,
 }
@@ -480,10 +471,6 @@ fn set_deviation(check_id: String, accepted: bool) -> Result<OverviewPayload, St
     invalidate_core_snapshot_cache();
     get_overview()
 }
-#[tauri::command]
-fn get_network() -> Result<NetworkPayload, String> {
-    Ok(network_payload())
-}
 #[tauri::command(async)]
 fn get_network_protection() -> Result<Value, String> {
     let mut value =
@@ -536,7 +523,7 @@ fn get_security_center_digest() -> Result<Value, String> {
         "{}",
     )
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn get_network_history(filters: Value) -> Result<Value, String> {
     let encoded = serde_json::to_string(&filters)
         .map_err(|_| "The network history query could not be encoded.".to_string())?;
@@ -545,20 +532,7 @@ fn get_network_history(filters: Value) -> Result<Value, String> {
         &encoded,
     )
 }
-#[tauri::command]
-fn get_device_overview() -> Result<Value, String> {
-    security_context_method("systems.mantis.greyward.SecurityContext1.GetDeviceOverview")
-}
-#[tauri::command]
-fn get_capability_history(filters: Value) -> Result<Value, String> {
-    let encoded = serde_json::to_string(&filters)
-        .map_err(|_| "The capability history query could not be encoded.".to_string())?;
-    security_context_payload_method(
-        "systems.mantis.greyward.SecurityContext1.GetCapabilityHistory",
-        &encoded,
-    )
-}
-#[tauri::command]
+#[tauri::command(async)]
 fn query_telemetry(filters: Value) -> Result<Value, String> {
     let encoded = serde_json::to_string(&filters)
         .map_err(|_| "The telemetry query could not be encoded.".to_string())?;
@@ -567,7 +541,7 @@ fn query_telemetry(filters: Value) -> Result<Value, String> {
         &encoded,
     )
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn get_related_telemetry(event_id: String, options: Value) -> Result<Value, String> {
     let payload = serde_json::to_string(&json!({"event_id": event_id, "options": options}))
         .map_err(|_| "The telemetry request could not be encoded.".to_string())?;
@@ -638,7 +612,7 @@ async fn network_rules_call(member: &'static str, payload: Value) -> Result<Valu
         );
         let request = if matches!(
             member,
-            "NetworkRemoveRule" | "SetSecureDnsMode" | "SetSecureDnsProvider"
+            "NetworkRemoveRule" | "SetSecureDnsMode" | "SetSecureDnsProvider" | "SetCountryRefresh"
         ) {
             serde_json::from_str::<String>(&encoded)
                 .map_err(|_| "Invalid rule identifier.".to_string())?
@@ -698,7 +672,6 @@ fn set_network_trust_zone(
             Ok(ActionResult {
                 ok: true,
                 message: format!("Verified current zone: {zone:?}."),
-                refreshed: None,
                 profile: None,
                 path: None,
             })
@@ -706,7 +679,6 @@ fn set_network_trust_zone(
         Err(error) => Ok(ActionResult {
             ok: false,
             message: format!("Trust-zone change failed: {error}"),
-            refreshed: None,
             profile: None,
             path: None,
         }),
@@ -908,11 +880,6 @@ fn backup_status() -> Value {
         FAST_HELPER_TIMEOUT_SECONDS,
     )
     .unwrap_or_else(|error| json!({"ok": false, "error": error, "configured": false}))
-}
-
-#[tauri::command]
-fn get_recovery() -> Result<Value, String> {
-    Ok(recovery_point_status())
 }
 
 #[tauri::command(async)]
@@ -1781,7 +1748,6 @@ fn cancel_application_security_operation(
     application_operation("CancelApplicationOperation", &operation_ref)
 }
 
-#[tauri::command]
 fn get_clamav_status() -> Result<ClamAvStatus, String> {
     serde_json::from_value(security_context_method(
         "systems.mantis.greyward.SecurityContext1.GetClamAvStatus",
@@ -1835,6 +1801,12 @@ fn private_directory(path: &std::path::Path) -> std::io::Result<()> {
     Ok(())
 }
 
+// File inspection windows run outside the single-instance lock. They must
+// never claim a notification intended for the main Security Center.
+fn is_file_inspection() -> bool {
+    std::env::var_os("GREYWARD_CONTEXT_FILE").is_some()
+}
+
 fn navigation_request_path() -> std::path::PathBuf {
     session_directory().join("greyward-security-center-navigation")
 }
@@ -1842,7 +1814,7 @@ fn navigation_request_path() -> std::path::PathBuf {
 fn take_request(path: &std::path::Path) -> std::io::Result<String> {
     use rustix::fs::{Mode, OFlags, open};
     use std::io::Read;
-    // The timer and UI can race. Claim by rename so consuming this message
+    // A wake-up and the first read can race. Claim by rename so consuming this message
     // never deletes the next request deposited by the launcher.
     static TAKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = TAKING.lock().map_err(|_| std::io::ErrorKind::Other)?;
@@ -1869,6 +1841,9 @@ fn take_request(path: &std::path::Path) -> std::io::Result<String> {
 #[tauri::command]
 fn consume_navigation_request(app: tauri::AppHandle) -> Result<Option<String>, String> {
     let path = navigation_request_path();
+    if is_file_inspection() {
+        return Ok(None);
+    }
     let raw = match take_request(&path) {
         Ok(value) => value.trim().to_string(),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -1878,52 +1853,117 @@ fn consume_navigation_request(app: tauri::AppHandle) -> Result<Option<String>, S
             ));
         }
     };
-    let mut lines = raw.lines();
-    let value = lines.next().unwrap_or("").trim().to_string();
-    let event_id = lines.next().unwrap_or("").trim().to_string();
-    if value == "protected-data"
-        && !event_id.is_empty()
-        && (event_id.len() != 73
-            || !event_id.starts_with("resource_")
-            || !event_id[9..]
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
-    {
+    let Some(route) = navigation_target(&raw) else {
         return Ok(None);
-    }
-    if matches!(value.as_str(), "history" | "activity")
-        && !event_id.is_empty()
-        && (event_id.len() != 33
-            || !event_id.starts_with("incident-")
-            || !event_id[9..]
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
-    {
-        return Ok(None);
-    }
-    // A shell deep-link can arrive while the existing Security Center window
-    // is minimized. Restore and focus that same window before the frontend
-    // switches pages; this preserves the single-instance taskbar identity.
+    };
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
     }
-    if SECURITY_CENTER_ROUTES.contains(&value.as_str()) {
-        let value = if matches!(
-            value.as_str(),
-            "threats" | "protected-data" | "history" | "activity"
-        ) && !event_id.is_empty()
-        {
-            format!("{value}|{event_id}")
-        } else {
-            value
-        };
-        use tauri::Emitter;
-        let _ = app.emit("security-navigation", &value);
-        return Ok(Some(value));
+    Ok(Some(route))
+}
+
+fn navigation_target(raw: &str) -> Option<String> {
+    let mut lines = raw.lines();
+    let value = lines.next()?.trim().to_owned();
+    if !SECURITY_CENTER_ROUTES.contains(&value.as_str()) {
+        return None;
     }
-    Ok(None)
+    let Some(reference) = lines.next() else {
+        return Some(value);
+    };
+    if lines.next().is_some() || reference.is_empty() {
+        return None;
+    }
+    let hex_id = |prefix: &str, size| {
+        reference.strip_prefix(prefix).is_some_and(|id| {
+            id.len() == size
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+    };
+    let valid = match value.as_str() {
+        "protected-data" => hex_id("resource_", 64),
+        "activity" | "history" => hex_id("incident-", 24),
+        "threats" => {
+            reference.len() <= 128
+                && reference
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
+        }
+        _ => false,
+    };
+    valid.then(|| format!("{value}|{reference}"))
+}
+
+#[test]
+fn shell_routes_only_accept_their_own_reference_type() {
+    for page in SECURITY_CENTER_ROUTES {
+        assert_eq!(navigation_target(page).as_deref(), Some(*page));
+    }
+    let incident = format!("incident-{}", "a".repeat(24));
+    let folder = format!("resource_{}", "0".repeat(64));
+    for (page, id) in [
+        ("history", incident.as_str()),
+        ("activity", &incident),
+        ("protected-data", &folder),
+        ("threats", "feed:example_1.2-3"),
+    ] {
+        assert_eq!(
+            navigation_target(&format!("{page}\n{id}")),
+            Some(format!("{page}|{id}"))
+        );
+    }
+    for raw in [
+        "unknown",
+        "updates\nkey",
+        "threats\na|b",
+        "threats\nx\ny",
+        &format!("threats\n{}", "x".repeat(129)),
+        "history\nincident-",
+        &format!("history\n{folder}"),
+        &format!("protected-data\n{incident}"),
+    ] {
+        assert_eq!(navigation_target(raw), None);
+    }
+}
+
+// The launcher atomically renames a complete request into place. GIO only
+// signals availability. The file stays pending until WebKit actually reads
+// it, including during startup. Never send the route along a second path.
+#[cfg(target_os = "linux")]
+fn watch_navigation(native: &gtk::ApplicationWindow, app: tauri::AppHandle) {
+    use gtk::{gio, glib, prelude::*};
+    use tauri::Emitter;
+
+    let path = navigation_request_path();
+    let file = gio::File::for_path(&path);
+    let wake = move || {
+        if path.exists() {
+            let _ = app.emit("security-navigation", ());
+        }
+    };
+    match file.monitor_file(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE) {
+        Ok(monitor) => {
+            monitor.connect_changed(move |_, _, _, _| wake());
+            native.connect_destroy(move |_| {
+                monitor.cancel();
+            });
+        }
+        Err(error) => {
+            eprintln!("Security Center navigation monitor unavailable: {error}");
+            let weak = native.downgrade();
+            glib::timeout_add_local(Duration::from_millis(1500), move || {
+                if weak.upgrade().is_none() {
+                    return glib::ControlFlow::Break;
+                }
+                wake();
+                glib::ControlFlow::Continue
+            });
+        }
+    }
 }
 
 #[tauri::command(async)]
@@ -1973,7 +2013,7 @@ fn restart_apply_update() -> Result<serde_json::Value, String> {
 fn cancel_update() -> Result<serde_json::Value, String> {
     update_center_dbus_method("CancelUpdate")
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn get_file_context() -> Result<Option<serde_json::Value>, String> {
     let Some(path) = std::env::var_os("GREYWARD_CONTEXT_FILE") else {
         return Ok(None);
@@ -1995,7 +2035,7 @@ fn start_file_security_scan(mode: String, paths: Vec<String>) -> Result<serde_js
             .map_err(|_| "The file scan request could not be encoded.".to_string())?,
     )
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn get_file_security_scan_status(operation_id: String) -> Result<serde_json::Value, String> {
     security_context_string_method(
         "systems.mantis.greyward.SecurityContext1.GetScanStatus",
@@ -2007,14 +2047,6 @@ fn cancel_file_security_scan(operation_id: String) -> Result<serde_json::Value, 
     security_context_string_method(
         "systems.mantis.greyward.SecurityContext1.CancelScan",
         &operation_id,
-    )
-}
-#[tauri::command]
-fn list_file_security_detections(state: Option<String>) -> Result<serde_json::Value, String> {
-    security_context_payload_method(
-        "systems.mantis.greyward.SecurityContext1.ListFileDetections",
-        &serde_json::to_string(&serde_json::json!({"state": state, "limit": 128}))
-            .map_err(|_| "The detection request could not be encoded.".to_string())?,
     )
 }
 #[tauri::command]
@@ -2054,7 +2086,7 @@ fn delete_file_security_detection(detection_id: String) -> Result<serde_json::Va
         &detection_id,
     )
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn get_provenance(path: String) -> Result<serde_json::Value, String> {
     security_context_string_method(
         "systems.mantis.greyward.SecurityContext1.GetProvenance",
@@ -2153,7 +2185,6 @@ fn set_privacy_profile(app: tauri::AppHandle, profile: String) -> Result<ActionR
     Ok(ActionResult {
         ok,
         message,
-        refreshed: None,
         profile: confirmed_profile,
         path: None,
     })
@@ -2187,6 +2218,17 @@ fn get_filesecurity() -> Result<serde_json::Value, String> {
         "state": file_security.get("state").cloned().unwrap_or_else(|| serde_json::json!("UNAVAILABLE")),
         "activity": file_security.get("activity").cloned().unwrap_or_else(|| serde_json::json!([])),
     }))
+}
+
+#[tauri::command(async)]
+fn get_privacy_connections() -> Result<Value, String> {
+    security_context_method("systems.mantis.greyward.SecurityContext1.GetPrivacyConnections")
+}
+
+#[tauri::command]
+async fn set_country_refresh(enabled: bool) -> Result<Value, String> {
+    let choice = if enabled { "resume" } else { "pause" };
+    network_rules_call("SetCountryRefresh", Value::String(choice.into())).await
 }
 
 #[tauri::command(async)]
@@ -2374,7 +2416,6 @@ fn export_posture(app: tauri::AppHandle) -> Result<ActionResult, String> {
     Ok(ActionResult {
         ok: true,
         message,
-        refreshed: None,
         profile: None,
         path: Some(path.to_string_lossy().into_owned()),
     })
@@ -2386,7 +2427,6 @@ fn clear_history(app: tauri::AppHandle) -> Result<ActionResult, String> {
     Ok(ActionResult {
         ok: true,
         message: "Local activity history cleared.".into(),
-        refreshed: None,
         profile: None,
         path: None,
     })
@@ -2397,54 +2437,6 @@ fn emit_state_changed(app: &tauri::AppHandle) {
     let _ = app.emit("security-state-changed", "local-state-updated");
 }
 
-fn network_payload() -> NetworkPayload {
-    let network = collect_network_facts();
-    let zone = readable(&format!("{:?}", network.trust_zone));
-    NetworkPayload {
-        connection: vec![row(
-            "CONNECTION",
-            network
-                .active_connection
-                .as_deref()
-                .unwrap_or("UNAVAILABLE"),
-            &format!(
-                "Interface: {} Â· Type: {}",
-                network.interface.as_deref().unwrap_or("unknown"),
-                network.connection_type.as_deref().unwrap_or("unknown")
-            ),
-            if network.active_connection.is_some() {
-                "protected"
-            } else {
-                "unavailable"
-            },
-        )],
-        controls: vec![row(
-            "FIREWALL ZONE",
-            &zone,
-            &format!(
-                "Firewall service: {}",
-                readable(&format!("{:?}", network.firewall))
-            ),
-            "review",
-        )],
-        evidence: vec![
-            row(
-                "INTERFACE",
-                network.interface.as_deref().unwrap_or("UNAVAILABLE"),
-                "Active interface identity",
-                "unknown",
-            ),
-            row(
-                "CONNECTION TYPE",
-                network.connection_type.as_deref().unwrap_or("UNKNOWN"),
-                "NetworkManager connection type",
-                "unknown",
-            ),
-        ],
-        interface: network.interface,
-        zone,
-    }
-}
 fn row(label: &str, value: &str, detail: &str, tone: &str) -> StatusRow {
     StatusRow {
         label: label.into(),
@@ -2620,7 +2612,7 @@ pub fn run_cli_or_gui() {
 
 pub fn run() {
     startup_trace("run_entry");
-    let _instance_lock = if std::env::var_os("GREYWARD_CONTEXT_FILE").is_some() {
+    let _instance_lock = if is_file_inspection() {
         None
     } else {
         match acquire_instance(&session_directory()) {
@@ -2647,6 +2639,9 @@ pub fn run() {
                 {
                     use gtk::prelude::GtkWindowExt;
                     let native = window.gtk_window()?;
+                    if !is_file_inspection() {
+                        watch_navigation(&native, app.handle().clone());
+                    }
                     // The main window owns its chrome. GTK can retain a native
                     // titlebar despite the initial Wayland decoration hint.
                     native.set_titlebar(None::<&gtk::Widget>);
@@ -2675,21 +2670,6 @@ pub fn run() {
                 let _ = window.set_focus();
                 startup_trace("window_show_requested");
             }
-            // Hidden WebKit timers pause navigation polling. A native wake-up
-            // consumes only an explicit shell request, including covered windows;
-            // it never polls collectors or changes policy in the background.
-            let navigation_app = app.handle().clone();
-            std::thread::spawn(move || {
-                loop {
-                    std::thread::sleep(std::time::Duration::from_millis(1500));
-                    if navigation_app.get_webview_window("main").is_none() {
-                        break;
-                    }
-                    if navigation_request_path().exists() {
-                        let _ = consume_navigation_request(navigation_app.clone());
-                    }
-                }
-            });
             startup_trace("tauri_setup_complete");
             Ok(())
         })
@@ -2697,7 +2677,6 @@ pub fn run() {
             window_chrome::window_chrome,
             get_overview,
             get_overview_activity,
-            get_clamav_status,
             get_updates,
             consume_navigation_request,
             update_all,
@@ -2714,7 +2693,6 @@ pub fn run() {
             start_file_security_scan,
             get_file_security_scan_status,
             cancel_file_security_scan,
-            list_file_security_detections,
             review_file_security_detection,
             quarantine_file_security_detection,
             restore_file_security_detection,
@@ -2726,7 +2704,6 @@ pub fn run() {
             open_software,
             set_deviation,
             mark_tpm_guide_read,
-            get_network,
             get_network_protection,
             get_threat_protection,
             set_threat_protection_enabled,
@@ -2734,8 +2711,6 @@ pub fn run() {
             get_behavioral_intelligence,
             get_security_center_digest,
             get_network_history,
-            get_device_overview,
-            get_capability_history,
             query_telemetry,
             get_related_telemetry,
             get_secure_dns,
@@ -2774,7 +2749,6 @@ pub fn run() {
             get_devices,
             review_usb_device,
             get_recovery_workspace,
-            get_recovery,
             review_recovery_point,
             create_recovery_point,
             cleanup_recovery_points,
@@ -2787,6 +2761,8 @@ pub fn run() {
             get_evidence,
             get_privacy,
             get_notification_preferences,
+            get_privacy_connections,
+            set_country_refresh,
             set_sensor_start_notifications,
             get_filesecurity,
             export_posture,

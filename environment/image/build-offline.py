@@ -319,7 +319,7 @@ def verify_installer_repository(repo, verify_root, selection=(), *, release="44"
     run("unshare", "--net", "dnf5", "-y", f"--installroot={verify_root}",
         f"--releasever={release}", "--disablerepo=*", f"--repofrompath=greyward-media,file://{repo}",
         "--enablerepo=greyward-media", "--setopt=greyward-media.gpgcheck=0",
-        f"--exclude={EXCLUDED}", "--setopt=install_weak_deps=False",
+        f"--exclude={EXCLUDED}", "--setopt=install_weak_deps=False", "--setopt=optional_metadata_types=filelists",
         "install", "--downloadonly", "@core", *BOOT_PACKAGES, *selection)
 
 

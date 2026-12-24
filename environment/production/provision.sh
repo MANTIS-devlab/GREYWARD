@@ -37,10 +37,12 @@ phase() {
 if [[ "${GREYWARD_OFFLINE_INSTALL:-0}" == 1 ]]; then
   test -r "$stage/offline/manifest.json"
   test -r "$stage/offline/rpm/repodata/repomd.xml"
+  # The greeter runtime is required by absolute path outside the primary RPM file index.
   dnf() {
     unshare --net -- /usr/bin/dnf --disablerepo='*' \
       --repofrompath="greyward-media,file://$stage/offline/rpm" \
-      --enablerepo=greyward-media --setopt=greyward-media.gpgcheck=0 "$@"
+      --enablerepo=greyward-media --setopt=greyward-media.gpgcheck=0 \
+      --setopt=optional_metadata_types=filelists "$@"
   }
 fi
 phase 'Validating the staged offline production payload'
@@ -620,7 +622,7 @@ rm -f /etc/skel/.config/DankMaterialShell/greyward-wallpaper.png
 ln -s /usr/share/backgrounds/greyward/greyward-wallpaper-black-art-4k.jpg /etc/skel/.config/DankMaterialShell/greyward-wallpaper.png
 
 # New accounts and pre-created Anaconda accounts share the same private
-# landing folder. Never adopt, traverse or chmod an existing GREYWARD tree.
+# landing folder. Never follow symlinks or change an existing directory.
 seed_private_folder() {
   python3 -I - "$1" "$2" "$3" <<'PYPRIVATE'
 import os
@@ -636,14 +638,22 @@ os.setuid(uid)
 base = os.open(home, flags)
 if os.fstat(base).st_uid != uid:
     sys.exit("Unexpected account home owner")
+# Never follow aliases, migrate documents or duplicate the legacy shortcut.
 try:
-    os.mkdir("GREYWARD", 0o700, dir_fd=base)
+    legacy = os.open("GREYWARD", flags, dir_fd=base)
+except (FileNotFoundError, NotADirectoryError, PermissionError):
+    pass
+else:
+    try:
+        os.stat("Private", dir_fd=legacy, follow_symlinks=False)
+    except (FileNotFoundError, PermissionError):
+        pass
+    else:
+        sys.exit(0)
+try:
+    os.mkdir("Protected Folder", 0o700, dir_fd=base)
 except FileExistsError:
-    sys.exit(0)
-parent = os.open("GREYWARD", flags, dir_fd=base)
-if os.fstat(parent).st_uid != uid:
-    sys.exit("Unexpected new directory owner")
-os.mkdir("Private", 0o700, dir_fd=parent)
+    pass
 PYPRIVATE
 }
 seed_private_folder /etc/skel 0 0

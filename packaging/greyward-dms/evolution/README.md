@@ -1,11 +1,13 @@
-# GREYWARD 0.6.2 desktop qualification
+# GREYWARD 0.6.3 desktop qualification
 
 The [Fedora 45 installer](../../../environment/production/provision.sh) selects
-`greyward-dms-cards` 2.2.1-4 for the desktop and keeps the separate 2.0.0-14
+`greyward-dms-cards` 2.2.1-4.1.4 for the desktop and keeps the separate 2.0.0-14.2
 authentication runtime. The [package list](../../../environment/production/external-rpms-fedora45.txt)
 pins the desktop RPM. The qualification package alone does not activate the desktop.
 
-[Installation results and limits](../../../docs/patch-notes/0.6.2-cicada.md) · [Migration tests](../../../tests/test_dms22_evolution.py)
+[Installation results and limits](../../../docs/patch-notes/0.6.3-cicada.md) · [Migration tests](../../../tests/test_dms22_evolution.py)
+
+The Fedora 45 greeter uses the DMS 2.2.1 greeter package and its private Dux Qt runtime. The protected Quickshell assembly has a separate role. Match the exact Qt dependencies in [review.spec](review.spec) and both RPM identities in the [release notes](../../../docs/patch-notes/0.6.3-cicada.md).
 
 ## Ownership and behavior
 

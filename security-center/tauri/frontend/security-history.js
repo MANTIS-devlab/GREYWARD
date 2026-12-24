@@ -8,11 +8,14 @@
     function select(value) { category = categories.includes(value) ? value : ""; cursor = null; behavioral?.reset("SYSTEM"); behavioral?.reset("ALL"); }
     function older(value) { cursor = typeof value === "string" ? value : null; }
     function reset() { cursor = null; behavioral?.reset("SYSTEM"); behavioral?.reset("ALL"); }
-    function focusIncident(id) {
+    function clearFilters() {
       category = "";
-      cursor = null;
       severity = "";
       severitySort = false;
+      reset();
+    }
+    function focusIncident(id) {
+      clearFilters();
       behavioral.focus(id);
     }
     async function read(force = false) {
@@ -77,12 +80,16 @@
       const gap = missing && rows.length ? "history.sourceGap"
         : available && data.journal_state === "UNAVAILABLE" ? "history.journalGap" : null;
       const warning = gap ? `<p class="source-warning" role="status">${esc(copy(gap))}</p>` : "";
-      const empty = `<div class="empty-state"><span class="empty-icon">${icon("history")}</span><div><strong>${esc(copy(available || (!missing && observed && ["ACTIVE","DEGRADED"].includes(observed.sensor?.state)) ? "history.empty" : "history.unavailable"))}</strong><p>${esc(copy(available || (!missing && observed && ["ACTIVE","DEGRADED"].includes(observed.sensor?.state)) ? "history.empty.copy" : "history.unavailable.copy"))}</p></div></div>`;
-      return `<section class="history-workspace"><div class="history-toolbar"><label for="history-category">${esc(copy("history.filter"))}<select id="history-category" data-history-category><option value="">${esc(copy("history.all"))}</option>${categories.map(value => `<option value="${value}"${category === value ? " selected" : ""}>${esc(copy(`history.category.${value}`))}</option>`).join("")}</select></label><span>${esc(copy("history.retention"))}</span>${assessmentFilters}</div>${warning}${observed?behavioral.status(observed,category==="SYSTEM_ACTIVITY"?"SYSTEM":"ALL"):""}<div class="history-events" tabindex="-1" role="region" aria-label="${esc(copy("history.title"))}">${rows.length ? rows.map(e=>e.html).join("") : empty}</div><div class="history-pagination">${cursor ? `<button class="text-button" data-history-latest>${esc(copy("history.latest"))}</button>` : ""}${available && data.next_cursor ? `<button class="action-button secondary" data-history-older="${esc(data.next_cursor)}">${esc(copy("history.older"))} ${icon("arrow")}</button>` : ""}</div></section><aside class="history-context"><span class="ui-icon">${icon("network")}</span><div><strong>${esc(copy("history.network"))}</strong><p>${esc(copy("history.network.copy"))}</p></div><button class="text-button" data-page="activity">${esc(copy("network.activity.title"))} ${icon("arrow")}</button></aside>`;
+      const filtered = Boolean(category || severity || severitySort);
+      const clear = filtered ? `<button type="button" class="text-button" data-history-clear>${esc(copy("permissions.reset"))}</button>` : "";
+      const readable = available || (!missing && observed && ["ACTIVE","DEGRADED"].includes(observed.sensor?.state));
+      const emptyKey = !readable ? "history.unavailable" : category || severity ? "history.noMatch" : "history.empty";
+      const empty = `<div class="empty-state"><span class="empty-icon">${icon("history")}</span><div><strong>${esc(copy(emptyKey))}</strong><p>${esc(copy(`${emptyKey}.copy`))}</p></div></div>`;
+      return `<section class="history-workspace"><div class="history-toolbar"><label for="history-category">${esc(copy("history.filter"))}<select id="history-category" data-history-category><option value="">${esc(copy("history.all"))}</option>${categories.map(value => `<option value="${value}"${category === value ? " selected" : ""}>${esc(copy(`history.category.${value}`))}</option>`).join("")}</select></label>${assessmentFilters}<div class="history-scope"><span>${esc(copy("history.retention"))}</span>${clear}</div></div>${warning}${observed?behavioral.status(observed,category==="SYSTEM_ACTIVITY"?"SYSTEM":"ALL"):""}<div class="history-events" tabindex="-1" role="region" aria-label="${esc(copy("history.title"))}">${rows.length ? rows.map(e=>e.html).join("") : empty}</div><div class="history-pagination">${cursor ? `<button class="text-button" data-history-latest>${esc(copy("history.latest"))}</button>` : ""}${available && data.next_cursor ? `<button class="action-button secondary" data-history-older="${esc(data.next_cursor)}">${esc(copy("history.older"))} ${icon("arrow")}</button>` : ""}</div></section><aside class="history-context"><span class="ui-icon">${icon("network")}</span><div><strong>${esc(copy("history.network"))}</strong><p>${esc(copy("history.network.copy"))}</p></div><button class="text-button" data-page="activity">${esc(copy("network.activity.title"))} ${icon("arrow")}</button></aside>`;
     }
     function assess(value){severity=Object.hasOwn(globalThis.GREYWARD_BEHAVIORAL?.names || {}, value)?value:"";reset();}
     function sortScore(){severitySort=!severitySort;reset();}
-    return Object.freeze({read, focusIncident, select, older, reset, markup, filters, row, assess, sortScore});
+    return Object.freeze({read, focusIncident, clearFilters, select, older, reset, markup, filters, row, assess, sortScore});
   }
   globalThis.GREYWARD_SECURITY_HISTORY = Object.freeze({create});
 })();

@@ -18,8 +18,27 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Check the four official stable release feeds
-        run: python3 packaging/greyward-office/check-updates.py --repo . --output office-upstream.json
+        with:
+          persist-credentials: false
+      - name: Use the reviewed discovery code without changing the ISO lock
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: MANTIS-devlab/GREYWARD-office-updates
+          ref: 73c7b79fc5d74288c0cba3e4193c1349af404f92
+          path: office-check
+          sparse-checkout: packaging/greyward-office
+          persist-credentials: false
+      - name: Compare the four official stable releases with the ISO
+        env:
+          OFFICE_RELEASE_READ_TOKEN: ${{ github.token }}
+        run: |
+          status=0
+          python3 office-check/packaging/greyward-office/check-updates.py --repo . --output office-upstream.json || status=$?
+          if [ "$status" -eq 2 ] && [ -s office-upstream.json ]; then
+            echo "Newer stable Office versions exist. See the [signed distribution workflow](https://github.com/MANTIS-devlab/GREYWARD-office-updates/actions/workflows/office.yml)." >> "$GITHUB_STEP_SUMMARY"
+          else
+            exit "$status"
+          fi
       - name: Keep the release report, including incomplete checks
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

@@ -94,7 +94,7 @@ def update_notices(snapshot, current, boot_id):
     if transaction.get('phase') == 'READY_TO_RESTART' and restart_matches(transaction, boot_id, offline_marker_identity()):
         notices.append(item('updates-restart', 'update-notice', 'INFO', 'Restart required',
             'Update Center has prepared updates. Restart when convenient to finish installing them.', 'updates', reminder_seconds=DAY))
-    if not recent(snapshot.get('generated_at'), current) or snapshot.get('snapshot_error'):
+    if snapshot.get('snapshot_refreshing') or not recent(snapshot.get('generated_at'), current) or snapshot.get('snapshot_error'):
         return notices
     if transaction.get('phase') not in {None, 'IDLE', 'COMPLETE', 'FAILED', 'CANCELLED'}:
         return notices
