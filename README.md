@@ -17,14 +17,14 @@ GREYWARD is an independent Linux distribution built on Fedora 45. It brings appl
 
 **GREYWARD Security Center** brings an application’s permissions and observed behavior together. You can trace network connections back to the processes that made them, review related file detections and restrict access from the same interface.
 
-**[New in GREYWARD 0.6.3 Cicada](docs/patch-notes/0.6.3-cicada.md)** · Lock a folder from Strata Files, review blocked connections from the taskbar and see which system services contact the internet. The offline installer is nearly 10% smaller and keeps the full application suite.
+**New in GREYWARD 0.6.6 Cicada** · The installer now offers **Private** for personal use and **Managed** for organizations using GREYWARD CORE. In Security Center, review the last 24 hours of process incidents and clear individual alerts without losing their history.
 
 <p align="center">
-  <a href="https://drive.proton.me/urls/VTQMS62K7G#uAR0SyiJuZwe"><img alt="Download GREYWARD 0.6.3 Cicada" src="https://img.shields.io/badge/Download-0.6.3%20Cicada-C9CCD1?style=for-the-badge&labelColor=24262A"></a>
+  <a href="https://drive.proton.me/urls/VTQMS62K7G#uAR0SyiJuZwe"><img alt="Download GREYWARD 0.6.6 Cicada r3" src="https://img.shields.io/badge/Download-0.6.6%20Cicada%20r3-C9CCD1?style=for-the-badge&labelColor=24262A"></a>
 </p>
 
-<p align="center"><sub>Proton Drive folder · GREYWARD - 0.6.3-cicada · x86_64 offline installer · 5.04 GiB</sub><br>
-  <sub><a href="docs/patch-notes/0.6.3-cicada.md">SHA-256 and release notes</a> · <a href="#legacy-downloads">Legacy versions on SourceForge</a></sub></p>
+<p align="center"><sub>Proton Drive folder · GREYWARD - 0.6.6-cicada · x86_64 offline installer · 4.73 GiB</sub><br>
+  <sub><a href="#verify-the-iso">SHA-256</a> · <a href="#project-status">Installation tests</a> · <a href="#legacy-downloads">Legacy versions on SourceForge</a></sub></p>
 
 <p align="center">
   <a href="#try-it-in-a-vm">Try it in a VM</a> ·
@@ -34,7 +34,7 @@ GREYWARD is an independent Linux distribution built on Fedora 45. It brings appl
   <a href="docs/REPOSITORY_MAP.md">Source guide</a>
 </p>
 
-![GREYWARD Terminal showing protection status beside Strata Files](docs/assets/gen2/terminal-files.png)
+![GREYWARD Terminal beside Strata Files with the Desktop folder open in grid view](docs/assets/gen2/terminal-files.png)
 
 ## The GREYWARD desktop
 
@@ -46,9 +46,9 @@ In **Strata Files**, right-click a personal folder and choose **Lock with GREYWA
 
 Strata also shows scan results in file properties and can save a copy of a supported image or PDF with metadata removed.
 
-**GREYWARD Office** includes Writer, Sheets, Slides and PDF. All four work offline and receive updates through a [signed package channel](https://github.com/MANTIS-devlab/GREYWARD-office-updates). The desktop also ships with Brave, MailCraft, VLC and Proton VPN, with additional Flatpak applications available through Bazaar.
+**GREYWARD Office** includes Writer, Sheets, Slides and PDF. All four work offline and receive updates through a [signed package channel](https://github.com/MANTIS-devlab/GREYWARD-office-updates). The desktop also ships with Brave, MailCraft and VLC, with additional Flatpak applications available through Bazaar.
 
-![Security Center showing live network connections by application alongside Strata Files](docs/assets/gen2/network-activity.png)
+![GREYWARD Terminal beside Security Center showing live network connections by application](docs/assets/gen2/network-activity.png)
 
 ### Protected Administration
 
@@ -86,7 +86,7 @@ Local behavioral analysis looks for suspicious patterns in how programs start, w
 
 ![Network Activity showing live connections by application, destination, decision and review priority](docs/assets/gen2/network.webp)
 
-**Incident review** explains why GREYWARD flagged a process. For eligible incidents, you can scan the executable or approve a **15-minute block** on new outbound connections. You can lift the block at any time.
+**Incident review** explains why GREYWARD flagged a process. **Mark as reviewed** clears that alert from the taskbar for the current session. A new incident can still trigger an alert. For eligible incidents, you can scan the executable or approve a **15-minute block** on new outbound connections. You can lift the block at any time.
 
 When a connection is blocked, the notification identifies the application and destination. You can keep the block or review an eligible exception for that destination and port. The exception requires administrator approval and expires after 15 minutes. [How blocked ports are handled](docs/security-context/OPENSNITCH.md#reviewing-blocked-ports)
 
@@ -139,39 +139,42 @@ Security Center runs without root privileges. Its Rust backend evaluates local o
 
 ## Try it in a VM
 
-[Open Proton Drive](https://drive.proton.me/urls/VTQMS62K7G#uAR0SyiJuZwe) and choose **GREYWARD - 0.6.3-cicada**. Download `GREYWARD-0.6.3-cicada-x86_64.iso` and its `.sha256` file. [Release notes and package changes](docs/patch-notes/0.6.3-cicada.md)
+[Open Proton Drive](https://drive.proton.me/urls/VTQMS62K7G#uAR0SyiJuZwe) and choose **GREYWARD - 0.6.6-cicada**. Download `GREYWARD-0.6.6-cicada-x86_64-r3.iso` and its `.sha256` file.
 
-**Tested VM configuration** · QEMU/KVM · UEFI · 6 vCPUs · 4 GiB RAM · 40 GiB blank disk
+**Tested VM configuration** · QEMU/KVM · UEFI · 2 vCPUs · 3,520 MiB RAM · 24 GiB blank disk
+
+### Verify the ISO
+
+Before booting, check that your download matches the SHA-256 of the tested **0.6.6 Cicada r3** image.
+
+```text
+c90d1c0fef6cc64bbe2f7f7816fcf0003017e46a73422172965554e04b9579ef
+```
 
 <details>
-<summary>Verify the ISO on Linux or Windows</summary>
-
-Compare the result with the SHA-256 below before booting the image.
+<summary>Show verification commands for Linux and Windows</summary>
 
 **Linux**
 
 ```sh
-sha256sum GREYWARD-0.6.3-cicada-x86_64.iso
+sha256sum GREYWARD-0.6.6-cicada-x86_64-r3.iso
 ```
 
 **Windows PowerShell**
 
 ```powershell
-Get-FileHash .\GREYWARD-0.6.3-cicada-x86_64.iso -Algorithm SHA256
-```
-
-**Expected SHA-256**
-
-```text
-d2b58ce33ddbe6cf5c12e436821ebcdb75ee0df9672f2b6574c4ef5d890a7c62
+Get-FileHash .\GREYWARD-0.6.6-cicada-x86_64-r3.iso -Algorithm SHA256
 ```
 
 </details>
 
+### Install GREYWARD
+
 1. Attach the ISO to a UEFI virtual machine with a blank disk and run the media check.
-2. Confirm the keyboard layout before setting the LUKS passphrase. **Automatic partitioning erases the selected disk.**
-3. Remove the ISO after installation, restart and unlock the disk. Let first boot finish before signing in.
-4. Connect to the internet to refresh antivirus definitions and threat feeds.
+2. Leave **Private** selected for personal use. Choose **Managed** if your organization uses GREYWARD CORE. Pairing opens at first sign-in and can be deferred.
+3. Confirm the keyboard layout before setting the LUKS passphrase. **Automatic partitioning erases the selected disk.**
+4. Remove the ISO after installation, restart and unlock the disk. Let first boot finish before signing in.
+5. Connect to the internet to refresh antivirus definitions and threat feeds.
 
 <p align="center">
   <img src="docs/assets/screenshots/0.5.8/luks-unlock.gif" width="560" alt="GREYWARD encrypted disk unlock">
@@ -179,7 +182,7 @@ d2b58ce33ddbe6cf5c12e436821ebcdb75ee0df9672f2b6574c4ef5d890a7c62
 
 ## Legacy downloads
 
-[Earlier Cicada installers](https://drive.proton.me/urls/VTQMS62K7G#uAR0SyiJuZwe) · [0.6.2 notes](docs/patch-notes/0.6.2-cicada.md) · [0.6.0 notes](docs/patch-notes/0.6.0-cicada.md)
+[Earlier Cicada installers](https://drive.proton.me/urls/VTQMS62K7G#uAR0SyiJuZwe) · [0.6.3 notes](docs/patch-notes/0.6.3-cicada.md) · [0.6.2 notes](docs/patch-notes/0.6.2-cicada.md) · [0.6.0 notes](docs/patch-notes/0.6.0-cicada.md)
 
 <details>
 <summary>Previous GREYWARD releases on SourceForge</summary>
@@ -196,11 +199,11 @@ d2b58ce33ddbe6cf5c12e436821ebcdb75ee0df9672f2b6574c4ef5d890a7c62
 
 ## Project status
 
-**Cicada is a prerelease.** We installed 0.6.3 offline on a blank UEFI virtual machine, unlocked the encrypted disk and signed in again after a cold boot. [See the test results and remaining checks](docs/patch-notes/0.6.3-cicada.md#validation-and-limits) before installing on hardware.
+**GREYWARD 0.6.6 Cicada r3 is a prerelease.** We tested offline installation, sign-in, Protected Data and incident review in both modes on encrypted UEFI virtual machines. We also verified a cold boot in Private and deferred CORE pairing in Managed. Live enrollment, Secure Boot and physical hardware remain unverified for this build.
 
 Application isolation is opt-in. Screen sharing is restricted in the protected session, and managed DNS cannot cover every encrypted resolver. GREYWARD has not undergone an independent security audit.
 
-[0.6.3 installer validation](docs/patch-notes/0.6.3-cicada.md#validation-and-limits) · [Hardware testing guide](docs/contributing/HARDWARE_TESTING.md) · [Threat model](docs/security/THREAT_MODEL.md)
+[0.6.3 source snapshot](environment/production/manifest.json) · [Hardware testing guide](docs/contributing/HARDWARE_TESTING.md) · [Threat model](docs/security/THREAT_MODEL.md)
 
 ## Contributing
 
