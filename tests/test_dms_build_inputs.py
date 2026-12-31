@@ -242,7 +242,7 @@ class BuildInputVerificationTests(unittest.TestCase):
         self.assertIn('expected_dms_requirement="greyward-dms = $selected_dms_version"', source)
         self.assertIn('rpm_query -qp --requires "$enrollment_rpm"', source)
         runtime_spec = (ROOT / 'security-center/packaging/application-security/greyward-application-security-experimental.spec').read_text()
-        runtime_revision = re.search(r'(?m)^Release:\s+(\d+)', runtime_spec)[1]
+        runtime_revision = re.search(r'(?m)^Release:\s+(\d+(?:\.\d+)*)%\{\?dist\}$', runtime_spec)[1]
         self.assertIn(f'Requires: greyward-application-security-experimental = 0.1.0-{runtime_revision}%{{?dist}}', enrollment_spec)
         self.assertIn('%{!?greyward_dms_dependency:%global greyward_dms_dependency 1.6.2-26}', enrollment_spec)
         self.assertIn('Requires: greyward-dms = %{greyward_dms_dependency}%{?dist}', enrollment_spec)

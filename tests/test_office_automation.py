@@ -17,6 +17,125 @@ sys.path.insert(0, str(AUTOMATION))
 import model
 
 
+class WriterIntegrationTests(unittest.TestCase):
+    def test_discovery_cannot_switch_tags_before_resolution(self):
+        import candidate
+        manifest = {'applications': [{'slug': 'writer', 'upstream': 'wordcraft'}]}
+        report = {'applications': [{'application': 'writer', 'tag': 'v1.2.3', 'published_at': 'a'}],
+                  'unavailable': 0}
+        with tempfile.TemporaryDirectory() as t, patch.object(candidate, 'validate_sources', return_value=manifest), \
+                patch.object(candidate, 'discover', return_value=report), patch.object(candidate, 'request_json'), \
+                patch.object(candidate, 'stable_release', return_value={'tag': 'v1.2.4', 'published_at': 'a'}), \
+                patch.object(candidate, 'resolve') as resolve:
+            with self.assertRaisesRegex(ValueError, 'changed during discovery'):
+                candidate.prepare_family(ROOT, Path(t)/'cache', Path(t)/'output')
+            resolve.assert_not_called()
+
+    def test_writer_tracks_system_theme_without_rewriting_preference_tests(self):
+        import seal
+        base = json.loads((AUTOMATION.parent / "source.json").read_text())
+        writer = next(a for a in base["applications"] if a["slug"] == "writer")
+        recipe = seal.reviewed_recipe(writer, "0.21.0")
+        patch = AUTOMATION.parent / recipe["patch"]
+        self.assertEqual(seal.digest(patch), recipe["patchSha256"])
+        text = patch.read_text()
+        changed = [line[1:] for line in text.splitlines()
+                   if line.startswith(("+", "-")) and not line.startswith(("+++", "---"))]
+        self.assertFalse(any("#[default]" in line or "Appearance::" in line for line in changed))
+        self.assertIn("title_bar: ink(c.surface.chrome)", text)
+        self.assertIn("crate::greyward::apply(env)", text)
+        self.assertIn("crates/ui-egui/src/os_window.rs", recipe["adaptedInputs"])
+        targets = {line.split()[2][2:] for line in text.splitlines() if line.startswith("diff --git ")}
+        self.assertEqual(targets, set(recipe["adaptedInputs"]))
+        self.assertIn("crates/ui-egui/src/theme/legacy.rs", targets)
+        self.assertNotIn("crates/ui-egui/src/theme.rs", targets)
+
+
+class GraphiteTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import candidate
+        from seal import recipe_files
+        cls.office = AUTOMATION.parent
+        cls.inputs = candidate.validate_sources(ROOT)
+        cls.files = set(recipe_files(ROOT))
+        spec = importlib.util.spec_from_file_location('office_gui', AUTOMATION / 'gui-check.py')
+        cls.gui = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.gui)
+
+    def test_graphite_is_pinned_and_embedded_for_each_runtime(self):
+        from prepare import install_graphite
+        palette = json.loads((self.office / 'graphite.json').read_text())
+        for file in ('graphite.rs', 'graphite-colors.rs', 'graphite.json'):
+            self.assertIn(self.office / file, self.files)
+            self.assertIn('packaging/greyward-office/' + file, self.inputs['integrationSources'])
+        for app in self.inputs['applications']:
+            with self.subTest(slug=app['slug']), tempfile.TemporaryDirectory() as work:
+                ui = Path(work) / 'crates/ui-egui/src'
+                ui.mkdir(parents=True)
+                install_graphite(self.office, Path(work), app)
+                data = json.loads((ui / 'greyward-theme.json').read_text())
+                self.assertNotIn('apps', data)
+                self.assertEqual(data['variants'], 'both')
+                for mode in ('dark', 'light'):
+                    self.assertEqual(data[mode]['surface.panel'], palette[mode]['surface.panel'])
+                    self.assertEqual(data[mode]['accent.solid'], palette['apps'][app['upstream']][mode]['accent.solid'])
+                self.assertEqual((ui / 'greyward-colors.rs').exists(), app['slug'] != 'pdf')
+                patch_text = (self.office / app['patch']).read_text()
+                self.assertIn('include!("greyward-theme.rs")', patch_text)
+                self.assertEqual('include!("greyward-colors.rs")' in patch_text, app['slug'] != 'pdf')
+                # A drifting root hook must stop promotion, never turn into a cosmetic skip.
+                for part in patch_text.split('@@ -')[1:]:
+                    if any(s in part for s in ('greyward::apply(', 'include!("greyward-', 'app.window_controls = false',
+                                               'let requires_native_frame = cfg!', 'greyward-security-center-route')):
+                        self.assertNotIn('[greyward-presentation]', part.splitlines()[0])
+
+    def test_window_probe_ignores_helpers_and_undecorated_clients(self):
+        app = 'systems.mantis.greyward.Sheets'
+        helper = '  0x10 "helper": ("" "' + app + '")  1x1+0+0'
+        tree = helper + '\n  0x25 "Budget": ("" "' + app + '")  1200x720+0+0'
+        self.assertIsNone(self.gui.office_window(helper, app))
+        self.assertIsNone(self.gui.office_window(tree, 'systems.mantis.greyward.PDF'))
+        self.assertEqual(self.gui.office_window(tree, app), '0x25')
+        motif = '_MOTIF_WM_HINTS(_MOTIF_WM_HINTS) = 0x2, 0x0, {}, 0x0, 0x0'
+        for bits, expected in ((0, False), (1, True), (8, False), (9, False), (104, True)):
+            self.assertEqual(self.gui.requests_frame(motif.format(hex(bits))), expected)
+        self.assertTrue(self.gui.requests_frame('_MOTIF_WM_HINTS:  not found.'))
+        self.assertFalse(self.gui.requests_frame('_MOTIF_WM_HINTS: invalid'))
+        self.assertFalse(self.gui.requests_frame(''))
+
+    def test_wrong_window_and_old_probes_cannot_reach_the_signer(self):
+        from seal import validate_evidence
+        app = self.inputs['applications'][0]
+        record = dict(app_id=app['appId'], private_x11_startup=True, no_tcp_udp_listener=True,
+                      native_titlebar_requested=True, rendered_palette='dark')
+        validate_evidence(app, 'gui', record)
+        for key in record:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                validate_evidence(app, 'gui', {k: v for k, v in record.items() if k != key})
+        for change in (dict(app_id='other'), dict(native_titlebar_requested=False),
+                       dict(rendered_palette='light'), dict(rendered_palette='upstream')):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                validate_evidence(app, 'gui', {**record, **change})
+
+    def test_framebuffer_must_contain_multiple_office_surfaces(self):
+        import struct
+        palette = json.loads((self.office / 'graphite.json').read_text())
+        h = [100, 7, 2, 24, 1280, 800, 0, 0, 32, 0, 32, 32, 5120, 4, 0xff0000, 0xff00, 0xff] + [0] * 8
+        header = struct.pack('>25I', *h)
+        with tempfile.TemporaryDirectory() as work:
+            fb = Path(work) / 'screen'
+            fb.write_bytes(header + bytes(5120 * 800))
+            self.assertIsNone(self.gui.rendered_palette(fb, palette))
+            for mode in ('dark', 'light'):
+                values = [int(palette[mode][name][1:], 16) for name in ('surface.panel', 'surface.background')]
+                fb.write_bytes(header + struct.pack('<II', *values) * (640 * 800))
+                self.assertEqual(self.gui.rendered_palette(fb, palette), mode)
+            fb.write_bytes(header)
+            with self.assertRaises(ValueError):
+                self.gui.rendered_palette(fb, palette)
+
+
 class CadenceTests(unittest.TestCase):
     def setUp(self):
         self.policy = json.loads((AUTOMATION / 'policy.json').read_text())
@@ -37,6 +156,40 @@ class CadenceTests(unittest.TestCase):
         decision = model.decision(self.policy, self.state, self.start + dt.timedelta(hours=144))
         self.assertTrue(decision['due'])
         self.assertEqual(decision['cycle'], 1)
+
+    def test_repaired_recipe_gets_one_immediate_attempt(self):
+        import release
+        from unittest.mock import Mock
+        now = self.start + dt.timedelta(hours=1)
+        self.state['lastAttempt'] = model.timestamp(now)
+        api = Mock()
+        with patch.object(release, 'load_policy', return_value=self.policy), \
+                patch.object(release, 'load_state', return_value=self.state), \
+                patch.object(release, 'clean', return_value=(self.state, [])), \
+                patch.object(release, 'expire_ci_storage'), patch.object(release, 'check_certificate'), \
+                patch.dict(release.os.environ, {'GITHUB_RUN_ID': '123'}):
+            self.assertTrue(release.gate(ROOT, api, now)['due'])
+            self.assertEqual(release.gate(ROOT, api, now)['reason'], 'retry-backoff')
+        api.commit.assert_called_once()
+
+    def test_only_a_changed_build_input_retries_an_unfinished_cycle(self):
+        import release
+        from unittest.mock import Mock
+        now = self.start + dt.timedelta(hours=1)
+        lock_hash = release.digest(AUTOMATION.parent / 'source.json')
+        self.state.update(lastAttempt=model.timestamp(now), attemptCycle=0,
+                          attemptSourceManifestSha256=lock_hash, attemptRecipeSha256='0' * 64)
+        api = Mock()
+        with patch.object(release, 'load_policy', return_value=self.policy), \
+                patch.object(release, 'load_state', return_value=self.state), \
+                patch.object(release, 'clean', return_value=(self.state, [])), \
+                patch.object(release, 'expire_ci_storage'), patch.object(release, 'check_certificate'), \
+                patch.dict(release.os.environ, {'GITHUB_RUN_ID': '123'}):
+            self.assertTrue(release.gate(ROOT, api, now)['due'])
+            self.assertEqual(release.gate(ROOT, api, now)['reason'], 'retry-backoff')
+            self.state.update(completedCycle=0, attemptRecipeSha256='1' * 64)
+            self.assertEqual(release.gate(ROOT, api, now)['reason'], 'not-due')
+        api.commit.assert_called_once()
 
     def test_outage_catches_up_once_without_replaying_old_cycles(self):
         self.state['completedCycle'] = 0
@@ -114,9 +267,50 @@ class CompatibilityTests(unittest.TestCase):
             result = model.exact_adaptations(self.PATCH, {'src/main.rs': prefix + self.ORIGINAL})
             self.assertEqual(result['src/main.rs'], prefix + self.ORIGINAL.replace(b'ArtCraft', b'GREYWARD'))
 
-    def test_changed_or_ambiguous_context_blocks(self):
+    def test_changed_or_ambiguous_edit_blocks(self):
         for value in (self.ORIGINAL.replace(b'ArtCraft', b'NewTitle'), self.ORIGINAL * 2):
             with self.assertRaises(ValueError): model.exact_adaptations(self.PATCH, {'src/main.rs': value})
+
+    def test_presentation_drift_does_not_skip_other_required_edits(self):
+        display = self.PATCH.replace(b'@@\n', b'@@ [greyward-presentation]\n')
+        required = self.PATCH.replace(b'src/main.rs', b'src/launch.rs')
+        skipped = []
+        result = model.exact_adaptations(display + required, {'src/main.rs': None, 'src/launch.rs': self.ORIGINAL}, skipped)
+        self.assertEqual(result, {'src/launch.rs': self.ORIGINAL.replace(b'ArtCraft', b'GREYWARD')})
+        self.assertEqual(skipped, [{'path': 'src/main.rs', 'line': 1, 'reason': 'Missing adaptation file'}])
+        with self.assertRaisesRegex(ValueError, 'Missing adaptation file.*launch.rs'):
+            model.exact_adaptations(display + required, {'src/main.rs': None, 'src/launch.rs': None})
+
+    def test_ambiguous_presentation_keeps_upstream_without_guessing(self):
+        patch = self.PATCH.replace(b'@@\n', b'@@ [greyward-presentation]\n')
+        upstream = self.ORIGINAL * 2
+        skipped = []
+        result = model.exact_adaptations(patch, {'src/main.rs': upstream}, skipped)
+        self.assertEqual(result['src/main.rs'], upstream)
+        self.assertEqual(len(skipped), 1)
+
+    def test_adjacent_upstream_edits_are_preserved(self):
+        source = b'fn main() -> i32 {\n    title("ArtCraft");\n    0\n}\n'
+        result = model.exact_adaptations(self.PATCH, {'src/main.rs': source})
+        self.assertEqual(result['src/main.rs'], source.replace(b'ArtCraft', b'GREYWARD'))
+
+    def test_missing_context_does_not_pick_a_duplicate_or_partial_line(self):
+        for source in (b'fn changed() {\n    title("ArtCraft");\n    title("ArtCraft");\n}\n',
+                       b'fn changed() {\n        title("ArtCraft");\n}\n'):
+            with self.subTest(source=source), self.assertRaises(ValueError):
+                model.exact_adaptations(self.PATCH, {'src/main.rs': source})
+
+    def test_insertion_requires_unchanged_context(self):
+        patch = self.PATCH.replace(b'-    title("ArtCraft");\n', b'     title("ArtCraft");\n')
+        patch = patch.replace(b'@@ -1,3 +1,3', b'@@ -1,3 +1,4')
+        self.assertIn(b'GREYWARD', model.exact_adaptations(patch, {'src/main.rs': self.ORIGINAL})['src/main.rs'])
+        with self.assertRaisesRegex(ValueError, 'Missing exact adaptation'):
+            model.exact_adaptations(patch, {'src/main.rs': self.ORIGINAL.replace(b'fn main', b'fn changed')})
+
+    def test_overlapping_edits_are_rejected_before_any_change(self):
+        hunk = self.PATCH[self.PATCH.index(b'@@ '):]
+        with self.assertRaisesRegex(ValueError, 'Overlapping or reordered'):
+            model.exact_adaptations(self.PATCH + hunk, {'src/main.rs': self.ORIGINAL})
 
     def test_inventory_and_path_drift_block(self):
         with self.assertRaises(ValueError): model.exact_adaptations(self.PATCH, {'other.rs': self.ORIGINAL})
@@ -126,7 +320,7 @@ class CompatibilityTests(unittest.TestCase):
         for patch in (self.PATCH.replace(b'@@ -1,3 +1,3', b'@@ -1,9 +1,9'), self.PATCH + b'Binary files differ\n'):
             with self.assertRaises(ValueError): model.exact_adaptations(patch, {'src/main.rs': self.ORIGINAL})
 
-    def test_real_git_apply_matches_exact_offset_transform_and_blocks_license_drift(self):
+    def test_candidate_applies_exact_edit_and_blocks_license_drift(self):
         from candidate import adapt
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary); old, new = root / 'old', root / 'new'
@@ -147,6 +341,63 @@ class CompatibilityTests(unittest.TestCase):
             self.assertIn(b'GREYWARD',(new/'src/main.rs').read_bytes())
             (new/'LICENSE').write_bytes(b'Different license\n')
             with self.assertRaisesRegex(ValueError,'license changed'): adapt(app,old,new,patchfile)
+
+    def test_license_inventory_accepts_hash_checked_additions(self):
+        from candidate import review_license_inventory
+        with tempfile.TemporaryDirectory() as temporary:
+            old, new = (Path(temporary) / name for name in ('old', 'new'))
+            for tree in (old, new):
+                tree.mkdir()
+                (tree / 'NOTICE').write_bytes(b'Attribution\n')
+            notice_hash = hashlib.sha256(b'Attribution\n').hexdigest()
+            license_text = b'Unicode supplemental text\n'
+            license_hash = hashlib.sha256(license_text).hexdigest()
+            stable = f"""bundled = []
+[[document]]
+source = "NOTICE"
+destination = "NOTICE"
+sha256 = "{notice_hash}"
+"""
+            addition = f"""
+[[document]]
+source = "UNICODE-LICENSE.txt"
+destination = "UNICODE-LICENSE.txt"
+licences = ["Unicode-3.0"]
+sha256 = "{license_hash}"
+"""
+            (old / 'LICENSES.toml').write_text(stable)
+            (new / 'LICENSES.toml').write_text(stable + addition)
+            (new / 'UNICODE-LICENSE.txt').write_bytes(license_text)
+            review_license_inventory(old, new, {'Unicode-3.0'})
+            with self.assertRaisesRegex(ValueError, 'requires review'):
+                review_license_inventory(old, new, {'MIT'})
+            (new / 'UNICODE-LICENSE.txt').write_bytes(b'different bytes')
+            with self.assertRaisesRegex(ValueError, 'requires review'):
+                review_license_inventory(old, new, {'Unicode-3.0'})
+
+    def test_license_move_relinks_bundled_assets_using_the_same_bytes(self):
+        from candidate import review_license_inventory
+        with tempfile.TemporaryDirectory() as temporary:
+            old, new = (Path(temporary) / name for name in ('old', 'new'))
+            for tree, filename in ((old, 'OLD-LICENSE'), (new, 'NEW-LICENSE')):
+                tree.mkdir()
+                (tree / filename).write_bytes(b'Reviewed MIT text')
+                sha = hashlib.sha256((tree / filename).read_bytes()).hexdigest()
+                (tree / 'LICENSES.toml').write_text(f"""
+[[document]]
+source = "{filename}"
+destination = "{filename}"
+licences = ["MIT"]
+sha256 = "{sha}"
+[[bundled]]
+path = "assets/data"
+licence = "MIT"
+documents = ["{filename}"]
+""")
+            review_license_inventory(old, new, {'MIT'})
+            (new / 'NEW-LICENSE').write_bytes(b'Different text')
+            with self.assertRaisesRegex(ValueError, 'requires review'):
+                review_license_inventory(old, new, {'MIT'})
 
     def test_pristine_mime_is_compared_before_patch_not_against_installed_hash(self):
         from candidate import adapt
@@ -225,10 +476,12 @@ class NoticePolicyTests(unittest.TestCase):
             (office / 'reviewed.patch').write_bytes(CompatibilityTests.PATCH)
             app = {'slug': 'writer', 'upstream': 'wordcraft', 'version': '1.0.0',
                    'commit': 'a' * 40, 'archive': 'old.tar.gz', 'patch': 'reviewed.patch',
+                   'patchSha256': hashlib.sha256(CompatibilityTests.PATCH).hexdigest(),
                    'noticeSha256': hashlib.sha256((old / 'NOTICE').read_bytes()).hexdigest(),
                    'fontsCommit': 'pin', 'adaptedInputs': {'src/main.rs': 'unused'}}
             manifest = {'applications': [app], 'rpmRelease': 9, 'fonts': [{'commit': 'pin'}]}
-            release = {'application': 'writer', 'tag': 'v1.1.0', 'version': '1.1.0'}
+            release = {'application': 'writer', 'tag': 'v1.1.0', 'version': '1.1.0',
+                       'published_at': '2026-01-02T03:04:05+00:00'}
             with ExitStack() as stack:
                 overrides = {'validate_sources': manifest,
                              'discover': {'unavailable': False, 'applications': [release]},
@@ -270,6 +523,71 @@ class NoticePolicyTests(unittest.TestCase):
 
 
 class VendorInputTests(unittest.TestCase):
+    def test_harfbuzz_requires_complete_tree_and_exact_reviewed_input(self):
+        from vendor_inputs import needs_locked_cache
+        rev = 'f32ed1e548eaa8852bff47e49a90629a013a2faa'
+        source = f'git+https://github.com/storytold/harfbuzz.git?rev={rev}#{rev}'
+        package = dict(name='harfbuzz-subset-sys', version='0.1.0+harfbuzz-15.0.0',
+                       license='MIT AND MIT-Modern-Variant', source=source)
+        with tempfile.TemporaryDirectory() as root:
+            lock = Path(root) / 'Cargo.lock'
+            lock.write_text('[[package]]\n' + ''.join(
+                f'{key} = "{package[key]}"\n' for key in ('name', 'version', 'source')))
+            self.assertTrue(needs_locked_cache(lock))
+        policy = json.loads((AUTOMATION / 'dependency-policy.json').read_text())
+        model.check_dependencies(policy, [package])
+        for key, value in (('source', source[:-1] + '0'), ('source', 'registry'),
+                           ('version', '0.2.0'), ('name', 'other'), ('license', 'MIT-Modern-Variant')):
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                model.check_dependencies(policy, [{**package, key: value}])
+
+    def test_source_collision_requires_same_name_and_version_from_distinct_sources(self):
+        from vendor_inputs import needs_locked_cache
+        entry = '\n[[package]]\nname = "winprint"\nversion = "{version}"\n'
+        git = 'source = "git+https://example.invalid/winprint?rev={rev}#{rev}"\n'
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'Cargo.lock'
+            first = entry.format(version='0.2.1') + git.format(rev='a' * 40)
+            for second in (entry.format(version='0.2.1'),
+                           entry.format(version='0.2.2') + git.format(rev='b' * 40)):
+                path.write_text(first + second, encoding='utf-8')
+                self.assertFalse(needs_locked_cache(path))
+            path.write_text(first + entry.format(version='0.2.1') + git.format(rev='b' * 40),
+                            encoding='utf-8')
+            self.assertTrue(needs_locked_cache(path))
+
+    def test_cache_seal_keeps_archives_and_git_objects_without_expanded_sources(self):
+        from unittest.mock import patch
+        from vendor_inputs import fetch_offline_cache, seal_offline_cache
+        with tempfile.TemporaryDirectory() as temporary:
+            tree = Path(temporary) / 'source'
+            tree.mkdir()
+            (tree / 'Cargo.lock').write_text('package = []\n', encoding='utf-8')
+
+            def fetch(command, *, cwd, check, env):
+                self.assertEqual(command, ['cargo', 'fetch', '--locked'])
+                self.assertEqual(cwd, tree)
+                self.assertTrue(check)
+                home = Path(env['CARGO_HOME'])
+                self.assertNotEqual(home, tree / 'greyward-cargo-home')
+                files = ('registry/cache/dependency.crate', 'registry/index/config.json',
+                         'registry/src/transient', 'credentials.toml')
+                for file in files:
+                    path = home / file
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(b'fixture')
+
+            with patch('vendor_inputs.subprocess.run', side_effect=fetch):
+                cache = fetch_offline_cache(tree, {'CARGO_HOME': 'personal'})
+            for transient in ('registry/src', 'git/checkouts'):
+                (cache / transient).mkdir(parents=True)
+                (cache / transient / 'temporary').write_bytes(b'transient')
+            (cache / '.package-cache').touch()
+            receipts = seal_offline_cache(cache)
+            self.assertEqual(set(receipts), {'registry/cache/dependency.crate', 'registry/index/config.json'})
+            self.assertEqual(set(receipts.values()), {hashlib.sha256(b'fixture').hexdigest()})
+            self.assertFalse((cache / 'credentials.toml').exists())
+
     def fixture(self, root):
         revision = 'a' * 40
         manifest = ('[package]\nname="example"\nversion="1.0.0"\n'
@@ -387,9 +705,28 @@ class SealingTests(unittest.TestCase):
             candidate = copy.deepcopy(self.base); candidate['applications'][0][field] = 'b' * len(candidate['applications'][0][field])
             with self.subTest(field=field), self.assertRaises(ValueError): self.validate(self.base, candidate)
 
+    def future_writer(self, candidate):
+        from seal import reviewed_recipe
+        app = candidate['applications'][0]
+        app.update(reviewed_recipe(app, '99.0.0'))
+        app['adaptedInputs']['crates/ui-egui/src/os_window.rs'] = 'a' * 64
+        return app
+
+    def test_writer_upgrade_requires_the_reviewed_patch_and_identity(self):
+        for field in ('patch', 'patchSha256', 'adaptedInputs'):
+            candidate = copy.deepcopy(self.base)
+            app = self.future_writer(candidate)
+            app.update(version='99.0.0', tag='v99.0.0')
+            if field == 'adaptedInputs':
+                app[field]['crates/ui-egui/src/os_window.rs'] = None
+            else:
+                app[field] = 'unreviewed'
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.validate(self.base, candidate)
+
     def test_new_version_can_pin_a_new_notice_but_not_an_invalid_hash(self):
         candidate = copy.deepcopy(self.base)
-        app = candidate['applications'][0]
+        app = self.future_writer(candidate)
         app.update(version='99.0.0', tag='v99.0.0', noticeSha256='a' * 64)
         if app.get('fontsWorkflowSource'):
             app['fontsWorkflowSource']['commit'] = app['commit']
@@ -402,18 +739,51 @@ class SealingTests(unittest.TestCase):
         candidate['fonts'][0]['sha256'] = '0' * 64
         with self.assertRaisesRegex(ValueError, 'immutable font'): self.validate(self.base, candidate)
         candidate = copy.deepcopy(self.base)
-        app = candidate['applications'][0]
+        app = self.future_writer(candidate)
         app.update(version='99.0.0', tag='v99.0.0')
         app['fontsWorkflowSource']['commit'] = app['commit']
         app['languageData']['sha256'] = '0' * 64
         with self.assertRaisesRegex(ValueError, 'immutable language'): self.validate(self.base, candidate)
 
+    def test_license_exception_must_be_reviewed_as_a_whole(self):
+        policy = json.loads((AUTOMATION / 'dependency-policy.json').read_text())
+        allow = 'Apache-2.0 WITH LLVM-exception'
+        expression = 'CC0-1.0 OR Apache-2.0 OR ' + allow
+        model.check_dependencies(policy, [{'name': 'blake3', 'license': expression}])
+        for bad in ['MIT WITH LLVM-exception', 'Apache-2.0 WITH Unreviewed',
+                    'Apache-2.0 AND MIT', 'Unknown-License', '', 'Apache-2.0 WITH']:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                model.check_dependencies(policy, [{'name': 'new', 'license': 'CC0-1.0 OR ' + bad}])
+        policy['allowedExpressions'].remove(allow)
+        with self.assertRaisesRegex(ValueError, 'blake3.*another'):
+            model.check_dependencies(policy, [{'name': 'blake3', 'license': expression},
+                                              {'name': 'another', 'license': 'Unknown'}])
+
+    def test_only_reviewed_slugs_are_scheduled_and_changed_apps_run_first(self):
+        from candidate import build_order
+        from itertools import combinations
+        for size in range(len(model.SLUGS) + 1):
+            for changed in combinations(model.SLUGS, size):
+                ordered = build_order(changed)
+                self.assertCountEqual(ordered, model.SLUGS)
+                self.assertEqual(ordered[:size], list(changed))
+        for bad in [['writer', 'writer'], ['other']]:
+            with self.assertRaises(ValueError):
+                build_order(bad)
+        workflow = (AUTOMATION / 'workflow.yml').read_bytes()
+        self.assertIn(b'fromJSON(needs.candidate.outputs.order)', workflow)
+        live = ROOT / '.github/workflows/office.yml'
+        if live.exists():
+            self.assertEqual(live.read_bytes(), workflow)
+
     def test_unknown_or_missing_dependency_license_requires_review(self):
         from seal import check_dependencies
         policy=json.loads((AUTOMATION/'dependency-policy.json').read_text())
         check_dependencies(policy,[{'name':'known','license':'MIT','source':'registry'}])
-        for value in ('Unknown-License',None):
-            with self.assertRaises(ValueError):check_dependencies(policy,[{'name':'new','license':value,'source':'registry'}])
+        check_dependencies(policy, [{'name': 'seccompiler', 'license': 'Apache-2.0 OR BSD-3-Clause', 'source': 'registry'}])
+        for value in ('Unknown-License', 'MIT OR Unknown-License', 'MIT AND BSD-3-Clause', None):
+            with self.subTest(license=value), self.assertRaises(ValueError):
+                check_dependencies(policy, [{'name': 'new', 'license': value, 'source': 'registry'}])
 
     def test_source_archive_cannot_overwrite_comparison_tree_or_install_git_metadata(self):
         from candidate import extract_release
@@ -532,6 +902,61 @@ class TransportTests(unittest.TestCase):
 
 
 class OrchestrationTests(unittest.TestCase):
+    def test_publication_replaces_staging_note_without_changing_channel_policy(self):
+        import release
+        from unittest.mock import Mock
+        api = Mock()
+        lock = json.loads((AUTOMATION.parent / 'source.json').read_text())
+        draft = dict(id=45, draft=True, body='Private staging')
+        release.publish_draft(api, draft, lock)
+        api.request.assert_called_once()
+        route, method, fields = api.request.call_args.args
+        self.assertEqual((route, method), ('/releases/45', 'PATCH'))
+        body = fields['body']
+        self.assertEqual(fields, dict(draft=False, prerelease=True, make_latest='false', body=body))
+        self.assertNotIn('Private staging', body)
+        self.assertIn('Security Center → Updates', body)
+        for app in lock['applications']:
+            name = 'PDF' if app['slug'] == 'pdf' else app['slug'].title()
+            self.assertIn(name + ' ' + app['version'], body)
+        release.publish_draft(api, dict(id=45, draft=False), lock)
+        api.request.assert_called_once()
+
+    def test_artifact_budget_accepts_larger_app_and_rejects_an_oversize_upload(self):
+        import os
+        import transfer
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            incoming = root / 'incoming'
+            incoming.mkdir()
+            candidate = root / 'candidate.json'
+            source = ROOT / 'packaging/greyward-office/source.json'
+            candidate.write_bytes(source.read_bytes())
+            filenames = transfer.expected_files(json.loads(candidate.read_bytes()), 'pdf')
+            for name in filenames:
+                data = None
+                if name == 'pdf-engine.json':
+                    data = {'pdf': {'round_trip': True}}
+                if name == 'pdf-gui.json':
+                    data = {'app_id': 'systems.mantis.greyward.PDF', 'private_x11_startup': True, 'no_tcp_udp_listener': True,
+                            'native_titlebar_requested': True, 'rendered_palette': 'dark'}
+                (incoming / name).write_text(json.dumps(data))
+            stat = Path.stat
+            for mebibytes in (420, 451):
+                def sized_stat(path, *args, **kwargs):
+                    result = stat(path, *args, **kwargs)
+                    if path.name.endswith('.src.rpm'):
+                        fields = list(result)
+                        fields[6] = mebibytes * 1024 * 1024
+                        return os.stat_result(fields)
+                    return result
+                with patch.object(Path, 'stat', sized_stat):
+                    if mebibytes == 420:
+                        transfer.validate_transfer(ROOT, incoming, candidate, 'pdf')
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'above the .*byte budget'):
+                            transfer.validate_transfer(ROOT, incoming, candidate, 'pdf')
+
     def state(self):
         policy = json.loads((AUTOMATION / 'policy.json').read_text()); policy['enabled'] = True
         state = model.new_state('2026-01-01T00:00:00Z')
@@ -547,6 +972,42 @@ class OrchestrationTests(unittest.TestCase):
     def test_duplicate_remote_ids_block_cleanup(self):
         _, state, _ = self.state(); state['generations'][0]['releaseId'] = state['generations'][1]['releaseId']
         with self.assertRaises(ValueError): model.validate_state(state)
+
+    def test_only_a_confirmed_failed_own_run_can_release_a_young_private_draft(self):
+        import release
+        from unittest.mock import Mock
+
+        policy, state, now = self.state()
+        state['generations'] = state['generations'][1:]
+        state['pending'] = {'createdAt': model.timestamp(now), 'tag': 'office-f44-x86_64-g5',
+                            'tagCommit': 'c' * 40, 'releaseId': 105}
+        state.update(attemptRun='123', reservedGeneration=5)
+        run = dict(id=123, status='completed', conclusion='failure', path='.github/workflows/office.yml',
+                   head_branch='main', head_sha='c' * 40, head_repository={'full_name': release.REPOSITORY})
+        draft = dict(id=105, tag_name=state['pending']['tag'], target_commitish='c' * 40, draft=True)
+        api = Mock()
+        api.content.return_value = (release.snapshot_url(state['metadataCommit'], state['current']) + '\n').encode()
+        def request(path, method='GET', **kwargs):
+            if method == 'DELETE':
+                self.assertEqual(path, '/releases/105')
+            elif path == '/actions/runs/123':
+                return run
+            elif path == '/releases/105':
+                return draft
+            return None
+        api.request.side_effect = request
+        self.assertEqual(release.clean(api, policy, state, now)[1], [])
+        for field, value in (('status', 'in_progress'), ('conclusion', 'success'), ('head_sha', 'd' * 40)):
+            with patch.dict(run, {field: value}):
+                self.assertEqual(release.clean(api, policy, state, now, apply=True, recover_failed=True)[1], [])
+        with patch.dict(draft, {'draft': False}):
+            self.assertEqual(release.clean(api, policy, state, now, apply=True, recover_failed=True)[1], [])
+        api.commit.assert_not_called()
+        recovered, plan = release.clean(api, policy, state, now, apply=True, recover_failed=True)
+        self.assertEqual([row['releaseId'] for row in plan], [105])
+        self.assertIsNone(recovered['pending'])
+        self.assertEqual(recovered['generations'], state['generations'])
+        api.commit.assert_called_once()
 
     def test_missing_current_pointer_and_withdrawn_current_are_invalid(self):
         _,state,_=self.state()

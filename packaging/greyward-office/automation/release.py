@@ -14,7 +14,7 @@ import tempfile
 
 from github import GitHub, REPOSITORY
 from model import UTC, TAG, SLUGS, LOG_RETENTION_DAYS, active, cleanup_plan, decision, instant, promote, timestamp, validate_policy, validate_state
-from seal import digest, seal, validate_candidate, verify_family
+from seal import digest, recipe_files, seal, validate_candidate, verify_family
 
 HERE = Path(__file__).resolve().parent
 STATE = 'state/office.json'
@@ -70,7 +70,23 @@ def delete_owned_tag(api, tag, expected):
         api.request('/git/refs/tags/' + tag, 'DELETE')
 
 
-def clean(api, policy, state, now, apply=False):
+def failed_staging_run(api, state, pending):
+    run_id = state.get('attemptRun', '')
+    if not isinstance(run_id, str) or not re.fullmatch('[1-9][0-9]{0,20}', run_id):
+        return False
+    upcoming = 'office-f44-x86_64-g' + str(state.get('reservedGeneration'))
+    if pending['tag'] != upcoming:
+        return False
+    run = api.request('/actions/runs/' + run_id, missing=True)
+    return bool(run and str(run['id']) == run_id and run.get('status') == 'completed'
+                and run.get('conclusion') in {'failure', 'timed_out', 'cancelled'}
+                and run.get('path') == '.github/workflows/office.yml'
+                and run.get('head_branch') == 'main'
+                and run.get('head_sha') == pending['tagCommit']
+                and (run.get('head_repository') or {}).get('full_name') == REPOSITORY)
+
+
+def clean(api, policy, state, now, apply=False, recover_failed=False):
     validate_policy(policy)
     if apply and not policy['enabled']:
         raise ValueError('Cleanup policy is disabled')
@@ -81,14 +97,18 @@ def clean(api, policy, state, now, apply=False):
                 if (value := api.request('/releases/' + str(release_id), missing=True)) is not None]
     plan = cleanup_plan(policy, state, releases, now)
     pending = state.get('pending')
-    if pending and (now - instant(pending['createdAt'])).total_seconds() >= policy['graceHours'] * 3600:
+    if pending:
         remote = next((r for r in releases if r['id'] == pending['releaseId']), None)
         if remote and remote['tag_name'] != pending['tag']:
             raise ValueError('Pending release identity changed')
         if pending['tag'] == state.get('current'):
             raise ValueError('Pending release is currently offered')
-        plan.append({'releaseId': pending['releaseId'], 'tag': pending['tag'],
-                     'tagCommit': pending.get('tagCommit'), 'releaseExists': remote is not None, 'pending': True})
+        expired = (now - instant(pending['createdAt'])).total_seconds() >= policy['graceHours'] * 3600
+        private_draft = remote is None or (remote.get('draft') is True
+                                           and remote.get('target_commitish') == pending['tagCommit'])
+        if expired or (recover_failed and private_draft and failed_staging_run(api, state, pending)):
+            plan.append({'releaseId': pending['releaseId'], 'tag': pending['tag'],
+                         'tagCommit': pending.get('tagCommit'), 'releaseExists': remote is not None, 'pending': True})
     if apply and plan:
         assert_current_channel(api, state)
         result = copy.deepcopy(state)
@@ -103,18 +123,37 @@ def clean(api, policy, state, now, apply=False):
     return state, plan
 
 
+def recipe_fingerprint(repo):
+    """Fingerprint reviewed build inputs, never the moving channel or Git tip."""
+    fingerprint = hashlib.sha256()
+    for path in recipe_files(repo):
+        relative = path.relative_to(repo)
+        if relative.parts[0] == 'tests' or path.suffix == '.md' or path.name in ('LICENSE', 'source.json'):
+            continue
+        fingerprint.update(relative.as_posix().encode() + b'\0' + bytes.fromhex(digest(path)))
+    return fingerprint.hexdigest()
+
+
 def gate(repo, api, now, force=False, pilot=False):
     policy = load_policy(repo); state = load_state(api)
     if not pilot and policy['enabled']:
         expire_ci_storage(api, now, os.environ['GITHUB_RUN_ID'])
     if not pilot and policy['enabled'] and (not state['current'] or state.get('channelVerified') == state['current']):
-        state, _ = clean(api, policy, state, now, apply=True)
+        state, _ = clean(api, policy, state, now, apply=True, recover_failed=True)
+    lock_path = repo / 'packaging/greyward-office/source.json'
+    lock_hash = digest(lock_path)
+    bootstrap = state['current'] is None or lock_hash != state.get('sourceManifestSha256')
+    # New reviewed build inputs can fix a failed cycle without changing
+    # published pins. A successful cycle still observes the six-day cadence.
+    recipe_hash = recipe_fingerprint(repo)
+    unfinished = state.get('attemptCycle', -1) > state['completedCycle']
+    retry_new_recipe = ((bootstrap and lock_hash != state.get('attemptSourceManifestSha256'))
+                        or (unfinished and recipe_hash != state.get('attemptRecipeSha256')))
     effective = dict(policy, enabled=True) if pilot else policy
-    result = decision(effective, state, now, force)
-    initial = state['current'] is None
+    result = decision(effective, state, now, force or retry_new_recipe)
     result['verify'] = result['reason'] == 'channel-unverified' and not pilot
-    lock = json.loads((repo / 'packaging/greyward-office/source.json').read_text())
-    result['bootstrap'] = initial or digest(repo / 'packaging/greyward-office/source.json') != state.get('sourceManifestSha256')
+    lock = json.loads(lock_path.read_text())
+    result['bootstrap'] = bootstrap
     # Reserve after the reviewed baseline even on bootstrap: upstream discovery
     # may find a newer app and require a bumped family before the first release.
     result['generation'] = max(lock['rpmRelease'] + 1, state['nextGeneration'])
@@ -122,6 +161,8 @@ def gate(repo, api, now, force=False, pilot=False):
         state['lastAttempt'] = timestamp(now)
         state['nextGeneration'] = result['generation'] + 1
         state['attemptRun'] = os.environ['GITHUB_RUN_ID']
+        state['attemptSourceManifestSha256'] = lock_hash
+        state['attemptRecipeSha256'] = recipe_hash
         state['attemptCycle'] = result['cycle']
         state['reservedGeneration'] = result['generation']
         api.commit({STATE: encode(state)}, 'Claim six-day Office verification cycle')
@@ -270,6 +311,21 @@ def upload(api, release, files):
             raise ValueError('Uploaded asset digest mismatch')
 
 
+def publish_draft(api, release, lock):
+    """Replace the transfer job's private note in the same request that opens the draft."""
+    if not release['draft']:
+        return
+    versions = {app['slug']: app['version'] for app in lock['applications']}
+    body = (f"Writer {versions['writer']} · Sheets {versions['sheets']} · "
+            f"Slides {versions['slides']} · PDF {versions['pdf']}\n\n"
+            "On GREYWARD, open **Security Center → Updates** and check for updates. "
+            "The signed channel offers each generation after verification.\n\n"
+            "This archive includes signed RPMs, corresponding sources and build records. "
+            "GREYWARD Office is based on the [ArtCraft projects](https://github.com/storytold).")
+    api.request('/releases/' + str(release['id']), 'PATCH',
+                {'draft': False, 'prerelease': True, 'make_latest': 'false', 'body': body})
+
+
 def publish(repo, api, incoming, candidate, output, home, now):
     policy = load_policy(repo)
     if not policy['enabled']: raise ValueError('Publication policy is disabled')
@@ -303,9 +359,7 @@ def publish(repo, api, incoming, candidate, output, home, now):
     if not release:
         release = api.request('/releases', 'POST', {'tag_name': tag, 'target_commitish': os.environ['GITHUB_SHA'],
             'name': 'GREYWARD Office generation ' + str(lock['rpmRelease']), 'draft': True,
-            'prerelease': True, 'make_latest': 'false',
-            'body': 'Automated GREYWARD Office build, based on the ArtCraft projects. '
-                    'Availability in Update Center is controlled by the signed channel, not this release page.'})
+            'prerelease': True, 'make_latest': 'false'})
         state['pending'] = {'tag': tag, 'releaseId': release['id'], 'createdAt': timestamp(now), 'tagCommit': os.environ['GITHUB_SHA']}
         api.commit({STATE: encode(state)}, 'Track candidate Office release before uploads')
     files = [p for p in bundle.iterdir() if p.is_file()]
@@ -314,8 +368,7 @@ def publish(repo, api, incoming, candidate, output, home, now):
     for item in release['assets']:
         if item['name'].startswith(tuple('stage-' + s + '--' for s in SLUGS)):
             api.request('/releases/assets/' + str(item['id']), 'DELETE')
-    if release['draft']:
-        api.request('/releases/' + str(release['id']), 'PATCH', {'draft': False, 'prerelease': True, 'make_latest': 'false'})
+    publish_draft(api, release, lock)
     # The generation is public but not offered until every anonymous byte is verified.
     for p in files:
         api.download(f'https://github.com/{REPOSITORY}/releases/download/{tag}/{p.name}', output / ('readback-' + p.name), digest(p))

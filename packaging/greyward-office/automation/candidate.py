@@ -18,7 +18,8 @@ from pathlib import PurePosixPath
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from prepare import digest, extract, verified_file
 from upstream import discover, request_json, stable_release
-from model import exact_adaptations
+from automation.model import SLUGS, exact_adaptations
+from seal import reviewed_recipe
 from notice import review_notice
 from resource_inputs import declared_fonts, declared_language, validate_record, validate_fonts
 
@@ -92,14 +93,70 @@ def extract_release(archive, destination, root_name):
     return extract(archive, destination, root_name)
 
 
-def adapt(app, old_tree, tree, patch):
+def review_license_inventory(old_tree, tree, allowed_licenses, reviewed_documents=None):
+    """Preserve reviewed terms while accepting verified supplementary notices."""
+    previous_file, current_file = (root / 'LICENSES.toml' for root in (old_tree, tree))
+    before = previous_file.read_bytes() if previous_file.is_file() else None
+    after = current_file.read_bytes() if current_file.is_file() else None
+    if before == after:
+        return
+    if not before or not after:
+        raise ValueError('Upstream license inventory added or removed; review required')
+    previous, current = (tomllib.loads(data.decode('utf-8')) for data in (before, after))
+    if set(previous) != {'document', 'bundled'} or set(current) != set(previous):
+        raise ValueError('Upstream license inventory structure changed; review required')
+
+    documents = {row['source']: row for row in current['document']}
+    if len(documents) != len(current['document']):
+        raise ValueError('Duplicate sources in upstream license inventory')
+    destinations = {row['destination'] for row in current['document']}
+    if len(destinations) != len(documents):
+        raise ValueError('Duplicate license destinations in upstream inventory')
+    relocated = {}
+    for old in previous['document']:
+        existing = documents.pop(old['source'], None)
+        if existing is None:
+            matches = [row for row in documents.values() if row['sha256'] == old['sha256']
+                       and (not old.get('licences') or row.get('licences') == old['licences'])]
+            if len(matches) == 1:
+                # The new entry is validated below, including its actual bytes.
+                relocated[old['destination']] = matches[0]['destination']
+                continue
+        if old['source'] == 'NOTICE' and existing:
+            old = {**old, 'sha256': digest(tree / 'NOTICE')}
+        if existing != old:
+            raise ValueError('Reviewed license document changed: ' + old['source'])
+    for name, row in documents.items():
+        source = PurePosixPath(name)
+        destination = PurePosixPath(row['destination'])
+        licences = row.get('licences') or (reviewed_documents or {}).get(row['sha256'], ())
+        if (source.is_absolute() or destination.is_absolute()
+                or '..' in source.parts or '..' in destination.parts
+                or '\\\\' in name or '\\\\' in row['destination']
+                or not licences or not set(licences) <= allowed_licenses
+                or not (tree / name).is_file() or digest(tree / name) != row['sha256']):
+            raise ValueError('New license document requires review: ' + name)
+    bundled = {row['path']: row for row in current['bundled']}
+    if len(bundled) != len(current['bundled']):
+        raise ValueError('Duplicate bundled assets in upstream license inventory')
+    for old in previous['bundled']:
+        expected = {**old, 'documents': [relocated.get(name, name) for name in old['documents']]}
+        if bundled.pop(old['path'], None) != expected:
+            raise ValueError('Reviewed bundled license changed: ' + old['path'])
+    for path, row in bundled.items():
+        if row['licence'] not in allowed_licenses or not row['documents'] or not set(row['documents']) <= destinations:
+            raise ValueError('New bundled license requires review: ' + path)
+
+
+def adapt(app, old_tree, tree, patch, allowed_licenses=frozenset(), skipped=None, reviewed_documents=None):
     if digest(old_tree / 'NOTICE') != app['noticeSha256']:
         raise ValueError('Reviewed upstream NOTICE does not match its source lock')
     review_notice((old_tree / 'NOTICE').read_bytes(), (tree / 'NOTICE').read_bytes())
-    old_licenses = {p.name: digest(p) for p in old_tree.glob('LICENSE*') if p.is_file()}
-    new_licenses = {p.name: digest(p) for p in tree.glob('LICENSE*') if p.is_file()}
+    old_licenses = {p.name: digest(p) for p in old_tree.glob('LICENSE*') if p.is_file() and p.name != 'LICENSES.toml'}
+    new_licenses = {p.name: digest(p) for p in tree.glob('LICENSE*') if p.is_file() and p.name != 'LICENSES.toml'}
     if not old_licenses or old_licenses != new_licenses:
         raise ValueError('Upstream license changed; review required')
+    review_license_inventory(old_tree, tree, allowed_licenses, reviewed_documents)
     brand_license = Path('docs/brand/LICENSE-brand.txt')
     old_brand, new_brand = old_tree / brand_license, tree / brand_license
     if (old_brand.exists() != new_brand.exists()
@@ -117,18 +174,12 @@ def adapt(app, old_tree, tree, patch):
                     if item['kind'] == 'model']
         if declared != app['runtimeResources']:
             raise ValueError('OCR model input changed; review required')
-    original = {name: (tree / name).read_bytes() for name in app['adaptedInputs']}
-    expected = exact_adaptations(patch.read_bytes(), original)
-    hashes = {name: digest(tree / name) for name in original}
-    git = ['git', '-c', 'core.autocrlf=false', '-c', 'core.eol=lf', 'apply']
-    # Source scratch directories may live inside the engineering checkout.
-    # Do not let git discover that parent repository and silently skip hunks
-    # relative to its prefix. No .git directory is created in upstream sources.
-    env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(tree.resolve().parent))
-    subprocess.run([*git, '--check', str(patch.resolve())], cwd=tree, env=env, check=True)
-    subprocess.run([*git, str(patch.resolve())], cwd=tree, env=env, check=True)
-    if any((tree / name).read_bytes() != expected[name] for name in original):
-        raise ValueError('git apply differed from the unique exact transformations')
+    original = {name: (tree / name).read_bytes() if (tree / name).exists() else None
+                for name in app['adaptedInputs']}
+    adapted = exact_adaptations(patch.read_bytes(), original, skipped)
+    hashes = {name: digest(tree / name) if data is not None else None for name, data in original.items()}
+    for name, data in adapted.items():
+        (tree / name).write_bytes(data)
     return hashes
 
 
@@ -172,6 +223,13 @@ def refresh_data(app, manifest, tree, cache, scratch):
         raise ValueError('Upstream removed its language-data declaration; review required')
 
 
+def build_order(changed):
+    """Fail early on new inputs while keeping the complete serial family."""
+    if len(set(changed)) != len(changed) or not set(changed) <= set(SLUGS):
+        raise ValueError('Invalid Office change list')
+    return sorted(SLUGS, key=lambda slug: slug not in changed)
+
+
 def prepare_family(repo, cache, output, bootstrap=False, generation=None):
     manifest = validate_sources(repo)
     report = discover(manifest)
@@ -181,18 +239,27 @@ def prepare_family(repo, cache, output, bootstrap=False, generation=None):
     (output / 'discovery.json').write_text(json.dumps(report, indent=2) + '\n')
     cache.mkdir(parents=True, exist_ok=True)
     result = copy.deepcopy(manifest)
+    dependency_policy = repo / 'packaging/greyward-office/automation/dependency-policy.json'
+    licenses = json.loads(dependency_policy.read_text()) if dependency_policy.is_file() else {}
+    allowed_licenses = set(licenses.get('allowedExpressions', ()))
     changed = []
     notice_updates = []
+    skipped_presentation = {}
     for app in result['applications']:
         release = next(r for r in report['applications'] if r['application'] == app['slug'])
         # Check published tag immutability even when no version changed.
         value = stable_release(request_json(app['upstream'], 'releases/tags/' + release['tag']), app['upstream'])
+        if value['tag'] != release['tag'] or value['published_at'] != release['published_at']:
+            raise ValueError('Official release changed during discovery: ' + app['slug'])
         commit = resolve(app['upstream'], release['tag'])
         if value['version'] == app['version']:
             if commit != app['commit']:
                 raise ValueError('Published upstream tag moved: ' + app['slug'])
             continue
+        app.update(reviewed_recipe(app, value['version']))
         patch = repo / 'packaging/greyward-office' / app['patch']
+        if digest(patch) != app['patchSha256']:
+            raise ValueError('Unreviewed candidate patch: ' + app['slug'])
         archive_data, archive = pinned_download(cache, app['upstream'], commit)
         with tempfile.TemporaryDirectory(prefix='office-compatible-') as scratch:
             scratch = Path(scratch)
@@ -200,7 +267,14 @@ def prepare_family(repo, cache, output, bootstrap=False, generation=None):
             old_tree = extract_release(old_archive, scratch / 'old', app['upstream'] + '-' + app['commit'])
             tree = extract_release(archive, scratch / 'new', app['upstream'] + '-' + commit)
             refresh_data(app, result, tree, cache, scratch)
-            app['adaptedInputs'] = adapt(app, old_tree, tree, patch)
+            skipped = []
+            try:
+                app['adaptedInputs'] = adapt(app, old_tree, tree, patch, allowed_licenses, skipped,
+                                             licenses.get('reviewedDocuments'))
+            except (OSError, ValueError) as error:
+                raise ValueError(f"{app['slug']} {release['tag']}: {error}") from error
+            if skipped:
+                skipped_presentation[app['slug']] = skipped
             notice = review_notice((old_tree / 'NOTICE').read_bytes(), (tree / 'NOTICE').read_bytes())
             app['noticeSha256'] = notice['newSha256']
             if notice['changed']:
@@ -231,8 +305,9 @@ def prepare_family(repo, cache, output, bootstrap=False, generation=None):
     used_fonts = {app['fontsCommit'] for app in result['applications']}
     result['fonts'] = [r for r in result['fonts'] if r['commit'] in used_fonts]
     (output / 'source.json').write_text(json.dumps(result, indent=2) + '\n')
-    decision = {'build': bool(changed) or bootstrap, 'changed': changed,
-                'generation': result['rpmRelease'], 'noticeUpdates': notice_updates}
+    decision = {'build': bool(changed) or bootstrap, 'changed': changed, 'order': build_order(changed),
+                'generation': result['rpmRelease'], 'noticeUpdates': notice_updates,
+                'skippedPresentation': skipped_presentation}
     (output / 'decision.json').write_text(json.dumps(decision, indent=2) + '\n')
     return decision
 

@@ -10,7 +10,7 @@ import shutil
 import sys
 import tarfile
 
-from model import SLUGS, SHA
+from model import SLUGS, SHA, check_dependencies
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from resource_inputs import validate_record
 
@@ -18,6 +18,20 @@ from resource_inputs import validate_record
 def digest(path):
     with path.open('rb') as stream:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def reviewed_recipe(app, version):
+    """Select the sole approved patch transition without editing published inputs."""
+    if (app['slug'] == 'writer' and app['patch'] == 'patches/wordcraft.patch'
+            and app['patchSha256'] == '4f79e765a40f7ba297b4394351ba9c7313239486a25cfb487272d73b086b1068'
+            and version != app['version'] and tuple(map(int, version.split('.'))) >= (0, 21, 0)):
+        return dict(app, patch='patches/wordcraft-desktop.patch',
+                    patchSha256='6a515fb77802c509047b22feeb8ca02cf96abedf14a50c64a0a529187babfeb8',
+                    adaptedInputs={**{k: v for k, v in app['adaptedInputs'].items()
+                                      if k != 'crates/ui-egui/src/theme.rs'},
+                                   'crates/ui-egui/src/theme/legacy.rs': None,
+                                   'crates/ui-egui/src/os_window.rs': None})
+    return app
 
 
 def validate_candidate(base, value):
@@ -37,12 +51,16 @@ def validate_candidate(base, value):
     if len({r['commit'] for r in value['fonts']}) != len(value['fonts']):
         raise ValueError('Duplicate font resource')
     for old, new in zip(base['applications'], value['applications']):
-        if set(old) != set(new) or any(old[k] != new[k] for k in old if k not in mutable):
-            raise ValueError('Candidate changed reviewed identity/patch/resources')
         if not re.fullmatch(r'(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})', new['version']):
             raise ValueError('Invalid stable version')
         if tuple(map(int, new['version'].split('.'))) < tuple(map(int, old['version'].split('.'))):
             raise ValueError('Upstream downgrade')
+        old = reviewed_recipe(old, new['version'])
+        if (old['patch'] == 'patches/wordcraft-desktop.patch'
+                and not new['adaptedInputs'].get('crates/ui-egui/src/os_window.rs')):
+            raise ValueError('Missing Writer window identity source')
+        if set(old) != set(new) or any(old[k] != new[k] for k in old if k not in mutable):
+            raise ValueError('Candidate changed reviewed identity/patch/resources')
         if new['version'] == old['version'] and any(new.get(k) != old.get(k) for k in mutable):
             raise ValueError('Published immutable version inputs changed')
         commit = new['commit']
@@ -50,7 +68,10 @@ def validate_candidate(base, value):
                 or new['url'] != f'https://codeload.github.com/storytold/{old["upstream"]}/tar.gz/{commit}'
                 or new['archive'] != old['upstream'] + '-' + commit + '.tar.gz'
                 or set(new['adaptedInputs']) != set(old['adaptedInputs'])
-                or not all(SHA.fullmatch(s) for s in [new['sha256'], new['cargoLockSha256'], new['noticeSha256'], *new['adaptedInputs'].values()])):
+                or not all(isinstance(s, str) and SHA.fullmatch(s)
+                           for s in [new['sha256'], new['cargoLockSha256'], new['noticeSha256']])
+                or not all(s is None or isinstance(s, str) and SHA.fullmatch(s)
+                           for s in new['adaptedInputs'].values())):
             raise ValueError('Candidate provenance/path drift')
         if new['version'] != old['version'] and new.get('fontsWorkflowSource'):
             if new['fontsWorkflowSource'].get('commit') != commit or not SHA.fullmatch(new['fontsWorkflowSource'].get('sha256', '')):
@@ -72,7 +93,8 @@ def recipe_files(repo):
               'source.json', 'stage-channel.py', 'greyward-office.repo.in', 'migrate-associations.py',
               'office.spec.in', 'prepare.py', 'prepare-update.py', 'render-icons.py', 'repository.py',
               'upstream.py', 'verify-inputs.py', 'resource_inputs.py', 'vendor_inputs.py', 'licenses/CC-BY-SA-4.0.txt', 'licenses/README.md',
-              'keys/RPM-GPG-KEY-greyward-office.gpg', 'patches/wordcraft.patch', 'patches/gridcraft.patch',
+              'keys/RPM-GPG-KEY-greyward-office.gpg', 'patches/wordcraft.patch', 'patches/wordcraft-desktop.patch',
+              'graphite.rs', 'graphite-colors.rs', 'graphite.json', 'patches/gridcraft.patch',
               'patches/pdfcraft.patch', 'patches/deckcraft.patch')
     automation = ('Containerfile', 'bootstrap.py', 'candidate.py', 'ci-build.sh', 'dependency-policy.json',
                   'dnf-check.py', 'github.py', 'gui-check.py', 'model.py', 'notice.py', 'office-app.yml', 'policy.json',
@@ -114,14 +136,23 @@ def verify_family(repo, rpms):
         check_dependencies(policy, records)
 
 
-def check_dependencies(policy, records):
-    if policy.get('schema') != 'greyward.office-dependency-policy/v1' or not isinstance(records, list) or not records:
-        raise ValueError('Dependency license inventory unavailable')
-    for record in records:
-        expression = record.get('license')
-        if expression in policy['allowedExpressions']: continue
-        if expression is None and record.get('source') is None and record.get('name') in policy['unlicensedWorkspace']: continue
-        raise ValueError('New/unknown dependency license requires review: ' + str(record.get('name')))
+def validate_evidence(app, kind, evidence):
+    """Apply the same checks to both the build transfer and the signing input."""
+    slug = app['slug']
+    if not isinstance(evidence, dict):
+        raise ValueError('Missing Office evidence for ' + slug)
+    if kind == 'engine':
+        results = evidence.get(slug)
+        if set(evidence) != {slug} or not isinstance(results, dict) or not results or any(v is not True for v in results.values()):
+            raise ValueError('Engine round trip did not pass for ' + slug)
+    elif kind == 'gui':
+        if (evidence.get('app_id') != app['appId'] or evidence.get('private_x11_startup') is not True
+                or evidence.get('no_tcp_udp_listener') is not True):
+            raise ValueError('Window identity, startup or listener check failed for ' + slug)
+        if evidence.get('native_titlebar_requested') is not True or evidence.get('rendered_palette') != 'dark':
+            raise ValueError('Native frame and default Graphite appearance were not verified for ' + slug)
+    else:
+        raise ValueError('Unknown Office evidence type')
 
 
 def seal(repo, incoming, candidate, output):
@@ -149,12 +180,7 @@ def seal(repo, incoming, candidate, output):
             matches = list(incoming.rglob(name))
             if len(matches) != 1 or matches[0].is_symlink():
                 raise ValueError('Missing native acceptance: ' + name)
-            evidence = json.loads(matches[0].read_text())
-            if kind == 'engine':
-                if set(evidence) != {slug} or not evidence[slug] or any(v is not True for v in evidence[slug].values()):
-                    raise ValueError('Engine round trip did not pass')
-            elif evidence.get('private_x11_startup') is not True or evidence.get('no_tcp_udp_listener') is not True:
-                raise ValueError('GUI/listener acceptance did not pass')
+            validate_evidence(app, kind, json.loads(matches[0].read_text()))
             target = output / name; shutil.copyfile(matches[0], target); files.append(target)
     verify_family(scratch, binary)
     target = output / 'source.json'; shutil.copyfile(candidate, target); files.append(target)
