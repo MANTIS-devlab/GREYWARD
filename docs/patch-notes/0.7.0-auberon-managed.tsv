@@ -1,0 +1,19 @@
+package.arch	0.7.0 Private	0.7.0 Managed
+adcli-selinux.noarch	-	0.9.3.1-6.fc45
+adcli.x86_64	-	0.9.3.1-6.fc45
+bind-libs.x86_64	-	32:9.18.51^git20261102.973d8646-43.fc45
+bind-utils.x86_64	-	32:9.18.51^git20261102.973d8646-43.fc45
+fstrm.x86_64	-	0.6.1-15.fc45
+greyward-core-endpoint.x86_64	-	0.1.0-60.1.fc45
+greyward-security-context.noarch	0.1.0-212.3.fc45	0.1.0-229.2.fc45
+krb5-pkinit.x86_64	-	1.22.3-1.fc45
+krb5-workstation.x86_64	-	1.22.3-1.fc45
+libkadm5.x86_64	-	1.22.3-1.fc45
+libuv.x86_64	-	1:1.52.1-2.fc45
+openssl.x86_64	-	1:4.0.4-1.fc45
+python3-cffi.x86_64	-	2.1.1-1.fc45
+python3-cryptography.x86_64	-	51.0.1-1.fc45
+python3-dns.noarch	-	2.8.0-6.fc45
+python3-pycparser.noarch	-	3.00-4.fc45
+sssd-ad.x86_64	-	2.13.3-1.fc45
+sssd-common-pac.x86_64	-	2.13.3-1.fc45

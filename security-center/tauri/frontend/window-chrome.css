@@ -21,9 +21,21 @@ body {
 ::selection { background: rgba(149, 186, 206, .32); }
 
 /* One uninterrupted canvas. Labwc remains the window-operation authority. */
-:root { --window-chrome-height: 38px; }
+:root { --window-chrome-height: 42px; }
 html, body { height: 100%; min-height: 100vh; }
-body { overflow: hidden; background: radial-gradient(ellipse at 90% 0, #30333538, transparent 55%), #101113; }
+html { background: transparent; }
+body { overflow: hidden; background: transparent; }
+/* Clip only the painted substrate. WebKitGTK's CPU path does not reliably
+ * render fixed children inside a root clip-path on transparent windows. */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background: var(--canvas);
+  border-radius: 12px;
+}
+body[data-window-maximized="true"]::before { border-radius: 0; }
 #app { position: fixed; inset: var(--window-chrome-height) 0 0; box-sizing: border-box; overflow: auto; }
 .app-shell { min-height: 100%; background: transparent; }
 .security-index { padding-top: calc(20px + var(--window-chrome-height)); }
@@ -36,12 +48,16 @@ body { overflow: hidden; background: radial-gradient(ellipse at 90% 0, #30333538
 .workspace .content-frame { padding-top: 20px; }
 #window-titlebar { position: fixed; z-index: 30; inset: 0 0 auto; height: var(--window-chrome-height); display: flex; align-items: center; background: transparent; border: 0; box-shadow: none; }
 .window-drag-area { flex: 1; height: 100%; min-width: 40px; }
-.window-controls { display: flex; align-items: center; gap: 11px; padding: 0 10px; }
+.window-controls { display: flex; align-items: center; gap: 8px; padding: 0 12px; }
 .window-control { position: relative; width: 24px; height: 24px; min-height: 0; padding: 0; border: 0; border-radius: 50%; background: transparent; cursor: default; box-shadow: none; }
 .window-control img { display: block; width: 24px; height: 24px; pointer-events: none; }
 .window-control-hover { position: absolute; inset: 0; opacity: 0; }
 .window-control:hover .window-control-hover { opacity: 1; }
-.window-control:active { filter: brightness(1.15); }
+.window-control:active { filter: brightness(.82); }
+@media (prefers-reduced-motion: no-preference) {
+  .window-control-hover { transition: opacity 90ms ease-out; }
+  .window-control { transition: filter 70ms ease-out; }
+}
 .window-control:focus-visible { outline: 2px solid var(--pearl); outline-offset: 3px; }
 .window-resize-edge { position: fixed; z-index: 40; }
 [data-window-edge="North"] { top: 0; left: 8px; right: 8px; height: 4px; cursor: n-resize; }
@@ -54,5 +70,5 @@ body { overflow: hidden; background: radial-gradient(ellipse at 90% 0, #30333538
 [data-window-edge="SouthWest"] { left: 0; bottom: 0; cursor: sw-resize; }
 [data-window-edge="SouthEast"] { right: 0; bottom: 0; cursor: se-resize; }
 body[data-window-maximized="true"] .window-resize-edge { display: none; }
-body::after { content: ""; position: fixed; inset: 0; z-index: 50; pointer-events: none; box-shadow: inset 0 0 0 1px #dbe6ee28; }
+body::after { content: ""; position: fixed; inset: 0; z-index: 50; pointer-events: none; box-shadow: inset 0 0 0 1px #dbe6ee45, inset 0 1px 0 #f7fbff42; border-radius: 12px; }
 body[data-window-maximized="true"]::after { box-shadow: none; }

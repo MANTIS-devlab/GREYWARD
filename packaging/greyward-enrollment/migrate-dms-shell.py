@@ -38,13 +38,18 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def trusted_file(path, maximum=128 * 1024 * 1024):
+def trusted_metadata(path):
     path = Path(path)
     for parent in (path, *path.parents):
         metadata = parent.lstat()
         if parent.is_symlink() or metadata.st_uid != 0 or metadata.st_mode & 0o022:
             raise RuntimeError(f'Untrusted root-owned path: {parent}')
-    metadata = path.stat()
+    return path.lstat()
+
+
+def trusted_file(path, maximum=128 * 1024 * 1024):
+    path = Path(path)
+    metadata = trusted_metadata(path)
     if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1 or metadata.st_size > maximum:
         raise RuntimeError(f'Unsafe regular file required: {path}')
     return path.read_bytes()
@@ -140,13 +145,20 @@ def decoration_update(previous, factory):
     while migrating a trusted desktop. Both files are checked by trusted_file.
     """
     if digest(previous) not in {
+        '949994bbe98d07a4342ec93dec63fb778c71003924b13aadb694e86503d7916a',
+        '3fbd9abfcf94d9c9102c9185d4e79b89eee57cf19d6f83c4ebd8c9fba2903d26',
+        'f5f974f342c34d094d67c8b0fde6a954e7e17d06f7dfbcc5058ce90c748ad224',
         '0dd475a12666f8ea256e3c701b315e9c7f45bd24578121e5f595e872d59c9fa7',
         '215440ede93e6019d0fb1efc04fb5ad32d1f310a924c3641c7c7b4c3618a71b0',
     }:
         return None
     candidate = factory.replace(b'\r\n', b'\n').replace(
         b'/usr/local/bin/greyward-session-lock', b'/usr/bin/greyward-guard lock')
-    if digest(candidate) == '949994bbe98d07a4342ec93dec63fb778c71003924b13aadb694e86503d7916a':
+    if candidate != previous and digest(candidate) in {
+        '949994bbe98d07a4342ec93dec63fb778c71003924b13aadb694e86503d7916a',
+        '3fbd9abfcf94d9c9102c9185d4e79b89eee57cf19d6f83c4ebd8c9fba2903d26',
+        'f5f974f342c34d094d67c8b0fde6a954e7e17d06f7dfbcc5058ce90c748ad224',
+    }:
         return candidate
     return None
 
@@ -165,13 +177,15 @@ def update_admin_manifest(manifest, new_desktop):
     return updated
 
 
-def update_verifier_manifest(manifest, verifier, *, session_only=False):
-    """Bind a refreshed seat verifier into the immutable desktop receipt."""
+def update_fixed_manifest(manifest, inputs):
+    """Rebind existing receipt entries without adding any paths."""
     updated = json.loads(json.dumps(manifest))
     if (updated.get('schema') != 'greyward.protected-desktop/v1'
             or not isinstance(updated.get('files'), dict)):
         raise RuntimeError('Protected desktop receipt is invalid')
-    updated['files']['session.py' if session_only else 'verify.py'] = digest(verifier)
+    if not inputs or not inputs.keys() <= updated['files'].keys():
+        raise RuntimeError('Refresh requires existing receipt entries')
+    updated['files'].update({name: digest(raw) for name, raw in inputs.items()})
     return updated
 
 
@@ -646,11 +660,69 @@ def publish_seat(base, admin, accounts, desktop_bytes, admin_bytes, populate, ad
         discard_stage(stage)
 
 
+THEME_ROOT = 'labwc/themes/Greyward/labwc/'
+THEME_FACTORY = Path('/usr/share/greyward/defaults/labwc/Greyward')
+# The entire set is pinned in both directions. Never bless a single mixed,
+# locally modified or extra file, or introduce a new executable path.
+THEME_REVISIONS = frozenset({
+    'aff968e07c58eb43e44f9bc385f8721c53db5325f0980d79bf15891ca676cca2',  # diffused title, stable layout
+    '3cad47b643e8aa453a58a9389bbf80b5c14a39f6eb27b41e1f2c0537e66c661c',  # diffused title, snap preview
+    '804226725a8c7297ba79a09ceb151a98de4bb7aa2f91558f605f501e7723c390',
+    '24fc4c00df8d0835f77914670472726baea29618701efa9bcd251a3cfddc9d20',
+    '465ef396100dca9d550f6f66037adac1697c176faf638aa601b02d78c41707ad',
+    '172f6b6a14faa2a3f0f73dbc4514c5db38fe672d0b65d225393e0c35b3c9986f',  # focus edge, stable layout
+    '8eb957a6c29abc95ed59906d7b8b6a6ca2dc1e73cbba83ca715deb7ed10c264f',  # focus edge, snap preview
+})
+
+
+def theme_revision(hashes):
+    return digest(json.dumps(hashes, sort_keys=True).encode())
+
+
+def packaged_decoration(name):
+    """Fedora compresses identical files in one RPM into hardlink pairs."""
+    path = THEME_FACTORY / name
+    info = trusted_metadata(path)
+    if info.st_nlink == 1:
+        return trusted_file(path, 64 * 1024)
+    if name == 'themerc':
+        peer = THEME_FACTORY.parent / name
+    elif name.endswith('_hover-active.svg'):
+        peer = THEME_FACTORY / name.replace('-active.svg', '-inactive.svg')
+    elif name.endswith('_hover-inactive.svg'):
+        peer = THEME_FACTORY / name.replace('-inactive.svg', '-active.svg')
+    else:
+        raise RuntimeError('Unexpected packaged decoration link')
+    if (not stat.S_ISREG(info.st_mode) or info.st_size > 64 * 1024
+            or info.st_nlink != 2 or not os.path.samestat(info, trusted_metadata(peer))):
+        raise RuntimeError('Unexpected packaged decoration alias')
+    return path.read_bytes()
+
+
+def theme_inputs(desktop):
+    previous = {name.removeprefix(THEME_ROOT): value
+                for name, value in desktop['files'].items() if name.startswith(THEME_ROOT)}
+    if theme_revision(previous) not in THEME_REVISIONS:
+        raise RuntimeError('Unrecognized protected decoration set. Preserve the existing theme.')
+    if THEME_FACTORY.is_symlink() or {p.name for p in THEME_FACTORY.iterdir()} != set(previous):
+        raise RuntimeError('Unexpected packaged decoration set')
+    files = {name: packaged_decoration(name) for name in previous}
+    current = {name: digest(raw) for name, raw in files.items()}
+    if theme_revision(current) not in THEME_REVISIONS:
+        raise RuntimeError('Unrecognized packaged decoration revision')
+    return {THEME_ROOT + name: raw for name, raw in files.items() if current[name] != previous[name]}
+
+
 def migrate_verifier_only(base=BASE, admin=ADMIN,
                           desktop_source=DESKTOP_SOURCE, *, session_only=False):
-    """Refresh only verify.py and its two receipts, with a quiescent rollback."""
-    fixed_input = 'session.py' if session_only else 'verify.py'
-    label = 'session guardian' if session_only else 'seat verifier'
+    return migrate_fixed_input('session.py' if session_only else 'verify.py',
+                               base, admin, desktop_source)
+
+
+def migrate_fixed_input(fixed_input, base=BASE, admin=ADMIN, desktop_source=DESKTOP_SOURCE):
+    """Refresh one reviewed input set without replacing authentication or the broker."""
+    labels = {'theme': 'decorations', 'session.py': 'session guardian', 'verify.py': 'seat verifier'}
+    label = labels[fixed_input]
     base, admin, desktop_source = map(Path, (base, admin, desktop_source))
     with migration_lock(base):
         desktop_path = base / 'desktop.json'
@@ -660,7 +732,7 @@ def migrate_verifier_only(base=BASE, admin=ADMIN,
         if desktop.get('schema') != 'greyward.protected-desktop/v1':
             raise RuntimeError('Existing protected desktop receipt is unsupported')
         trusted_tree(base, desktop)
-        if fixed_input not in desktop['files']:
+        if fixed_input != 'theme' and fixed_input not in desktop['files']:
             raise RuntimeError('Protected verifier is missing from its receipt')
         accounts = {item.get('name') for item in desktop.get('accounts', {}).values()
                     if isinstance(item, dict) and isinstance(item.get('name'), str)}
@@ -671,19 +743,27 @@ def migrate_verifier_only(base=BASE, admin=ADMIN,
         admin_bytes = trusted_file(admin_path, 1024 * 1024)
         admin_manifest = json.loads(admin_bytes)
         verify_admin_tree(admin_manifest, admin)
-        verifier_source = desktop_source / fixed_input
-        verifier_bytes = trusted_file(verifier_source, 128 * 1024)
-        compile(verifier_bytes, str(verifier_source), 'exec')
-        previous_verifier = trusted_file(base / fixed_input, 128 * 1024)
-        if digest(verifier_bytes) == digest(previous_verifier):
+        if fixed_input == 'theme':
+            if admin_manifest.get('desktop') != digest(desktop_bytes):
+                raise RuntimeError('Refusing to refresh decorations with stale Administration receipts')
+            inputs = theme_inputs(desktop)
+        else:
+            source = desktop_source / fixed_input
+            raw = trusted_file(source, 128 * 1024)
+            compile(raw, str(source), 'exec')
+            inputs = {} if raw == trusted_file(base / fixed_input, 128 * 1024) else {fixed_input: raw}
+        if not inputs:
             return f'Protected {label} already matches the verified source.'
 
-        new_desktop = update_verifier_manifest(desktop, verifier_bytes, session_only=session_only)
+        new_desktop = update_fixed_manifest(desktop, inputs)
         new_desktop_bytes = (json.dumps(new_desktop, indent=2) + '\n').encode()
         new_admin = update_admin_manifest(admin_manifest, new_desktop_bytes)
         new_admin_bytes = (json.dumps(new_admin, indent=2) + '\n').encode()
         def populate(base, admin):
-            atomic_write(base / fixed_input, verifier_bytes, 0o444, base / fixed_input)
+            if fixed_input == 'theme' and inputs != theme_inputs(desktop):
+                raise RuntimeError('Packaged decorations changed during migration')
+            for name, raw in inputs.items():
+                atomic_write(base / name, raw, 0o444, base / name)
             atomic_write(base / 'desktop.json', new_desktop_bytes, 0o444, base / 'desktop.json')
             atomic_write(admin / 'manifest.json', new_admin_bytes, 0o444, admin / 'manifest.json')
 
@@ -817,6 +897,7 @@ def migrate(assembler=ASSEMBLER, base=BASE, admin=ADMIN,
                                                   keyboard_config_bytes, session_bytes,
                                                   verifier_bytes)
             new_desktop['files']['bin/labwc'] = digest(compositor)
+            new_desktop['source']['labwc'] = packaged['labwcCommit']
             new_desktop['files']['bin/qs'] = digest(qs)
             if layout_update is not None:
                 new_desktop['files']['labwc/rc.xml'] = digest(layout_update)
@@ -951,10 +1032,16 @@ def main():
                         help='trusted root-owned desktop input directory')
     parser.add_argument('--pending-upgrade', action='store_true',
                         help='resume an enrolled RPM upgrade before login')
+    parser.add_argument('--refresh-theme-only', action='store_true',
+                        help='refresh only pinned factory Labwc decorations and linked receipts')
     options = parser.parse_args()
-    if options.refresh_session_only and options.refresh_verifier_only:
+    if sum((options.refresh_session_only, options.refresh_verifier_only,
+            options.refresh_theme_only, options.pending_upgrade)) > 1:
         parser.error('Choose exactly one protected input to refresh')
     try:
+        if options.refresh_theme_only:
+            print(migrate_fixed_input('theme'))
+            return
         if options.pending_upgrade:
             return apply_pending_upgrade()
         if options.refresh_session_only:

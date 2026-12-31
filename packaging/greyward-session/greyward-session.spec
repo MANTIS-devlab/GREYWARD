@@ -1,6 +1,6 @@
 Name: greyward-session
 Version: 0.1.0
-Release: 55.1%{?dist}
+Release: 55.5.2%{?dist}
 Summary: GREYWARD static desktop session policy and factory defaults
 License: GPL-3.0-only
 BuildArch: noarch

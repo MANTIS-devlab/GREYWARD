@@ -102,15 +102,43 @@ class DesktopApplicationDefaults(unittest.TestCase):
         self.assertIn('default_pins+=("io.github.kolunmi.Bazaar")',
                       (ROOT / 'environment/session/greyward-dms-session-migrate').read_text())
 
+    def test_office_identity_reaches_theme_without_regeneration(self):
+        spec = (ROOT / 'packaging/greyward-branding/SPECS/greyward-branding.spec').read_text()
+        office = json.loads((ROOT / 'packaging/greyward-office/source.json').read_text())
+        self.assertEqual({app['name'] for app in office['applications']}, {'Writer', 'Sheets', 'Slides', 'PDF'})
+        for app in office['applications']:
+            name = app['name']
+            self.assertEqual(app['appId'], 'systems.mantis.greyward.' + name)
+            source = ROOT / ('branding/source/greyward-' + app['slug'] + '.svg')
+            self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), app['iconSha256'])
+            tag = next(line.split(':')[0].upper() for line in spec.splitlines()
+                       if line.startswith('Source') and line.split()[-1] == source.name)
+            self.assertIn('install -Dm0644 %{' + tag + '} %{buildroot}%{_datadir}/icons/Greyward/scalable/apps/'
+                          + app['appId'] + '.svg', spec.splitlines())
+            self.assertNotIn('%{' + tag + '}', spec.split('%build', 1)[1].split('%install', 1)[0])
+
+    def test_application_provenance_matches_canonical_artwork(self):
+        provenance = (ROOT / 'branding/PROVENANCE.md').read_text()
+        for name in ('software.svg', 'settings.svg', 'terminal.svg', 'icon-family.json'):
+            path = ROOT / 'branding/source' / ('greyward-' + name)
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            with self.subTest(name=name):
+                label = f'`source/{path.name}`'
+                entry = provenance.split(label, 1)[1].split('`', 2)
+                self.assertEqual(entry[1], digest)
+
     def test_closed_svg_family_and_packaged_launcher_paths(self):
-        for name in ('software', 'image-viewer', 'settings'):
+        for name in ('software', 'image-viewer', 'settings', 'screenshot', 'terminal', 'mailcraft'):
             path = ROOT / ('branding/source/greyward-' + name + '.svg')
             tree = ET.fromstring(path.read_bytes())
             self.assertEqual(tree.attrib['viewBox'], '0 0 128 128')
             self.assertFalse(any(element.tag.endswith(('image', 'script', 'foreignObject')) for element in tree.iter()))
             self.assertIn('greyward-' + name + '.svg', (ROOT / 'packaging/greyward-branding/SPECS/greyward-branding.spec').read_text())
-        asset = ROOT / 'branding/source/greyward-settings.svg'
-        self.assertEqual(asset.read_bytes(), (ROOT / 'environment/session/dms-2.0/assets/greyward-settings.svg').read_bytes())
+        # Keep the protected 2.0 predecessor pinned independently of current
+        # desktop artwork. Rebuilding Branding must never replace this asset.
+        asset = ROOT / 'environment/session/dms-2.0/assets/greyward-settings.svg'
+        self.assertEqual('5edbddd2a788206543218d37dad6131376bd9b5ec07c870a093db9033addb615',
+                         hashlib.sha256(asset.read_bytes()).hexdigest())
         pin = json.loads((ROOT / 'environment/production/dms-fedora45-release.json').read_text())
         self.assertEqual(hashlib.sha256(asset.read_bytes()).hexdigest(), pin['shellAdditions']['files']['assets/greyward-settings.svg'])
         # Current generations enforce this in the protected receipt migrator,

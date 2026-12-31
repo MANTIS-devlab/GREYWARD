@@ -1237,11 +1237,40 @@ class SecurityContext(dbus.service.Object):
      proxy=dbus.Interface(bus.get_object(name,'/systems/mantis/greyward/ClamAvScan1',introspect=False),name)
      return str(proxy.GetFileScanInfo(path,timeout=4))
     finally: bus.close()
-   try: result=json.dumps(intelligence_client.review_file(filters,receipt),separators=(',',':'))
+   try:
+    evidence=intelligence_client.review_file(filters,receipt)
+    result=json.dumps(self.shell_runtime.reviews.annotate(evidence),separators=(',',':'))
    except Exception: result=unavailable
    finally: self._intelligence_slots.release()
    GLib.idle_add(reply,result)
   threading.Thread(target=collect,daemon=True).start()
+ @dbus.service.method(BUS_NAME,in_signature="ss",out_signature="s",sender_keyword="sender",async_callbacks=("reply","error"))
+ def ReviewBehavioralIncident(self,case_id,revision,reply,error,sender=None):
+  # This is an acknowledgement only. No write method on the privileged sensor.
+  def respond(state):
+   reply(json.dumps({"state":state},separators=(",",":")))
+  if not (re.fullmatch('incident-[0-9a-f]{24}',case_id) and re.fullmatch('[0-9a-f]{32}',revision)):
+   respond('INVALID'); return
+  try:
+   uid,pid,start=self._application_actor(sender)
+   if not os.path.samefile(f'/proc/{pid}/exe','/usr/bin/greyward-security-center'):
+    respond('REFUSED'); return
+  except (OSError,dbus.DBusException):
+   respond('REFUSED'); return
+  if not hasattr(self,'_intelligence_slots'): self._intelligence_slots=threading.BoundedSemaphore(2)
+  if not self._intelligence_slots.acquire(blocking=False): respond('BUSY'); return
+  def finish(evidence):
+   try: state=self.shell_runtime.mark_reviewed(str(case_id),str(revision),evidence)
+   except Exception: state='UNAVAILABLE'
+   finally: self._intelligence_slots.release()
+   respond(state)
+   return False
+  def verify():
+   # The sensor derives the owner from the caller, never from the webview.
+   try: evidence=intelligence_client.snapshot({'incident_id':str(case_id),'limit':1})
+   except Exception: evidence={}
+   GLib.idle_add(finish,evidence)
+  threading.Thread(target=verify,daemon=True).start()
  @dbus.service.method(BUS_NAME,in_signature="",out_signature="s")
  def GetThreatProtection(self):
   value=network_summary()

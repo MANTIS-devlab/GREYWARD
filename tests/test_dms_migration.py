@@ -217,7 +217,7 @@ class MigrationTests(unittest.TestCase):
             migration.migrate(config, state, root/'cache', root/'plugins', 'v1.6.2-6')
             session = state/'session.json'
             self.assertEqual(json.loads(session.read_text())['wallpaperPath'],
-                             '/usr/share/backgrounds/greyward/greyward-wallpaper-black-art-4k.jpg')
+                             '/usr/share/backgrounds/greyward/greyward-wallpaper-2109-4k.jpg')
             for choice in ('/home/user/Pictures/custom.jpg', ''):
                 session.write_text(json.dumps({'wallpaperPath': choice, 'barPinnedApps': []}))
                 migration.migrate(config, state, root/'cache', root/'plugins', 'v1.6.2-6')

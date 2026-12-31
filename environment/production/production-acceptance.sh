@@ -7,36 +7,38 @@ set -euo pipefail
 # Only the packaged mirror DNS preflight may defer definition acquisition
 # on an offline first boot. Never exempt the scanner or a failed daemon.
 freshclam_dns_retry() {
-  local snapshot
+  local snapshot attempt expected preflight refreshed=false
+  preflight='^ExecStartPre=\{ path=/usr/bin/sh ; .*getent ahosts database[.]clamav[.]net .*FreshClam mirror DNS unavailable.* ; code='
+  # Missing helpers would also make the shell exit with status 1.
+  [[ -x /usr/bin/timeout && -x /usr/bin/getent ]] || return 1
   systemctl is-enabled --quiet clamav-freshclam.service || return 1
-  # A retry can coincide with final acceptance. Give its bounded DNS
-  # preflight time to settle before deciding whether it failed.
-  local attempt
-  for attempt in {1..7}; do
+  for attempt in {1..8}; do
     snapshot=$(LC_ALL=C systemctl show clamav-freshclam.service \
-      -p ActiveState -p SubState -p Result -p Restart -p RestartUSec -p ExecStartPre -p InvocationID) || return 1
-    grep -Fxq 'SubState=start-pre' <<<"$snapshot" || break
-    sleep 1
+      -p ActiveState -p SubState -p Result -p Restart -p RestartUSec -p ExecStartPre) || return 1
+    if grep -Fxq 'SubState=running' <<<"$snapshot"; then
+      systemctl is-active --quiet clamav-freshclam.service || return 1
+      return 0
+    fi
+    if grep -Fxq 'SubState=start-pre' <<<"$snapshot"; then
+      sleep 1
+      continue
+    fi
+    for expected in ActiveState=activating SubState=auto-restart Result=exit-code Restart=on-failure RestartUSec=2min; do
+      grep -Fxq "$expected" <<<"$snapshot" || return 1
+    done
+    if grep -Eq "$preflight"'exited ; status=1 \}$' <<<"$snapshot"; then
+      printf '%s\n' 'GREYWARD: FreshClam is waiting for DNS. Definition updates will retry in two minutes.' >&2
+      return 0
+    fi
+    # daemon-reload discards ExecStartPre's result. The shell can exit
+    # before journald records its invocation ID. Re-run the actual unit
+    # once if its preflight status was lost, then require fresh evidence.
+    [[ "$refreshed" == false ]] || return 1
+    grep -Eq "$preflight"'\(null\) ; status=0/0 \}$' <<<"$snapshot" || return 1
+    refreshed=true
+    timeout --foreground 10s systemctl start clamav-freshclam.service 2>/dev/null || [[ $? == 1 ]] || return 1
   done
-  if grep -Fxq 'SubState=running' <<<"$snapshot"; then
-    systemctl is-active --quiet clamav-freshclam.service || return 1
-    return 0
-  fi
-  local expected
-  for expected in ActiveState=activating SubState=auto-restart Result=exit-code Restart=on-failure RestartUSec=2min; do
-    grep -Fxq "$expected" <<<"$snapshot" || return 1
-  done
-  if ! grep -Eq '^ExecStartPre=\{ path=/usr/bin/sh ; .*getent ahosts database[.]clamav[.]net .*FreshClam mirror DNS unavailable.* ; code=exited ; status=1 \}$' <<<"$snapshot"; then
-    # daemon-reload during enrollment clears ExecStartPre's exit status.
-    # Require the exact message from this invocation, never an older retry.
-    local invocation
-    invocation=$(sed -n 's/^InvocationID=//p' <<<"$snapshot")
-    [[ "$invocation" =~ ^[0-9a-f]{32}$ ]] || return 1
-    journalctl -b --no-pager -o cat -n 8 _SYSTEMD_UNIT=clamav-freshclam.service \
-      "_SYSTEMD_INVOCATION_ID=$invocation" |
-      grep -Fx 'FreshClam mirror DNS unavailable; retrying in two minutes' >/dev/null || return 1
-  fi
-  printf '%s\n' 'GREYWARD: FreshClam is waiting for DNS. Definition updates will retry in two minutes.' >&2
+  return 1
 }
 
 require_marker=true
@@ -128,10 +130,11 @@ grep -Fq -- '--shell-dir /usr/share/greyward/dms-greeter-ui' /etc/greetd/config.
 if [[ "$(rpm -q --qf '%{RELEASE}' greyward-dms)" == *.fc45 ]]; then
   grep -Fxq 'ExecStartPre=/usr/local/libexec/greyward-desktop-defaults' \
     /usr/lib/systemd/user/greyward-desktop-icons.service.d/10-default-shortcuts.conf || fail 'Desktop shortcut initialization is missing'
+  rpm -V --noscripts greyward-session || fail 'Session files differ from RPM metadata. Check the system theme before upgrading.'
   rpm -q greyward-dms-cards >/dev/null || fail 'Ordinary desktop package is missing'
   # The greeter can report its own version without loading its UI library.
   # Exercise the actual subcommand as the same unprivileged user, with no GUI.
-  test /usr/lib/dms-greeter/libdux-qt-runtime.so.0 -ef /usr/lib/greyward/dms/v2.2.1-4/bin/libdux-qt-runtime.so.0 ||
+  test /usr/lib/dms-greeter/libdux-qt-runtime.so.0 -ef /usr/lib/greyward/dms/v2.2.2-1/bin/libdux-qt-runtime.so.0 ||
     fail 'The login screen does not use the packaged desktop runtime'
   timeout 10 setpriv --reuid=greeter --regid=greeter --clear-groups --no-new-privs \
     env -i HOME=/var/lib/greeter PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/dms-greeter qs --version >/dev/null ||
@@ -168,11 +171,12 @@ for provider_service in opensnitch.service greyward-opensnitch-control-plane.ser
     fail "Security provider service is not active: $provider_service"
   fi
 done
-test -s /usr/share/backgrounds/greyward/greyward-wallpaper-black-art-4k.jpg || fail 'GREYWARD desktop wallpaper is missing'
+test -s /usr/share/backgrounds/greyward/greyward-wallpaper-black-art-4k.jpg || fail 'GREYWARD login wallpaper is missing'
+test -s /usr/share/backgrounds/greyward/greyward-wallpaper-2109-4k.jpg || fail 'GREYWARD desktop wallpaper is missing'
 test -x /usr/local/libexec/greyward-sync-greeter-wallpaper || fail 'GREYWARD greeter wallpaper sync helper is missing'
 test -s /var/cache/dms-greeter/greeter_wallpaper_override.jpg || fail 'GREYWARD greeter wallpaper override is missing'
 cmp -s /usr/share/backgrounds/greyward/greyward-wallpaper-black-art-4k.jpg \
-  /var/cache/dms-greeter/greeter_wallpaper_override.jpg || fail 'GREYWARD greeter wallpaper override does not match the desktop wallpaper'
+  /var/cache/dms-greeter/greeter_wallpaper_override.jpg || fail 'GREYWARD greeter wallpaper override does not match Black Art'
 python3 - <<'PY' || fail 'GREYWARD greeter session does not select the canonical background'
 import json
 from pathlib import Path
@@ -259,6 +263,7 @@ test -x /usr/sbin/ifconfig || fail 'ifconfig is missing; net-tools was not insta
 test -s /usr/local/share/applications/com.raggesilver.BlackBox.desktop || fail 'GREYWARD Terminal desktop entry is missing'
 grep -q '^Exec=/usr/bin/env GREYWARD_TERMINAL_BRIEF=1 SHELL=/usr/bin/zsh blackbox-terminal$' /usr/local/share/applications/com.raggesilver.BlackBox.desktop || fail 'Black Box must launch the production zsh shell'
 test -s /usr/share/blackbox/schemes/greyward-obsidian.json || fail 'GREYWARD Black Box color scheme is missing'
+test -s /usr/share/blackbox/schemes/greyward-graphite.json || fail 'GREYWARD Graphite color scheme is missing'
 test -s /usr/share/blackbox/schemes/dark-pastel.json || fail 'Dark Pastel Black Box color scheme is missing'
 test -s /usr/share/blackbox/schemes/paraiso-dark.json || fail 'Paraiso Dark Black Box color scheme is missing'
 test -s /usr/share/blackbox/schemes/seti.json || fail 'Seti Black Box color scheme is missing'

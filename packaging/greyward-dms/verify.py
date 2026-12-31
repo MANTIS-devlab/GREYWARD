@@ -82,7 +82,11 @@ def verify(selector=Path('/etc/greyward/dms-release'), base=Path('/usr/lib/greyw
     # Explicit experimental receipts must never become a runtime merely because
     # a build completed. Legacy validated receipts predate this field.
     activation = receipt.get('activation')
-    dux = release_id.startswith('v2.2.1-')
+    version = release_id.split('-', 1)[0]
+    schemas = {'v2.2.1': 52, 'v2.2.2': 55}
+    dux = version in schemas
+    if not dux and version not in {'v1.6.2', 'v2.0.0'}:
+        raise ValueError('Unqualified DMS release')
     if (dux or 'activation' in receipt) and (not isinstance(activation, dict)
                                    or activation.get('eligible') is not True
                                    or activation.get('pending') != []):
@@ -99,9 +103,10 @@ def verify(selector=Path('/etc/greyward/dms-release'), base=Path('/usr/lib/greyw
                 for key, value in receipt['compatibility'].items()
                 if key in {'quickshell', 'labwc', 'uwsm', 'greeter'}}
     if dux:
-        if (receipt.get('dms', {}).get('tag') != 'v2.2.1' or
+        if (receipt.get('dms', {}).get('tag') != version or
                 receipt['dms'].get('apiVersion') != 47 or
-                receipt['dms'].get('settingsConfigVersion') != 52 or
+                receipt['dms'].get('settingsConfigVersion') != schemas[version]
+                or (version == 'v2.2.2' and packages.get('dms-greeter') != '1:2.2.2-1.fc45') or
                 set(packages) != {'quickshell', 'labwc', 'uwsm', 'dms-greeter'} or
                 not QT_RUNTIME <= set(receipt['compatibility'])):
             raise ValueError('Incomplete Dux runtime tuple')

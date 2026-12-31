@@ -1,0 +1,161 @@
+--- a/crates/strata-app/src/shell.rs
++++ b/crates/strata-app/src/shell.rs
+@@ -780,8 +780,12 @@
+ fn sync_backdrop_from_cx(app: &App, cx: &Cx<App>) {
+     let supported = cx.window_backdrop_supported(WindowBackdrop::Blur);
+     app.window.backdrop_blur_supported.set(supported);
++    let prefs = preferences(app);
++    let graphite = supported && prefs.theme == "greyward-obsidian" && prefs.mode == "theme"
++        && !app.look.transparency.enabled && app.look.kit.dark;
++    app.look.graphite.set(graphite.then_some(app.window.active));
+     let desired =
+-        preferences::desired_window_backdrop(app.look.transparency.frosted_glass, supported);
++        preferences::desired_window_backdrop(graphite || app.look.transparency.frosted_glass, supported);
+     if app.window.requested_backdrop.get() == desired {
+         return;
+     }
+--- a/crates/strata-app/src/shell/chrome.rs
++++ b/crates/strata-app/src/shell/chrome.rs
+@@ -666,7 +666,10 @@
+         .h_full()
+         .min_w(0.0)
+         .min_h(0.0);
+-    if files.is_none() || !app.look.transparency.enabled {
++    if app.look.graphite.get().is_some() && files.is_some() {
++        // Keep the work surface dark even over a white wallpaper.
++        files_col = files_col.fill(rune::hex("#181c20eb").expect("canvas"));
++    } else if files.is_none() || !app.look.transparency.enabled {
+         files_col = files_col.fill(app.look.kit.c.bg_base);
+     }
+     let files = files_col
+--- a/crates/strata-components/src/context_menu/view.rs
++++ b/crates/strata-components/src/context_menu/view.rs
+@@ -450,11 +450,19 @@
+         if let Some(max_h) = spec.max_height {
+             frame = frame.max_h(max_h);
+         }
++        let frame = frame.radius(look.round(RADIUS));
++        // These menus are painted over the file list, within the same surface.
++        // Match the glass palette, keeping underlying filenames fully occluded.
++        let frame = if look.graphite.get().is_some() {
++            frame.gradient(
++                rune::hex("#39434d").expect("menu top"),
++                rune::hex("#252b32").expect("menu base"),
++            )
++        } else {
++            frame.fill(kit.c.layer_01)
++        };
+         let mut surface = kit
+-            .elevate(
+-                frame.radius(look.round(RADIUS)).fill(kit.c.layer_01),
+-                &kit.elevation.floating,
+-            )
++            .elevate(frame, &kit.elevation.floating)
+             .border(BORDER, look.transparency.frosted_border(kit.c.border_base))
+             .border_layout()
+             .label(spec.name.to_owned())
+--- a/crates/strata-components/src/footer/bar.rs
++++ b/crates/strata-components/src/footer/bar.rs
+@@ -206,7 +206,9 @@
+             .pl(look.space.xs)
+             .pr(look.space.lg)
+             .items_center()
+-            .fill(k.c.bg_deep)
++            .fill(if look.graphite.get().is_some() {
++                rune::hex("#2b333ceb").expect("status base")
++            } else { k.c.bg_deep })
+             .border_sides(
+                 [1.0, 0.0, 0.0, 0.0],
+                 look.transparency.frosted_border(k.c.border_base),
+--- a/crates/strata-components/src/header/bar.rs
++++ b/crates/strata-components/src/header/bar.rs
+@@ -160,16 +160,24 @@
+             Some(buttons) => trailing.child(row().pl(8.0).items_center().child(buttons)),
+             None => trailing,
+         };
+-        row()
++        let bar = row()
+             .key(self.key)
+             .w_full()
+             .h((look.frame.bar + 2.0 * look.frame.inset).max(42.0))
+             .pl(LEAD)
+             .pr(trailing_inset(look))
+             .gap(look.space.xs)
+-            .items_center()
+-            .fill(k.c.bg_deep)
+-            .border_sides(
++            .items_center();
++        let ink = |s: &str| rune::hex(s).expect("header ink");
++        let bar = match look.graphite.get() {
++            Some(true) => bar.linear_gradient(std::f32::consts::PI, [
++                (0.0, ink("#8c9caad5")), (0.09, ink("#5b6673cd")),
++                (0.45, ink("#4d5662ba")), (1.0, ink("#3a434cbe")),
++            ]),
++            Some(false) => bar.gradient(ink("#56616cc8"), ink("#303842cf")),
++            None => bar.fill(k.c.bg_deep),
++        };
++        bar.border_sides(
+                 [0.0, 0.0, 1.0, 0.0],
+                 look.transparency.frosted_border(k.c.border_base),
+             )
+--- a/crates/strata-components/src/header/frame.rs
++++ b/crates/strata-components/src/header/frame.rs
+@@ -14,6 +14,20 @@
+
+ pub fn frame(key: &str, content: El, look: &Look, chrome: &WindowChrome) -> El {
+     let mut root = col().key(key.to_owned()).w_full().h_full().child(content);
++    if let Some(active) = look.graphite.get() {
++        if chrome.framed() {
++            let rim = if active { "#a4b3c393" } else { "#8193a477" };
++            root = root.clip_rounded(12.0).child(
++                el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
++                    .radius(12.0)
++                    .border_gradient(1.0, rune::hex(rim).expect("upper rim"),
++                        rune::hex("#7b889442").expect("lower rim"))
++                    .inert()
++                    .a11y_hidden(),
++            );
++        }
++        return root;
++    }
+     if !look.transparency.enabled {
+         root = root.fill(look.kit.c.bg_base);
+     }
+--- a/crates/strata-components/src/sidebar/build.rs
++++ b/crates/strata-components/src/sidebar/build.rs
+@@ -167,8 +167,15 @@
+             .key(self.key.clone())
+             .h_full()
+             .min_h(0.0)
+-            .fill(look.kit.c.bg_deep)
+             .motion(look.kit.motion.disclosure);
++        let root = if look.graphite.get().is_some() {
++            root.gradient(
++                rune::hex("#4c5761bd").expect("rail top"),
++                rune::hex("#242c34bf").expect("rail base"),
++            )
++        } else {
++            root.fill(look.kit.c.bg_deep)
++        };
+         if shown == Step::Hidden {
+             return root
+                 .w(0.0)
+--- a/crates/strata-kit/src/look.rs
++++ b/crates/strata-kit/src/look.rs
+@@ -56,6 +56,8 @@
+     pub animations: bool,
+     /// Resolved surface transparency and frosted glass parameters for this look.
+     pub transparency: Transparency,
++    /// Obsidian chrome on a composited, blur-capable window. None for other themes.
++    pub graphite: std::cell::Cell<Option<bool>>,
+     /// Theme surface colors before transparency scaling, for idempotent [`Look::apply_params`].
+     pub(crate) base_surfaces: BaseSurfaces,
+     /// Component slots: tokens one component reads, which default to the tokens above.
+@@ -122,6 +124,7 @@
+             font: None,
+             animations: true,
+             transparency: Transparency::disabled(),
++            graphite: std::cell::Cell::new(None),
+             base_surfaces,
+             slots: Slots::default(),
+             kit,

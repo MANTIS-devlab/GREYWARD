@@ -1,0 +1,891 @@
+--- /dev/null
++++ b/include/frost.h
+@@ -0,0 +1,23 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef LABWC_FROST_H
++#define LABWC_FROST_H
++#include <pixman.h>
++#include <stdbool.h>
++struct wl_display;
++struct wlr_surface;
++struct lab_layer_surface;
++struct output;
++struct view;
++
++void frost_init(struct wl_display *display);
++const pixman_region32_t *frost_region(struct wlr_surface *surface);
++void frost_commit(struct lab_layer_surface *layer);
++void frost_layer(struct lab_layer_surface *layer);
++void frost_forget(struct lab_layer_surface *layer);
++void frost_finish(struct output *output);
++void frost_view(struct view *view);
++void frost_unshade(struct view *view);
++void frost_activate(struct view *view, bool active);
++void frost_realign(void);
++void frost_reset(void);
++#endif
+--- a/include/layers.h
++++ b/include/layers.h
+@@ -10,6 +10,8 @@
+ struct seat;
+
+ struct lab_layer_surface {
++	struct output *paper_for;
++	struct wlr_scene_tree *frost;
+ 	struct wlr_layer_surface_v1 *layer_surface;
+ 	struct wlr_scene_layer_surface_v1 *scene_layer_surface;
+
+--- a/include/output.h
++++ b/include/output.h
+@@ -8,6 +8,9 @@
+ #define LAB_NR_LAYERS (4)
+
+ struct output {
++	struct lab_layer_surface *paper;
++	struct wl_event_source *frost_timer;
++	struct wlr_buffer *frost;
+  bool screenshot_clean;
+  struct wl_listener screenshot_commit;
+ 	struct wl_list link; /* server.outputs */
+--- a/include/view.h
++++ b/include/view.h
+@@ -248,6 +248,8 @@
+ 	struct wl_event_source *pending_configure_timeout;
+
+ 	struct ssd *ssd;
++	struct ssd *frost_shadow;
++	struct wlr_scene_tree *frost;
+ 	struct wlr_scene_buffer *focus_edge; /* child of scene_tree, never input */
+ 	struct resize_indicator {
+ 		int width, height;
+--- a/protocols/meson.build
++++ b/protocols/meson.build
+@@ -14,6 +14,7 @@
+ )
+
+ server_protocols = [
++	wl_protocol_dir / 'staging/ext-background-effect/ext-background-effect-v1.xml',
+ 	'wlr-layer-shell-unstable-v1.xml',
+ 	'wlr-output-power-management-unstable-v1.xml',
+ ]
+--- /dev/null
++++ b/src/frost-protocol.c
+@@ -0,0 +1,181 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* ext-background-effect-v1, presentation hints only. There is deliberately
++ * no sampling API, private D-Bus service or way to refer to another surface. */
++#include <stdlib.h>
++#include <wlr/types/wlr_compositor.h>
++#include "ext-background-effect-v1-protocol.h"
++#include "frost.h"
++
++struct mask {
++	bool changed;
++	pixman_region32_t area;
++};
++
++struct effect {
++	struct wl_resource *resource;
++	struct wl_listener destroy;
++	struct wlr_surface_synced synced;
++	struct mask current, pending;
++};
++
++static void
++mask_init(void *state)
++{
++	struct mask *mask = state;
++	mask->changed = false;
++	pixman_region32_init(&mask->area);
++}
++
++static void
++mask_finish(void *state)
++{
++	struct mask *mask = state;
++	pixman_region32_fini(&mask->area);
++}
++
++static void
++mask_move(void *dst, void *src)
++{
++	struct mask *a = dst, *b = src;
++	if (b->changed) {
++		pixman_region32_t tmp = a->area;
++		a->area = b->area;
++		b->area = tmp;
++		a->changed = true;
++		b->changed = false;
++	}
++}
++
++static const struct wlr_surface_synced_impl sync_impl = {
++	.state_size = sizeof(struct mask),
++	.init_state = mask_init,
++	.finish_state = mask_finish,
++	.move_state = mask_move,
++};
++
++static void
++surface_gone(struct wl_listener *listener, void *data)
++{
++	struct effect *fx = wl_container_of(listener, fx, destroy);
++	if (fx->resource) {
++		wl_resource_set_user_data(fx->resource, NULL);
++	}
++	wl_list_remove(&fx->destroy.link);
++	wlr_surface_synced_finish(&fx->synced);
++	free(fx);
++}
++
++static struct effect *
++lookup(struct wlr_surface *surface)
++{
++	struct wl_listener *listener = wl_signal_get(&surface->events.destroy, surface_gone);
++	struct effect *fx;
++	return listener ? wl_container_of(listener, fx, destroy) : NULL;
++}
++
++const pixman_region32_t *
++frost_region(struct wlr_surface *surface)
++{
++	struct effect *fx = lookup(surface);
++	return fx ? &fx->current.area : NULL;
++}
++
++static void
++set_region(struct wl_client *client, struct wl_resource *resource, struct wl_resource *region)
++{
++	struct effect *fx = wl_resource_get_user_data(resource);
++	if (!fx) {
++		wl_resource_post_error(resource, EXT_BACKGROUND_EFFECT_SURFACE_V1_ERROR_SURFACE_DESTROYED,
++			"surface no longer exists");
++		return;
++	}
++	const pixman_region32_t *r = region ? wlr_region_from_resource(region) : NULL;
++	/* Bound renderer complexity even for pathological regions. */
++	if (r && pixman_region32_n_rects(r) <= 96) {
++		if (!pixman_region32_copy(&fx->pending.area, r)) {
++			wl_resource_post_no_memory(resource);
++			return;
++		}
++	} else {
++		pixman_region32_clear(&fx->pending.area);
++	}
++	fx->pending.changed = true;
++}
++
++static void
++release(struct wl_client *client, struct wl_resource *resource)
++{
++	wl_resource_destroy(resource);
++}
++
++static void
++release_effect(struct wl_resource *resource)
++{
++	struct effect *fx = wl_resource_get_user_data(resource);
++	if (fx) {
++		set_region(NULL, resource, NULL);
++		fx->resource = NULL;
++	}
++}
++
++static const struct ext_background_effect_surface_v1_interface effect_impl = {
++	.destroy = release,
++	.set_blur_region = set_region,
++};
++
++static void
++get_effect(struct wl_client *client, struct wl_resource *manager, uint32_t id,
++		struct wl_resource *surface_resource)
++{
++	struct wlr_surface *surface = wlr_surface_from_resource(surface_resource);
++	struct effect *fx = lookup(surface);
++	if (fx && fx->resource) {
++		wl_resource_post_error(manager,
++			EXT_BACKGROUND_EFFECT_MANAGER_V1_ERROR_BACKGROUND_EFFECT_EXISTS,
++			"duplicate background effect");
++		return;
++	}
++	if (!fx) {
++		fx = calloc(1, sizeof(*fx));
++		if (!fx || !wlr_surface_synced_init(&fx->synced, surface,
++				&sync_impl, &fx->pending, &fx->current)) {
++			free(fx);
++			wl_resource_post_no_memory(manager);
++			return;
++		}
++		fx->destroy.notify = surface_gone;
++		wl_signal_add(&surface->events.destroy, &fx->destroy);
++	}
++	fx->resource = wl_resource_create(client, &ext_background_effect_surface_v1_interface, 1, id);
++	if (!fx->resource) {
++		wl_resource_post_no_memory(manager);
++		return;
++	}
++	wl_resource_set_implementation(fx->resource, &effect_impl, fx, release_effect);
++}
++
++static const struct ext_background_effect_manager_v1_interface manager_impl = {
++	.destroy = release,
++	.get_background_effect = get_effect,
++};
++
++static void
++bind_manager(struct wl_client *client, void *data, uint32_t version, uint32_t id)
++{
++	struct wl_resource *res = wl_resource_create(client,
++		&ext_background_effect_manager_v1_interface, 1, id);
++	if (!res) {
++		wl_client_post_no_memory(client);
++		return;
++	}
++	wl_resource_set_implementation(res, &manager_impl, NULL, NULL);
++	ext_background_effect_manager_v1_send_capabilities(res,
++		EXT_BACKGROUND_EFFECT_MANAGER_V1_CAPABILITY_BLUR);
++}
++
++void
++frost_init(struct wl_display *display)
++{
++	wl_global_create(display, &ext_background_effect_manager_v1_interface,
++		1, NULL, bind_manager);
++}
+--- /dev/null
++++ b/src/frost.c
+@@ -0,0 +1,452 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Wallpaper-only diffusion. Never sample an output, a toplevel, a preview, a
++ * subsurface, or the framebuffer. No retained frames, CPU readback or tick.
++ * A layer name is an opt-in to donate that surface's *own* public pixels,
++ * not a credential and not a grant to read any other client's texture. */
++#include <math.h>
++#include <stdlib.h>
++#include <string.h>
++#include <strings.h>
++#include <wlr/render/allocator.h>
++#include <wlr/render/pass.h>
++#include <wlr/render/pixman.h>
++#include <wlr/render/swapchain.h>
++#include <wlr/types/wlr_compositor.h>
++#include <wlr/types/wlr_layer_shell_v1.h>
++#include <wlr/types/wlr_output_layout.h>
++#include <wlr/types/wlr_scene.h>
++#include <wlr/util/log.h>
++#include "buffer.h"
++#include "common/macros.h"
++#include "config/rcxml.h"
++#include "frost.h"
++#include "labwc.h"
++#include "layers.h"
++#include "node.h"
++#include "output.h"
++#include "ssd.h"
++#include "ssd-internal.h"
++#include "theme.h"
++#include "view.h"
++
++static struct wlr_buffer *
++filter_pass(struct output *out, struct wlr_texture *tex,
++		struct wlr_fbox src, int width, int height)
++{
++	struct wlr_buffer *buf = wlr_allocator_create_buffer(server.allocator,
++		width, height, &out->wlr_output->swapchain->format);
++	if (!buf) {
++		return NULL;
++	}
++	struct wlr_render_pass *pass = wlr_renderer_begin_buffer_pass(server.renderer, buf, NULL);
++	if (!pass) {
++		wlr_buffer_drop(buf);
++		return NULL;
++	}
++	struct wlr_box dst = {0, 0, width, height};
++	wlr_render_pass_add_rect(pass, &(struct wlr_render_rect_options) {
++		.box = dst, .color = {0.09f, 0.1f, 0.11f, 1.0f}, .blend_mode = WLR_RENDER_BLEND_MODE_NONE
++	});
++	wlr_render_pass_add_texture(pass, &(struct wlr_render_texture_options) {
++		.texture = tex, .src_box = src, .dst_box = dst,
++		.filter_mode = WLR_SCALE_FILTER_BILINEAR,
++	});
++	if (!wlr_render_pass_submit(pass)) {
++		wlr_buffer_drop(buf);
++		return NULL;
++	}
++	return buf;
++}
++
++static struct wlr_buffer *
++diffuse(struct output *out, struct wlr_surface *surface)
++{
++	if (!out->wlr_output->swapchain || wlr_renderer_is_pixman(server.renderer)
++			|| surface->current.transform != WL_OUTPUT_TRANSFORM_NORMAL) {
++		return NULL;
++	}
++	struct wlr_texture *src = wlr_surface_get_texture(surface);
++	if (!src || src->width > 8192 || src->height > 8192) {
++		return NULL;
++	}
++	struct wlr_fbox box;
++	wlr_surface_get_buffer_source_box(surface, &box);
++	/* Downsample to one texel per 42 logical px. Two offset expansions
++	 * round off the tent filter before the final scene sampling pass. */
++	int u = MAX(2, surface->current.width / 42);
++	int v = MAX(2, surface->current.height / 42);
++	int w = src->width, h = src->height;
++	struct wlr_buffer *buf = NULL;
++	for (int step = 0; step < 3;) {
++		if (step == 0) {
++			w = (w + 1) / 2 < u ? u : (w + 1) / 2;
++			h = (h + 1) / 2 < v ? v : (h + 1) / 2;
++			if (w == u && h == v) {
++				step++;
++			}
++		} else {
++			w = 2 * w + 1;
++			h = 2 * h + 1;
++			step++;
++		}
++		struct wlr_texture *tex = buf ? wlr_texture_from_buffer(server.renderer, buf) : src;
++		struct wlr_buffer *next = tex ? filter_pass(out, tex, box, w, h) : NULL;
++		if (buf) {
++			if (tex) {
++				wlr_texture_destroy(tex);
++			}
++			wlr_buffer_drop(buf);
++		}
++		if (!next) {
++			return NULL;
++		}
++		buf = next;
++		box = (struct wlr_fbox){0};
++	}
++	return buf;
++}
++
++/* Unavailable, moving and software-rendered wallpapers get a solid slate
++ * substrate. Never leave a second application's text underneath the ink. */
++static struct wlr_buffer *
++slate(void)
++{
++	struct lab_data_buffer *fallback = buffer_create_cairo(4, 4, 1);
++	if (!fallback) {
++		return NULL;
++	}
++	cairo_t *cr = cairo_create(fallback->surface);
++	cairo_set_source_rgb(cr, 0.15, 0.17, 0.19);
++	cairo_paint(cr);
++	cairo_destroy(cr);
++	return &fallback->base;
++}
++
++static bool
++passthrough(struct wlr_scene_buffer *buf, double *sx, double *sy)
++{
++	return false;
++}
++
++/* Crop the same small texture in layout coordinates. Reuse scene nodes while
++ * dragging. The output owns the source, the caller's tree owns every slice. */
++static void
++coat(struct wlr_scene_tree *parent, struct wlr_scene_tree **tree,
++		const pixman_region32_t *region)
++{
++	if (!region || !pixman_region32_not_empty(region)) {
++		if (*tree) {
++			wlr_scene_node_destroy(&(*tree)->node);
++			*tree = NULL;
++		}
++		return;
++	}
++	if (!*tree) {
++		*tree = wlr_scene_tree_create(parent);
++		if (!*tree) {
++			return;
++		}
++		wlr_scene_node_lower_to_bottom(&(*tree)->node);
++	}
++	int x, y, count;
++	wlr_scene_node_coords(&parent->node, &x, &y);
++	pixman_box32_t *boxes = pixman_region32_rectangles(region, &count);
++	struct wl_list *head = &(*tree)->children, *it = head->next;
++	struct output *out;
++	wl_list_for_each(out, &server.outputs, link) {
++		if (!output_is_usable(out)) {
++			continue;
++		}
++		struct wlr_box monitor;
++		wlr_output_layout_get_box(server.output_layout, out->wlr_output, &monitor);
++		monitor.x -= x;
++		monitor.y -= y;
++		for (int i = 0; i < count; ++i) {
++			struct wlr_box rect = {boxes[i].x1, boxes[i].y1,
++				boxes[i].x2 - boxes[i].x1, boxes[i].y2 - boxes[i].y1};
++			struct wlr_box r;
++			if (!wlr_box_intersection(&r, &monitor, &rect)) {
++				continue;
++			}
++			if (!out->frost) {
++				out->frost = slate();
++			}
++			if (!out->frost) {
++				continue;
++			}
++			struct wlr_scene_buffer *s;
++			if (it == head) {
++				s = wlr_scene_buffer_create(*tree, out->frost);
++				if (!s) {
++					continue;
++				}
++				s->point_accepts_input = passthrough;
++			} else {
++				struct wlr_scene_node *node = wl_container_of(it, node, link);
++				it = it->next;
++				s = wlr_scene_buffer_from_node(node);
++				if (s->buffer != out->frost) {
++					wlr_scene_buffer_set_buffer(s, out->frost);
++				}
++			}
++			double sx = (double)out->frost->width / monitor.width;
++			double sy = (double)out->frost->height / monitor.height;
++			wlr_scene_buffer_set_source_box(s, &(struct wlr_fbox) {
++				(r.x - monitor.x) * sx, (r.y - monitor.y) * sy, r.width * sx, r.height * sy});
++			wlr_scene_buffer_set_dest_size(s, r.width, r.height);
++			wlr_scene_node_set_position(&s->node, r.x, r.y);
++		}
++	}
++	while (it != head) {
++		struct wlr_scene_node *node = wl_container_of(it, node, link);
++		it = it->next;
++		wlr_scene_node_destroy(node);
++	}
++}
++
++/* Strata and the WebKit frame draw up to their content bounds. Share the
++ * theme's nine-slice shadows with them, never add a second one over GTK's. */
++void
++frost_unshade(struct view *view)
++{
++	if (view->frost_shadow) {
++		ssd_shadow_destroy(view->frost_shadow);
++		free(view->frost_shadow);
++		view->frost_shadow = NULL;
++	}
++}
++
++void
++frost_activate(struct view *view, bool active)
++{
++	struct ssd *ssd = view->frost_shadow;
++	if (!ssd) {
++		return;
++	}
++	enum ssd_active_state state;
++	FOR_EACH_ACTIVE_STATE(state) {
++		struct wlr_scene_tree *tree = ssd->shadow.subtrees[state].tree;
++		if (tree) {
++			wlr_scene_node_set_enabled(&tree->node, active == state);
++		}
++	}
++}
++
++static void
++shade(struct view *view)
++{
++	struct ssd *ssd = view->frost_shadow;
++	if (ssd) {
++		ssd_shadow_update(ssd);
++		return;
++	}
++	ssd = calloc(1, sizeof(*ssd));
++	if (ssd) {
++		view->frost_shadow = ssd;
++		ssd->view = view;
++		ssd->tree = view->scene_tree;
++		ssd_shadow_create(ssd);
++		wlr_scene_node_lower_to_bottom(&ssd->shadow.tree->node);
++		frost_activate(view, view == server.active_view);
++	}
++}
++
++void
++frost_view(struct view *view)
++{
++	if (!view->scene_tree) {
++		return;
++	}
++	/* CSD geometry is relative to the visible window, excluding shadows.
++	 * App IDs here select paint only. Never use them for trust decisions. */
++	const char *id = view->app_id ? view->app_id : "";
++	bool terminal = !strcasecmp(id, "com.raggesilver.BlackBox");
++	bool files = !strcasecmp(id, "io.github.lgse.Strata");
++	bool center = !strcmp(id, "greyward-security-center")
++		|| !strcmp(id, "systems.mantis.greyward.securitycenter");
++	bool csd = terminal || files || center;
++	bool title = view->ssd && view_titlebar_visible(view) && !view->fullscreen
++		&& (rc.theme->window[SSD_ACTIVE].title_bg.color[3] < 1.f
++			|| rc.theme->window[SSD_INACTIVE].title_bg.color[3] < 1.f);
++	int w = view->current.width, h = view->current.height;
++	if ((!title && !csd) || !view->mapped || w < 32 || h < 32) {
++		frost_unshade(view);
++		coat(view->scene_tree, &view->frost, NULL);
++		return;
++	}
++	int radius = view_is_floating(view) ? (terminal ? 14 : 12) : 0;
++	int top = 0;
++	if (title) {
++		top = -view->ssd->titlebar.height;
++		radius = ssd_should_be_squared(view->ssd) ? 0
++			: MIN(rc.corner_radius, MIN(w / 2, -top));
++	}
++	pixman_region32_t shape;
++	int bottom = csd ? h - radius : 0;
++	pixman_region32_init_rect(&shape, 0, top + radius, w, bottom - top - radius);
++	for (int i = 0; i < radius; i++) {
++		double dy = radius - i - 0.5;
++		int inset = (int)ceil(radius - sqrt(radius * radius - dy * dy));
++		pixman_region32_union_rect(&shape, &shape, inset, top + i, w - 2 * inset, 1);
++		if (csd) {
++			pixman_region32_union_rect(&shape, &shape, inset, h - 1 - i, w - 2 * inset, 1);
++		}
++	}
++	coat(view->scene_tree, &view->frost, &shape);
++	pixman_region32_fini(&shape);
++	if (view->ssd && view->frost) {
++		wlr_scene_node_lower_to_bottom(&view->frost->node);
++	}
++	if ((files || center) && !view->ssd && radius > 0) {
++		shade(view);
++	} else {
++		frost_unshade(view);
++	}
++}
++
++void
++frost_layer(struct lab_layer_surface *layer)
++{
++	if (!layer || !layer->scene_layer_surface) {
++		return;
++	}
++	struct wlr_layer_surface_v1 *l = layer->layer_surface;
++	struct wlr_surface *surface = l->surface;
++	if (!l->namespace || strncmp(l->namespace, "dms:", 4)
++			|| l->current.layer < ZWLR_LAYER_SHELL_V1_LAYER_TOP || !surface->mapped) {
++		coat(NULL, &layer->frost, NULL);
++		return;
++	}
++	const pixman_region32_t *hint = frost_region(surface);
++	if (!hint) {
++		coat(NULL, &layer->frost, NULL);
++		return;
++	}
++	pixman_region32_t clipped;
++	pixman_region32_init(&clipped);
++	pixman_region32_intersect_rect(&clipped, hint, 0, 0,
++		surface->current.width, surface->current.height);
++	coat(layer->scene_layer_surface->tree, &layer->frost, &clipped);
++	pixman_region32_fini(&clipped);
++}
++
++static int
++refresh(void *data)
++{
++	struct output *output = data;
++	struct wlr_buffer *next = NULL;
++	if (output->paper && output_is_usable(output)) {
++		struct wlr_layer_surface_v1 *l = output->paper->layer_surface;
++		int w, h;
++		wlr_output_effective_resolution(output->wlr_output, &w, &h);
++		if (l->surface->mapped && l->current.layer == ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND
++				&& l->surface->current.width == w && l->surface->current.height == h) {
++			next = diffuse(output, l->surface);
++		}
++	}
++	if (output->frost) {
++		wlr_buffer_drop(output->frost);
++	}
++	output->frost = next;
++	frost_realign();
++	return 0;
++}
++
++static void
++request(struct output *out, int delay)
++{
++	if (!out->frost_timer) {
++		out->frost_timer = wl_event_loop_add_timer(server.wl_event_loop, refresh, out);
++	}
++	if (out->frost_timer) {
++		wl_event_source_timer_update(out->frost_timer, delay);
++	}
++}
++
++void
++frost_finish(struct output *output)
++{
++	if (output->paper) {
++		output->paper->paper_for = NULL;
++		output->paper = NULL;
++	}
++	if (output->frost_timer) {
++		wl_event_source_remove(output->frost_timer);
++		output->frost_timer = NULL;
++	}
++	if (output->frost) {
++		wlr_buffer_drop(output->frost);
++		output->frost = NULL;
++	}
++}
++
++void
++frost_forget(struct lab_layer_surface *layer)
++{
++	struct output *out = layer->paper_for;
++	if (out) {
++		out->paper = NULL;
++		layer->paper_for = NULL;
++		request(out, 1);
++	}
++}
++
++void
++frost_commit(struct lab_layer_surface *layer)
++{
++	struct wlr_layer_surface_v1 *l = layer->layer_surface;
++	struct output *out = l->output->data;
++	if (l->namespace && !strcmp(l->namespace, "dms:wallpaper")
++			&& l->current.layer == ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND
++			&& l->surface->mapped) {
++		if (out->paper == layer && !pixman_region32_not_empty(&l->surface->buffer_damage)) {
++			return;
++		}
++		if (!out->paper || out->paper == layer) {
++			out->paper = layer;
++			layer->paper_for = out;
++			request(out, 140);
++		}
++	} else {
++		frost_forget(layer);
++	}
++	frost_layer(layer);
++}
++
++void
++frost_realign(void)
++{
++	struct output *output;
++	struct view *v;
++	wl_list_for_each(v, &server.views, link) {
++		frost_view(v);
++	}
++	wl_list_for_each(output, &server.outputs, link) {
++		for (size_t i = 0; i < ARRAY_SIZE(output->layer_tree); i++) {
++			struct wlr_scene_tree *tree = output->layer_tree[i];
++			if (!tree) {
++				continue;
++			}
++			struct wlr_scene_node *node;
++			wl_list_for_each(node, &tree->children, link) {
++				frost_layer(node_layer_surface_from_node(node));
++			}
++		}
++	}
++}
++
++void
++frost_reset(void)
++{
++	struct output *out;
++	wl_list_for_each(out, &server.outputs, link) {
++		if (out->frost) {
++			wlr_buffer_drop(out->frost);
++			out->frost = NULL;
++		}
++		if (out->paper) {
++			request(out, 150);
++		}
++	}
++	frost_realign();
++}
+--- a/src/layers.c
++++ b/src/layers.c
+@@ -20,6 +20,7 @@
+ #include "common/macros.h"
+ #include "common/mem.h"
+ #include "config/rcxml.h"
++#include "frost.h"
+ #include "labwc.h"
+ #include "node.h"
+ #include "output.h"
+@@ -59,6 +60,7 @@
+ 			continue;
+ 		}
+ 		wlr_scene_layer_surface_v1_configure(scene, full_area, usable_area);
++		frost_layer(surface);
+ 	}
+ }
+
+@@ -302,6 +304,7 @@
+ 		 */
+ 		cursor_update_focus();
+ 	}
++	frost_commit(layer);
+ }
+
+ static void
+@@ -309,6 +312,7 @@
+ {
+ 	struct lab_layer_surface *layer =
+ 		wl_container_of(listener, layer, node_destroy);
++	frost_forget(layer);
+
+ 	struct seat *seat = &server.seat;
+
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -5,6 +5,8 @@
+   'desktop.c',
+   'dnd.c',
+   'edges.c',
++  'frost.c',
++  'frost-protocol.c',
+   'idle.c',
+   'interactive.c',
+   'layers.c',
+--- a/src/output.c
++++ b/src/output.c
+@@ -29,6 +29,7 @@
+ #include "common/scene-helpers.h"
+ #include "common/string-helpers.h"
+ #include "config/rcxml.h"
++#include "frost.h"
+ #include "labwc.h"
+ #include "layers.h"
+ #include "node.h"
+@@ -318,6 +319,7 @@
+ 		output->scene_output = NULL;
+ 	}
+
++	frost_finish(output);
+ 	wl_list_remove(&output->link);
+ 	wl_list_remove(&output->frame.link);
+  wl_list_remove(&output->screenshot_commit.link);
+@@ -1103,6 +1105,7 @@
+ 				"wlr_output_manager_v1_set_configuration()");
+ 		}
+ 		output_update_for_layout_change();
++		frost_realign();
+ 		seat_output_layout_changed(&server.seat);
+ 	}
+ }
+--- a/src/server.c
++++ b/src/server.c
+@@ -66,6 +66,7 @@
+ #include "desktop-entry.h"
+ #include "idle.h"
+ #include "input/keyboard.h"
++#include "frost.h"
+ #include "labwc.h"
+ #include "layers.h"
+ #include "magnifier.h"
+@@ -472,6 +473,7 @@
+ 		return true;
+ 	}
+ 	static const char * const chrome[] = {
++		"ext_background_effect_manager_v1",
+ 		"zwlr_layer_shell_v1", "zwlr_foreign_toplevel_manager_v1",
+ 		"ext_foreign_toplevel_list_v1", "ext_idle_notifier_v1",
+ 		"ext_workspace_manager_v1", "zcosmic_workspace_manager_v1",
+@@ -621,6 +623,7 @@
+
+ 	magnifier_reset();
+
++	frost_reset();
+ 	wlr_allocator_destroy(old_allocator);
+ 	wlr_renderer_destroy(old_renderer);
+ }
+@@ -891,6 +894,7 @@
+ 		wlr_log(WLR_ERROR, "unable to create the wlroots compositor");
+ 		exit(EXIT_FAILURE);
+ 	}
++	frost_init(server.wl_display);
+ 	wlr_subcompositor_create(server.wl_display);
+
+ 	struct wlr_data_device_manager *device_manager = NULL;
+--- a/src/view.c
++++ b/src/view.c
+@@ -19,6 +19,7 @@
+ #include "cycle.h"
+ #include "foreign-toplevel/foreign.h"
+ #include "input/keyboard.h"
++#include "frost.h"
+ #include "labwc.h"
+ #include "menu/menu.h"
+ #include "output.h"
+@@ -515,6 +516,7 @@
+ 	assert(view);
+ 	ssd_set_active(view->ssd, activated);
+ 	set_focus_edge(view, activated);
++	frost_activate(view, activated);
+ 	if (view->impl->set_activated) {
+ 		view->impl->set_activated(view, activated);
+ 	}
+@@ -624,6 +626,7 @@
+ 	view_update_outputs(view);
+ 	ssd_update_geometry(view->ssd);
+ 	position_focus_edge(view);
++	frost_view(view);
+ 	cursor_update_focus();
+ 	if (rc.resize_indicator && server.grabbed_view == view) {
+ 		resize_indicator_update(view);
+@@ -1717,6 +1720,7 @@
+ 		undecorate(view);
+ 	}
+ 	position_focus_edge(view);
++	frost_view(view);
+
+ 	if (!view_is_floating(view)) {
+ 		view_apply_special_geometry(view);
+@@ -2397,6 +2401,7 @@
+ 		return;
+ 	}
+ 	xstrdup_replace(view->app_id, app_id);
++	frost_view(view);
+
+ 	wl_signal_emit_mutable(&view->events.new_app_id, NULL);
+ }
+@@ -2410,6 +2415,8 @@
+ 		decorate(view);
+ 	}
+ 	set_focus_edge(view, view == server.active_view);
++	frost_unshade(view);
++	frost_view(view);
+ }
+
+ void
+@@ -2639,6 +2646,7 @@
+ 	 * view.
+ 	 */
+ 	if (view->scene_tree) {
++		frost_unshade(view);
+ 		wlr_scene_node_destroy(&view->scene_tree->node);
+ 		view->scene_tree = NULL;
+ 	}
+--- a/src/xdg.c
++++ b/src/xdg.c
+@@ -17,6 +17,7 @@
+ #include "config/rcxml.h"
+ #include "decorations.h"
+ #include "foreign-toplevel/foreign.h"
++#include "frost.h"
+ #include "labwc.h"
+ #include "menu/menu.h"
+ #include "node.h"
+@@ -907,6 +908,7 @@
+ 	}
+
+ 	view_impl_map(view);
++	frost_view(view);
+ 	view->been_mapped = true;
+ }
+

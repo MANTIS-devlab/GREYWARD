@@ -18,7 +18,15 @@ BASE = Path('/usr/lib/greyward/application-security/desktop')
 ACTIVE_BASE = Path('/usr/lib/greyward/application-security/desktop')
 STATE = Path('/run/greyward-application-security')
 LEGACY_LABWC_COMMIT = '12987307a5de32db5acbb3f59d41277373ab969e'
-LABWC_COMMITS = (LEGACY_LABWC_COMMIT, '812de72967c11f7cded9644e43f3ef96d7dea4e1')
+LABWC_0204 = '269df4552fafdf47d6da2e324822002ab0254f34'
+LABWC_0204_INPUTS = {
+    'frostPatchSha256': '41b5839582d526f47b227638babbe2d0253926245a3cb0b55200e716815a13da',
+    'focusEdgePatchSha256': 'f867e8d90bdaef5ec03984a68158abfb412a828644ab80504b190c7c7028cedc',
+    'labwcSourceSha256': 'b55e7c89e3713d5f8b2abbdc89b3f6bf9908cd8c4defbb9695cce5635261c96d',
+    'protectedPatchSha256': 'e34e0b797d8969b3920aa862a0a5528148f8cefa19b35bea7bbd86a73b9c0492',
+    'zeroOutputsPatchSha256': 'd4a49e11a03284d2298dd8cd7bb9eeebff9d4646bfbbb27df45c3b5ba6857dd9',
+}
+LABWC_COMMITS = (LEGACY_LABWC_COMMIT, LABWC_0204, '812de72967c11f7cded9644e43f3ef96d7dea4e1')
 LEGACY_LABWC_DIGEST = 'bd5f5ddec12c066e0893a0a4874cbc5d55e157d5b93d3ebe6cd2bdc7b863ba64'
 THEME = Path('/usr/share/greyward/defaults/labwc/Greyward')
 PROTECTED_LABWC_AUTOSTART = """#!/bin/sh
@@ -66,6 +74,8 @@ def parse_compositor_receipt(data):
     digest = data.get('labwcSha256')
     if (data.get('schema') != 'greyward.enrollment-inputs/v1'
             or commit not in LABWC_COMMITS
+            or (commit == LABWC_0204 and any(data.get(key) != value
+                                              for key, value in LABWC_0204_INPUTS.items()))
             or not isinstance(digest, str)
             or not re.fullmatch(r'[0-9a-f]{64}', digest)):
         raise RuntimeError('Invalid compositor build receipt')

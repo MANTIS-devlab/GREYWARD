@@ -2,22 +2,19 @@
   "schema": "greyward.intelligence-source/v1",
   "status": "local-development-unpublished",
   "sensor": "cilium/tetragon",
-  "version": "1.7.1",
+  "version": "1.8.0",
   "upstream": "https://github.com/cilium/tetragon",
   "sources": {
-    "tetragon-v1.7.1-source.tar.gz": {
-      "sha256": "d5d076c4b1e02b8b20270229e86e7305b18063ad52c4fb535fe0359bf25c693d",
-      "url": "https://api.github.com/repos/cilium/tetragon/tarball/refs/tags/v1.7.1"
+    "tetragon-v1.8.0-source.tar.gz": {
+      "sha256": "d42bfe12d0aae543f186321acd72af45d7c9894d2a4101875d2b5effd19688c2",
+      "url": "https://codeload.github.com/cilium/tetragon/tar.gz/a5a667837d4b1ecd9018797994bb4e39b98702e1"
     },
-    "tetragon-v1.7.1-amd64.tar.gz": {
-      "sha256": "2f36a7bbb2b3d77a011383a01c8f804fe7761d934a76ff2fdf99ebad6f3e89ae",
-      "url": "https://github.com/cilium/tetragon/releases/download/v1.7.1/tetragon-v1.7.1-amd64.tar.gz"
+    "tetragon-v1.8.0-amd64.tar.gz": {
+      "sha256": "e88691c5f05a2a61aba58974a080603050b924c7f13ecc06f3d05172feb05f59",
+      "url": "https://github.com/cilium/tetragon/releases/download/v1.8.0/tetragon-v1.8.0-amd64.tar.gz"
     }
   },
-  "ebpf_dependency": "v0.22.0",
-  "reason": "Upstream Linux 7.1+ BTF layout fix cilium/ebpf#2042; adapt obsolete FlushKernelSpec cleanup calls.",
-  "integrity": "Pinned SHA-256/TLS and Go module checksums; no upstream signature verification claimed.",
-  "go_mod_sha256": "e7954de7ef23e0e98723861e1e8e248aff5c7416070b084b1688e7f67a180029",
-  "go_sum_sha256": "7de8381af282cc93742a9ca8273670741315ed663c15f3a029f36f47cf84abb5",
-  "compat_patch_sha256": "284b18f331b82b234620f136e2281736315ca6aca777b03221944e56fdffec47"
+  "ebpf_dependency": "v0.22.1-0.20260708150823-a5b2e206f9ed",
+  "reason": "Build against the vendored upstream eBPF dependency with native BTF lifetime management.",
+  "integrity": "Source pinned to the release commit and SHA-256. Release BPF archive checked against GitHub asset digest and upstream checksum."
 }

@@ -1,0 +1,273 @@
+diff --git a/apps/wordcraft/src/default_apps.rs b/apps/wordcraft/src/default_apps.rs
+--- a/apps/wordcraft/src/default_apps.rs
++++ b/apps/wordcraft/src/default_apps.rs
+@@ -21,3 +21,3 @@
+ #[cfg(any(unix, windows, test))]
+-const DESKTOP_ID: &str = "ai.storyteller.wordcraft.desktop";
++const DESKTOP_ID: &str = "systems.mantis.greyward.Writer.desktop";
+ 
+@@ -60,3 +60,3 @@
+         let id = identity();
+-        assert_eq!(id.desktop_id, "ai.storyteller.wordcraft.desktop");
++        assert_eq!(id.desktop_id, "systems.mantis.greyward.Writer.desktop");
+         assert_eq!(id.registered_name, "WordCraft");
+diff --git a/apps/wordcraft/src/main.rs b/apps/wordcraft/src/main.rs
+--- a/apps/wordcraft/src/main.rs
++++ b/apps/wordcraft/src/main.rs
+@@ -946,5 +946,8 @@
+         let shell = ShellInfo::current().backend(if x11 { Backend::X11 } else { Backend::from_env() });
++        let system = SystemReader::start(wake);
++        // Seed the empty reader only. Portal and window-system events take precedence.
++        system.report_theme(craft::platform::appearance::Theme::Dark);
+         let mut spec = InstallSpec::new(shell, Arc::new(SystemWindows))
+             .app_id(wordcraft_ui_egui::os_window::app_id())
+-            .system(SystemReader::start(wake))
++            .system(system)
+             .clipboard(Clipboard::new(SystemClipboard::new().decoder(decode_png)))
+@@ -997,3 +1000,3 @@
+         } else {
+-            app.set_startup_update_check(true);
++            app.set_startup_update_check(false);
+             // After the preferences, so the reason it gives is in the interface language.
+diff --git a/crates/ui-egui/src/app/commands.rs b/crates/ui-egui/src/app/commands.rs
+--- a/crates/ui-egui/src/app/commands.rs
++++ b/crates/ui-egui/src/app/commands.rs
+@@ -1225,3 +1225,3 @@ [greyward-presentation]
+                 return Some(Err(
+-                    "making WordCraft the default app needs a click in File › Options › General; scripts and agents can't change system defaults"
++                    "making Writer the default app needs a click in File › Options › General; scripts and agents can't change system defaults"
+                         .into(),
+diff --git a/crates/ui-egui/src/app.rs b/crates/ui-egui/src/app.rs
+--- a/crates/ui-egui/src/app.rs
++++ b/crates/ui-egui/src/app.rs
+@@ -243,2 +243,3 @@
+         env.sizes = std::sync::Arc::clone(&APP_SIZES);
++        env = crate::greyward::apply(env);
+         // Windows can show its own I-beam white over a light field (#7757, #8983); other platforms ignore this.
+diff --git a/crates/ui-egui/src/backstage/home.rs b/crates/ui-egui/src/backstage/home.rs
+--- a/crates/ui-egui/src/backstage/home.rs
++++ b/crates/ui-egui/src/backstage/home.rs
+@@ -72,3 +72,3 @@ [greyward-presentation]
+ 
+-    use super::{Pad, Row, Stack, SurfaceKind, TypeRole};
++    use super::{Pad, Row, Stack, SurfaceKind};
+ 
+@@ -83,10 +83,2 @@ [greyward-presentation]
+     let ctx = ui.ctx().clone();
+-    let hour = wordcraft_engine::cmd::local_now().3.0;
+-    let greeting = if hour < 12 {
+-        "Good morning"
+-    } else if hour < 18 {
+-        "Good afternoon"
+-    } else {
+-        "Good evening"
+-    };
+     if let Some(error) = app.backstage_state.open_error.clone() {
+@@ -108,3 +100,5 @@ [greyward-presentation]
+             aligned(ui, |ui| {
+-                let _ = Text::new(label(greeting)).role(TypeRole::PageTitle).show(ui);
++                Row::new().show(ui, |ui, _| {
++                    crate::greyward::heading(ui, crate::os_window::name_for(crate::os_window::identity()));
++                });
+             });
+diff --git a/crates/ui-egui/src/chrome/title_bar.rs b/crates/ui-egui/src/chrome/title_bar.rs
+--- a/crates/ui-egui/src/chrome/title_bar.rs
++++ b/crates/ui-egui/src/chrome/title_bar.rs
+@@ -45,3 +45,3 @@
+         // No document open (#1129): the app's name alone.
+-        Title::new("WordCraft")
++        Title::new(crate::os_window::name_for(crate::os_window::identity()))
+     };
+@@ -52,2 +52,8 @@
+     // (`TitleBar::show_titled`), so each borrow below succeeds.
++    let bar = TitleBar::new();
++    let bar = if app.has_document() || ui.ctx().input(|i| i.viewport().fullscreen == Some(true)) {
++        bar.title_when_native()
++    } else {
++        bar
++    };
+     let app = RefCell::new(app);
+@@ -55,3 +61,3 @@
+     // The bar always names the document, under the OS's own title bar too (prod `chrome.rs:425-471`).
+-    let out = TitleBar::new().title_when_native().show_titled(
++    let out = bar.show_titled(
+         ui,
+diff --git a/crates/ui-egui/src/chrome.rs b/crates/ui-egui/src/chrome.rs
+--- a/crates/ui-egui/src/chrome.rs
++++ b/crates/ui-egui/src/chrome.rs
+@@ -120,3 +120,3 @@
+             tl!(
+-                "No spelling dictionary for {language} is installed, so it isn't checked. WordCraft looks for the Hunspell dictionary {name} in the WORDCRAFT_DICTIONARIES folder and in the usual system locations."
++                "No spelling dictionary for {language} is installed, so it isn't checked. Writer looks for the Hunspell dictionary {name} in the WORDCRAFT_DICTIONARIES folder and in the usual system locations."
+             ),
+diff --git a/crates/ui-egui/src/i18n/audit.rs b/crates/ui-egui/src/i18n/audit.rs
+--- a/crates/ui-egui/src/i18n/audit.rs
++++ b/crates/ui-egui/src/i18n/audit.rs
+@@ -329,3 +329,3 @@ [greyward-presentation]
+             || plain.contains('┬') || plain.contains('\u{2061}') // equation input (UnicodeMath), drawn as math
+-            || matches!(plain, "WordCraft" | "WordCraft User" | "Discord" | "https://" | "auto" | "I. II. III." | "i. ii. iii." | "I, II, III, …" | "i, ii, iii, …")
++            || matches!(plain, "Writer" | "Writer User" | "Discord" | "https://" | "auto" | "I. II. III." | "i. ii. iii." | "I, II, III, …" | "i, ii, iii, …")
+             || plain == "CONFIDENTIAL" // the watermark dialog's text: document content, kept as typed
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -111,2 +111,7 @@
+ mod app;
++mod greyward {
++    use craft::{theme as scheme, ui as widgets, ui::runtime::env::RootEnv};
++    include!("greyward-theme.rs");
++    include!("greyward-colors.rs");
++}
+ mod services;
+diff --git a/crates/ui-egui/src/os_window.rs b/crates/ui-egui/src/os_window.rs
+--- a/crates/ui-egui/src/os_window.rs
++++ b/crates/ui-egui/src/os_window.rs
+@@ -6,3 +6,3 @@
+ /// Matches the `.desktop` file and hicolor icon name, so Wayland docks pick up the icon.
+-pub const APP_ID: &str = "ai.storyteller.wordcraft";
++pub const APP_ID: &str = "systems.mantis.greyward.Writer";
+ 
+@@ -45,3 +45,3 @@
+     match identity {
+-        LaunchIdentity::Stable => "WordCraft",
++        LaunchIdentity::Stable => "Writer",
+         LaunchIdentity::NightlyV1 => "WordCraft Nightly",
+@@ -71,3 +71,3 @@
+     fn the_channel_names_are_distinct_and_keep_the_stable_name() {
+-        assert_eq!(name_for(LaunchIdentity::Stable), "WordCraft");
++        assert_eq!(name_for(LaunchIdentity::Stable), "Writer");
+         assert_eq!(name_for(LaunchIdentity::NightlyV1), "WordCraft Nightly");
+diff --git a/crates/ui-egui/src/prefs.rs b/crates/ui-egui/src/prefs.rs
+--- a/crates/ui-egui/src/prefs.rs
++++ b/crates/ui-egui/src/prefs.rs
+@@ -227,3 +227,3 @@
+             nav_collapsed: Default::default(),
+-            show_discord: true,
++            show_discord: false,
+             author: None,
+diff --git a/crates/ui-egui/src/tests/chrome.rs b/crates/ui-egui/src/tests/chrome.rs
+--- a/crates/ui-egui/src/tests/chrome.rs
++++ b/crates/ui-egui/src/tests/chrome.rs
+@@ -353,3 +353,3 @@
+     assert!(!a.has_document(), "for an empty window, not a blank document");
+-    assert_eq!(a.window_title(), "WordCraft", "the window is titled with the app alone");
++    assert_eq!(a.window_title(), "Writer", "the window is titled with the app alone");
+     // The ribbon's commands are off, but Help, the File tab and the settings work.
+diff --git a/crates/ui-egui/src/tests.rs b/crates/ui-egui/src/tests.rs
+--- a/crates/ui-egui/src/tests.rs
++++ b/crates/ui-egui/src/tests.rs
+@@ -2228,3 +2228,5 @@ [greyward-presentation]
+     use egui_kittest::kittest::Queryable;
+-    let mut h = harness(app());
++    let mut app = app();
++    app.ui.show_discord = true;
++    let mut h = harness(app);
+     h.run_steps(2);
+@@ -2446,3 +2448,3 @@ [greyward-presentation]
+     use egui_kittest::kittest::Queryable;
+-    const LABEL: &str = "Make WordCraft the default for Word documents…";
++    const LABEL: &str = "Make Writer the default for Word documents…";
+     for hook in [false, true] {
+diff --git a/crates/ui-egui/src/theme/legacy.rs b/crates/ui-egui/src/theme/legacy.rs
+--- a/crates/ui-egui/src/theme/legacy.rs
++++ b/crates/ui-egui/src/theme/legacy.rs
+@@ -344,4 +344,36 @@
+ 
+ impl Tokens {
++    // Map only interface colours. Preserve all document and editing semantics.
++    fn graphite(self) -> Self {
++        use crate::greyward::ink;
++        let Some(c) = crate::greyward::colors(self.dark) else { return self };
++        Self {
++            title_bar: ink(c.surface.chrome),
++            ribbon: ink(c.surface.raised),
++            tab_strip: ink(c.surface.chrome),
++            canvas: ink(c.surface.canvas),
++            panel: ink(c.surface.panel),
++            border: ink(c.line.border),
++            border_strong: ink(c.line.control_edge),
++            text: ink(c.text.normal),
++            text_dim: ink(c.text.muted),
++            text_disabled: ink(c.text.disabled),
++            icon: ink(c.text.muted),
++            hover: ink(c.state.hover),
++            pressed: ink(c.state.pressed),
++            checked: ink(c.state.selected),
++            accent: ink(c.accent.solid),
++            nav: ink(c.accent.strong),
++            accent_text: ink(c.accent.text),
++            on_accent: ink(c.text.on_accent),
++            input: ink(c.surface.sunken),
++            input_border: ink(c.line.control_edge),
++            group_label: ink(c.text.muted),
++            status_bar: ink(c.surface.chrome),
++            menu: ink(c.surface.raised),
++            ..self
++        }
++    }
++
+     pub fn light() -> Self {
+         Tokens {
+@@ -407,5 +439,5 @@
+             close_pressed: Color32::from_rgb(0xA6, 0x23, 0x16),
+             on_close: Color32::WHITE,
+-        }
++        }.graphite()
+     }
+     pub fn dark() -> Self {
+@@ -475,5 +507,5 @@
+             close_pressed: Color32::from_rgb(0xB3, 0x30, 0x23),
+             on_close: Color32::WHITE,
+-        }
++        }.graphite()
+     }
+ }
+diff --git a/crates/ui-egui/src/updates_ui.rs b/crates/ui-egui/src/updates_ui.rs
+--- a/crates/ui-egui/src/updates_ui.rs
++++ b/crates/ui-egui/src/updates_ui.rs
+@@ -110,10 +110,5 @@
+ /// Help ▸ Check for Updates. The result dialog opens from [`run`] while the updater has a status.
+-pub(crate) fn check(app: &mut WordApp) {
+-    #[cfg(not(target_arch = "wasm32"))]
+-    app.updates_rt.updater.check_now();
+-    #[cfg(target_arch = "wasm32")]
+-    {
+-        let alert =
+-            craft::ui::dialog::Alert::new(tl!("Check for Updates").to_string(), tl!("Update check is not supported in the web browser.").to_string());
+-        app.dialog_host.open(craft::ui::dialog::HostedAlert::new(alert));
++pub(crate) fn check(_app: &mut WordApp) {
++    if let Err(error) = std::process::Command::new("/usr/bin/greyward-security-center-route").arg("updates").spawn() {
++        log::error!("Could not open GREYWARD Update Center: {error}");
+     }
+diff --git a/crates/ui-egui/src/windows.rs b/crates/ui-egui/src/windows.rs
+--- a/crates/ui-egui/src/windows.rs
++++ b/crates/ui-egui/src/windows.rs
+@@ -56,3 +56,3 @@
+ fn channel_title(name: &str, dirty: bool, app: &str) -> String {
+-    format!("{name}{} - {app}", if dirty { " •" } else { "" })
++    format!("{name}{} \u{2014} {app}", if dirty { " •" } else { "" })
+ }
+@@ -63,6 +63,6 @@
+     fn the_channel_name_stays_in_every_document_title() {
+-        assert_eq!(super::channel_title("Document1", false, "WordCraft"), "Document1 - WordCraft");
+-        assert_eq!(super::channel_title("Document1", true, "WordCraft"), "Document1 • - WordCraft");
+-        assert_eq!(super::channel_title("Letter", false, "WordCraft Nightly"), "Letter - WordCraft Nightly");
+-        assert_eq!(super::channel_title("Letter", true, "WordCraft Nightly"), "Letter • - WordCraft Nightly");
++        assert_eq!(super::channel_title("Document1", false, "WordCraft"), "Document1 — WordCraft");
++        assert_eq!(super::channel_title("Document1", true, "WordCraft"), "Document1 • — WordCraft");
++        assert_eq!(super::channel_title("Letter", false, "WordCraft Nightly"), "Letter — WordCraft Nightly");
++        assert_eq!(super::channel_title("Letter", true, "WordCraft Nightly"), "Letter • — WordCraft Nightly");
+     }
+diff --git a/crates/ui-egui/src/zotero.rs b/crates/ui-egui/src/zotero.rs
+--- a/crates/ui-egui/src/zotero.rs
++++ b/crates/ui-egui/src/zotero.rs
+@@ -95,3 +95,3 @@ [greyward-presentation]
+ fn start(_app: &mut WordApp, _cmd: Command, _ctx: Option<egui::Context>) -> Result<Value, String> {
+-    Err("Zotero works with the WordCraft desktop app".into())
++    Err("Zotero works with the Writer desktop app".into())
+ }
+@@ -181,3 +181,3 @@ [greyward-presentation]
+             // New or Open replaced the document this command started in: its edits must not land in the new one.
+-            let _ = p.reply.send(Err("WordCraft replaced the document this command started in".into()));
++            let _ = p.reply.send(Err("Writer replaced the document this command started in".into()));
+             continue;

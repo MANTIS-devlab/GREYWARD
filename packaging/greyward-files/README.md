@@ -1,6 +1,6 @@
 # GREYWARD file integration candidate
 
-Files 1.3.1 packages Strata's Rune interface. The RPM compiles GREYWARD
+Files 1.5.1 packages Strata's Rune interface. The RPM compiles GREYWARD
 file and folder artwork into Rune's icon catalog and installs the matching
 native desktop theme. File Properties reads the scan receipt from Security
 Context. Preview parsing uses per-operation bubblewrap sandboxes. GREYWARD
@@ -8,28 +8,109 @@ owns updates and desktop integration through its RPMs. The retained upstream
 binary supplies verified desktop metadata and notices; the manifest records
 its asset digest and build commit separately from the source tag.
 
+### Strata 1.5.1 release 10
+
+The [window control patch](strata-window-controls.patch) aligns minimize, maximize and close symbols with the GREYWARD desktop. The [graphite patch](strata-frost.patch) coordinates the sidebar and window background with the compositor.
+
+### Strata 1.5.1 release 9
+
+Title and tab rows share Rune's native window actions. A 24 px graphite
+disc carries the Labwc symbol inside a 30 px hit target. Centres are 32 px
+apart. Hover and press tint only the disc. Verify keyboard focus and
+press cancellation at the outer edge, then repeat with two tabs open.
+Text scaling leaves the window controls at their original logical size.
+
+### Strata 1.5.1 release 6
+
+The desktop and Strata share a graphite folder with a silver lock. The
+shackle swings to the left when the folder is open. The theme provides
+fixed 16, 24 and 32 px artwork alongside the scalable pair. Strata embeds
+these optical sizes in its catalog for use in listings.
+
+### Strata 1.5.1 release 5
+
+The [listing](strata-folder-art.patch) preserves folder access indicators
+when a user has assigned a custom icon or color. Saved preferences are
+unchanged. See the [visual checks](../../docs/architecture/FILE_MANAGER_DESKTOP.md#acceptance-checks).
+
+### Strata 1.5.1 release 4
+
+[Strata](strata-folder-art.patch) and the [desktop](pcmanfm-folder-art.patch)
+share the [folder artwork](../../tools/generate-file-icons.py) and
+[display rules](../../docs/architecture/FILE_MANAGER_DESKTOP.md#protected-folder-artwork).
+The closed clasp identifies a sealed directory. An open clasp means that
+normal access is available. The red minus denotes an unrelated access error.
+
+### Strata 1.5.1 release 2
+
+New profiles list mounted system drives in the Devices sidebar. This
+preference does not mount disks or grant access. Existing settings and
+individually hidden drives are preserved.
+
+### Strata 1.5.1 release 1
+
+Use the tag and checksums from `source.json`. Resolve the tagged Cargo lock
+file in a separate fetch step, including the exact Rune and Darkline revisions.
+Vendor without rewriting the lock, run `prepare-vendor.py`, and compare the
+vendor archive and source replacement configuration with their pinned hashes.
+The RPM builds from source with the network disabled. The upstream binary
+archive supplies desktop metadata and license notices only.
+
+This port keeps the Graphite header and fixed window controls, the protected
+folder prompts and context actions, the desktop launcher allowlist and the
+per-operation preview boundary. Remote results and failed delete entries
+do not inherit desktop launch identities. Rune's compiled icon catalog takes
+precedence over the residual partial legacy asset directory. The package owns
+application updates. Opening an extensions page does not implicitly request
+a community index. The manual catalog remains available. No extra runtime
+plugin directories are seeded by the RPM.
+
+### Strata 1.3.1 release 20
+
+The [workspace patch](strata-workspace.patch) precedes the folder artwork overlay.
+It applies after the native icon, scan, window and folder integrations. Inter
+comes from the pinned Rune archive. Keep the matching OFL notice in the RPM.
+The title bar starts at 42 logical pixels. The [window controls](strata-window-controls.patch)
+reuse Rune's native icon buttons and actions on the title bar and tab strip.
+Use the same strokes as the compositor, including the corners of the maximize
+symbol. Keep keyboard focus visible and reserve red for close.
+Body text and toolbar sizing still follow the user's preferences. In list view,
+file sizes and permission bits use the technical typeface. Mode is available
+from the column menu. It starts hidden on a fresh layout. Existing column
+visibility, reordered columns and saved widths retain their meaning. Changing
+only the theme or font does not require migrating any settings files.
+
+The Office packages register named document icons in shared-mime-info.
+The four canonical `branding/source/greyward-*-document.svg` files take
+precedence over generic MIME artwork. The build archives and compiles these
+same bytes into Rune. It does not install a second copy into the system
+theme. Keep the four Office *application* icons separate.
+
+The shared file resolver also uses the theme's full-color vectors for
+unverified launchers, RPMs, executables, generic binary files and key files.
+It preserves type-specific fallbacks for formats outside the Office
+registrations. Unverified launchers retain their full suffix. See
+[shortcut identity and review](../../docs/architecture/FILE_MANAGER_DESKTOP.md#strata-workspace-and-shortcuts)
+for the requirements to show an installed application name and icon.
+
 Release 16 adds [Lock with GREYWARD](../../docs/architecture/FILE_MANAGER_DESKTOP.md#lock-a-folder-in-strata)
 to the single-folder menu. The protected-folders patch includes the
 menu, descriptor and review tests alongside the native unlock flow.
+
+On a memory-constrained builder set `CARGO_BUILD_JOBS=1` and
+`CMAKE_BUILD_PARALLEL_LEVEL=1` before invoking `build.sh`. Both default to
+two workers. This leaves release optimization and sandboxing unchanged.
 
 Run the focused Rust tests in the patched source tree with the RPM build
 environment. The two test features are only for the test binary.
 
 ```sh
-cargo test --release --frozen --offline --jobs 3 -p strata-app \
-  --features qa,test-support --lib -- open_failed::greyward menus::tests::greyward_lock
+cargo test --release --frozen --offline -p strata-fs --lib -- adapters::local_files::launcher launcher_name_order launcher_filter_matches
+cargo test --release --frozen --offline -p strata-app \
+  --features qa,test-support --lib -- entry_icon::tests open_failed::greyward menus::tests::greyward_lock
 ```
 
-Release 3 uses the GREYWARD Labwc palette for Strata's Rune window controls.
-Minimize is blue, maximize and restore are green, and close is red. The
-window buttons retain their keyboard actions and accessibility labels.
-Release 4 gives each action a dedicated glyph: a dash, square, overlapping
-squares for restore, and a cross. Strata's toolbar icon catalog can still
-be changed separately.
-Release 5 matches the GREYWARD Labwc theme's three-pixel gap between window buttons.
-Release 13 keeps the window controls at 22 logical pixels with 16-pixel glyphs
-across Strata text sizes, including the chooser close button. Toolbar actions
-still follow Strata's scaling settings. Output scaling applies to both groups.
+### Earlier desktop integration
 
 Revision 24 prevents icon-only startup/hotplug from mounting volumes and trapping
 the desktop behind a hidden libfm modal error. `pcmanfm-no-automount.patch` is
@@ -101,7 +182,7 @@ small desktop-only Qt style against Fedora Qt6. No portal, udisks replacement or
 file manager is installed. Native and third-party license notices are retained;
 the upstream archive includes the separately licensed UnRAR decoder.
 
-Run `build.sh VERIFIED-INPUTS NEW-OUTPUT` on Fedora 44. Inputs are the exact
+Run `build.sh VERIFIED-INPUTS NEW-OUTPUT` on Fedora 45. Inputs are the exact
 release/source/desktop/vendor archives recorded in `source.json`. Fetch locked
 Rust dependencies in the verified source with `cargo fetch --locked`, then run
 `cargo vendor --locked --offline vendor` and

@@ -45,7 +45,7 @@ def update_cards(payload, runtime, receipt, manifest, original):
     receipt["firstPartyFiles"] = hashes
     asset = "assets/greyward-settings.svg"
     settings = ROOT / "environment/session/dms-2.0" / asset
-    if (assemble.sha(settings) != assemble.sha(ROOT / "branding/source/greyward-settings.svg")
+    if (assemble.sha(settings) != manifest["shellAdditions"]["files"][asset]
             or manifest["shellAdditions"]["files"] != dict(receipt["shellAdditions"]["files"], **{asset:assemble.sha(settings)})):
         raise ValueError("Unreviewed shell addition")
     shutil.copyfile(settings, runtime / "shell" / asset)

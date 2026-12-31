@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Offline 0.6.2 qualification build. Output has no selector or install hooks."""
+"""Offline 0.6.6 qualification build. Output has no selector or install hooks."""
 import argparse
 import hashlib
 import json
@@ -12,10 +12,10 @@ import tarfile
 HERE = Path(__file__).resolve().parent
 PROJECT = HERE.parents[2]
 ENV = PROJECT/'environment'
-ID = 'v2.2.1-1'
-SOURCE = 'fc98b50abea671dac5e345b076381b76fa16e86c12885d4a5932161a31909284'
-VENDOR = 'f29a3af176445479885aea9e1abe7f671fcabe7f2a2fd854df723cc742a0e157'
-PREDECESSOR_RECEIPT_SHA256 = '14c422383eb101dd5040c5851e5163476e4d05d3f15daa42ed9e66402ff375e8'
+ID = 'v2.2.2-1'
+SOURCE = '7b1436f3b6170b71e182be2a9810514e9c14c3bdd59638035a808a2f7f583d4e'
+VENDOR = '1b8f1736e449746bc2b89dd546ca3f3318ea6e6fb75d54dccb4720a57d6f8976'
+PREDECESSOR_RECEIPT_SHA256 = '58f9edc961a094cf449b9a6c344a42978a30ee0c7b097c644df8f353aa767fc5'
 CARRY = ('desktop-shortcuts', 'grouped-minimize', 'sparkline-renderer', 'wlr-output-readiness')
 # DNF and the login verifier must consume one reviewed Qt tuple.
 def qt_dependencies(spec):
@@ -62,13 +62,13 @@ def patch(root, source, strip=1):
 
 def prepare(inputs, work):
     unpack(inputs/'dms-source.tar.gz', SOURCE, work/'src')
-    unpack(inputs/'dms-cli-2.2.1.tar.gz', VENDOR, work/'vendor')
-    src = work/'src/DankMaterialShell-2.2.1'
-    vendored = work/'vendor/dms-cli-2.2.1'
+    unpack(inputs/'dms-cli-2.2.2.tar.gz', VENDOR, work/'vendor')
+    src = work/'src/DankMaterialShell-2.2.2'
+    vendored = work/'vendor/dms-cli-2.2.2'
     if inventory(src/'core') != {k:v for k,v in inventory(vendored).items() if not k.startswith('vendor/')}:
         raise ValueError('Release and vendor sources disagree')
     (vendored/'vendor').rename(src/'core/vendor')
-    for name in ('location','location-demand','shell'):
+    for name in ('location','location-demand','shell','brightness'):
         patch(src, HERE/(name+'.patch'))
     base = json.loads((ENV/'production/dms-fedora45-release.json').read_text())
     for name in CARRY:
@@ -79,6 +79,17 @@ def prepare(inputs, work):
     for layer in ('dms-2.0-plugins','dms-fedora45-plugins'):
         shutil.copytree(ENV/'session'/layer,src/'plugins',dirs_exist_ok=True)
     patch(src, HERE/'client.patch')
+    patch(src, HERE/'presentation.patch')
+    patch(src, HERE/'panels.patch')
+    patch(src, HERE/'graphite.patch')
+    patch(src, HERE/'frost.patch')
+    # Both files are part of the signed ordinary shell inventory. Compile only
+    # at image/package build time, with the same Qt toolchain as Dux.
+    shaders = src/'quickshell/Shaders'
+    for name in ('bar_chrome', 'greyward_horizon'):
+        subprocess.run(['/usr/lib64/qt6/bin/qsb', '--glsl', '100 es,120,150',
+                        '-o', shaders/'qsb'/f'{name}.frag.qsb', shaders/'frag'/f'{name}.frag'],
+                       check=True)
     manifests = list((src/'plugins').glob('*/plugin.json'))
     if len(manifests) != 7:
         raise ValueError('Unexpected plugin inventory')
@@ -86,7 +97,7 @@ def prepare(inputs, work):
         plugin=json.loads(path.read_text())
         if plugin['id'] != path.parent.name or plugin['requires_dms'] != '=2.0.0':
             raise ValueError('Unexpected plugin predecessor')
-        plugin['requires_dms']='=2.2.1'
+        plugin['requires_dms']='=2.2.2'
         path.write_text(json.dumps(plugin,indent=2)+'\n')
     return src
 
@@ -94,14 +105,17 @@ def prepare(inputs, work):
 def build(src, work, jobs):
     subprocess.run(['cmake','-S',src/'dux-qt-runtime','-B',work/'qt','-GNinja',
                     '-DCMAKE_SKIP_RPATH=ON','-DCMAKE_BUILD_TYPE=Release','-DCRASH_HANDLER=OFF','-DDISTRIBUTOR=GREYWARD',
-                    '-DGIT_REVISION=f87837a7','-DCMAKE_CXX_FLAGS_RELEASE=-O1 -DNDEBUG'],check=True)
+                    '-DGIT_REVISION=46e7e9d2','-DCMAKE_CXX_FLAGS_RELEASE=-O1 -DNDEBUG'],check=True)
     subprocess.run(['cmake','--build',work/'qt','--parallel',str(jobs)],check=True)
     env=dict(os.environ, CGO_ENABLED='0', GOTOOLCHAIN='local', GOPROXY='off', GOMAXPROCS=str(jobs))
     shutil.copyfile(HERE/'demand_test.go', src/'core/internal/server/location/demand_test.go')
-    subprocess.run(['go','test','-mod=vendor','-tags','distro_binary','./internal/server/location'],
+    shutil.copyfile(HERE/'geoclue_bus_test.go', src/'core/internal/geolocation/geoclue_bus_test.go')
+    env['GREYWARD_TEST_PRIVATE_BUS']='1'
+    subprocess.run(['dbus-run-session','--','go','test','-count=1','-mod=vendor','-tags','distro_binary',
+                    './internal/server/location','./internal/geolocation'],
                    cwd=src/'core',env=env,check=True)
     subprocess.run(['go','build','-mod=vendor','-trimpath','-tags','distro_binary',
-                    '-ldflags=-s -w -X main.Version=2.2.1','-o',work/'dms','./cmd/dms'],
+                    '-ldflags=-s -w -X main.Version=2.2.2','-o',work/'dms','./cmd/dms'],
                    cwd=src/'core',env=env,check=True)
 
 
@@ -122,7 +136,7 @@ def stage(src, work, predecessor):
         shutil.copyfile(src/name,dest/name.replace('/','-'))
     receipt={
         'schema':'greyward.dms-release/v1','releaseId':ID,
-        'dms':{'tag':'v2.2.1','apiVersion':47,'settingsConfigVersion':52},
+        'dms':{'tag':'v2.2.2','apiVersion':47,'settingsConfigVersion':55},
         'inputs':{'source':SOURCE,'vendor':VENDOR},'authenticationReceiptSha256':PREDECESSOR_RECEIPT_SHA256,
         'compatibility':{**previous['compatibility'],**QT},
         'previousFirstPartyFiles':previous['firstPartyFiles'],

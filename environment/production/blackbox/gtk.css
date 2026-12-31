@@ -1,36 +1,91 @@
-/* GREYWARD Black Box. Only tint the native titlebar glyphs and their discs. */
-#blackbox-main-window .custom-headerbar windowcontrols > button.minimize > image {
-  background-color: #4784b8e6;
-  color: #f4fbff;
+/* GREYWARD · Native GtkWindowControls. Keep SVGs self-contained for Bazaar.
+ * GTK retains its symbolic icon size, accessibility and native button actions.
+ * test_terminal_controls compares these shapes with the Labwc artwork. */
+/* Adwaita otherwise dims the already-muted backdrop artwork twice. */
+headerbar:backdrop > windowhandle {
+  filter: none;
 }
-#blackbox-main-window .custom-headerbar windowcontrols > button.minimize:hover > image {
-  background-color: #5b9bd5f2;
-  color: #ffffff;
+windowcontrols {
+  border-spacing: 0;
 }
-#blackbox-main-window .custom-headerbar windowcontrols > button.minimize:active > image {
-  background-color: #386a93;
+windowcontrols > button.minimize,
+windowcontrols > button.maximize,
+windowcontrols > button.close {
+  min-width: 30px;
+  min-height: 30px;
+  padding: 0;
+  margin: 0 1px;
+  box-shadow: none;
+  border: none;
+  background: none;
 }
-
-#blackbox-main-window .custom-headerbar windowcontrols > button.maximize > image {
-  background-color: #3e9b84e6;
-  color: #f2fffb;
+windowcontrols > button.minimize > image,
+windowcontrols > button.maximize > image,
+windowcontrols > button.close > image {
+  min-width: 24px;
+  min-height: 24px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: 100%;
+  box-shadow: none;
+  background-color: #414852;
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: 24px 24px;
+  color: transparent;
+  opacity: 1;
 }
-#blackbox-main-window .custom-headerbar windowcontrols > button.maximize:hover > image {
-  background-color: #58b99ff2;
-  color: #ffffff;
+windowcontrols > button.minimize:backdrop > image,
+windowcontrols > button.maximize:backdrop > image,
+windowcontrols > button.close:backdrop > image {
+  background-color: #30353c;
 }
-#blackbox-main-window .custom-headerbar windowcontrols > button.maximize:active > image {
-  background-color: #327b6a;
+windowcontrols > button.minimize > image {
+  background-image: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'><path d='M7.5 12h9' stroke='%23eef1f4' stroke-width='1.5' stroke-linecap='round'/></svg>");
 }
-
-#blackbox-main-window .custom-headerbar windowcontrols > button.close > image {
-  background-color: #b85d68e6;
-  color: #fff5f6;
+windowcontrols > button.minimize:backdrop > image {
+  background-image: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'><path d='M7.5 12h9' stroke='%23abb6c1' stroke-width='1.5' stroke-linecap='round'/></svg>");
 }
-#blackbox-main-window .custom-headerbar windowcontrols > button.close:hover > image {
-  background-color: #d86d79f2;
-  color: #ffffff;
+windowcontrols > button.minimize:hover > image {
+  background-color: #35658c;
+  background-image: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'><path d='M7.5 12h9' stroke='%23ffffff' stroke-width='1.5' stroke-linecap='round'/></svg>");
 }
-#blackbox-main-window .custom-headerbar windowcontrols > button.close:active > image {
-  background-color: #914a56;
+windowcontrols > button.minimize:active > image {
+  background-color: #284e70;
+}
+windowcontrols > button.maximize > image {
+  background-image: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'><rect x='8' y='8' width='8' height='8' rx='1' fill='none' stroke='%23eef1f4' stroke-width='1.4'/></svg>");
+}
+windowcontrols > button.maximize:backdrop > image {
+  background-image: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'><rect x='8' y='8' width='8' height='8' rx='1' fill='none' stroke='%23abb6c1' stroke-width='1.4'/></svg>");
+}
+windowcontrols > button.maximize:hover > image {
+  background-color: #286854;
+  background-image: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'><rect x='8' y='8' width='8' height='8' rx='1' fill='none' stroke='%23ffffff' stroke-width='1.4'/></svg>");
+}
+windowcontrols > button.maximize:active > image {
+  background-color: #205442;
+}
+windowcontrols > button.close > image {
+  background-image: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'><path d='m8.5 8.5 7 7m0-7-7 7' stroke='%23eef1f4' stroke-width='1.5' stroke-linecap='round'/></svg>");
+}
+windowcontrols > button.close:backdrop > image {
+  background-image: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'><path d='m8.5 8.5 7 7m0-7-7 7' stroke='%23abb6c1' stroke-width='1.5' stroke-linecap='round'/></svg>");
+}
+windowcontrols > button.close:hover > image {
+  background-color: #9d404e;
+  background-image: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'><path d='m8.5 8.5 7 7m0-7-7 7' stroke='%23ffffff' stroke-width='1.5' stroke-linecap='round'/></svg>");
+}
+windowcontrols > button.close:active > image {
+  background-color: #812f3c;
+}
+window.maximized windowcontrols > button.maximize > image {
+  background-image: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'><rect x='7.5' y='9.5' width='7' height='7' rx='1' fill='none' stroke='%23eef1f4' stroke-width='1.4'/><path d='M10 7.5h6.5V14' fill='none' stroke='%23eef1f4' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/></svg>");
+}
+window.maximized windowcontrols > button.maximize:backdrop > image {
+  background-image: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'><rect x='7.5' y='9.5' width='7' height='7' rx='1' fill='none' stroke='%23abb6c1' stroke-width='1.4'/><path d='M10 7.5h6.5V14' fill='none' stroke='%23abb6c1' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/></svg>");
+}
+window.maximized windowcontrols > button.maximize:hover > image {
+  background-image: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'><rect x='7.5' y='9.5' width='7' height='7' rx='1' fill='none' stroke='%23ffffff' stroke-width='1.4'/><path d='M10 7.5h6.5V14' fill='none' stroke='%23ffffff' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/></svg>");
 }

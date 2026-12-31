@@ -1,0 +1,364 @@
+--- a/quickshell/Common/settings/SettingsSpec.js
++++ b/quickshell/Common/settings/SettingsSpec.js
+@@ -666,7 +666,7 @@
+         def: true
+     },
+     blurEnabled: {
+-        def: false
++        def: true
+     },
+     blurStrength: {
+         def: 0,
+--- a/quickshell/Modules/DBar/BarChrome.qml
++++ b/quickshell/Modules/DBar/BarChrome.qml
+@@ -264,5 +264,6 @@
+     property vector4d trailRect: _trail.rect
+     property vector4d trailCorner: _trail.corner
+     property vector4d bodyRect: paintedBody
++    property real graphite: Theme.greywardGraphite && !alwaysPainted && barSide === "bottom" && fillColor.a > 0.5 && leadRect.y + leadRect.w < windowHeight ? 1 : 0
+     property vector4d bodyCorner: _corners(Theme.connectedSurfaceRadius, Theme.connectedSurfaceRadius, 0)
+ }
+--- a/quickshell/Modules/DBar/BarSurface.qml
++++ b/quickshell/Modules/DBar/BarSurface.qml
+@@ -232,15 +232,15 @@
+         color: root.barWindow._bgColor
+         visible: !root.paintedElsewhere
+
+-        // Stay inside the straight stretch of the floating edge. Joined
+-        // menus own their entire outline, including the attachment seam.
+-        Rectangle {
+-            visible: Theme.greywardGraphite && root.isBottom && !root.edgeAttached && !root.frameShapesBar && body.color.a > 0.5
+-            x: Math.ceil(body.topLeftRadius)
+-            y: 1
+-            width: Math.max(0, body.width - x - Math.ceil(body.topRightRadius))
+-            height: 1
+-            color: Qt.alpha(Theme.surfaceText, 0.052)
++        gradient: Theme.greywardGraphite && root.isBottom && !root.edgeAttached
++            && !root.frameShapesBar && color.a > 0.5 ? satin : null
++
++        Gradient {
++            id: satin
++            GradientStop { position: 0.00; color: Qt.alpha("#596673", body.color.a) }
++            GradientStop { position: 0.04; color: Qt.alpha("#282f37", body.color.a) }
++            GradientStop { position: 0.56; color: Qt.alpha("#1d232a", body.color.a) }
++            GradientStop { position: 1.00; color: Qt.alpha("#161c22", body.color.a) }
+         }
+     }
+
+--- a/quickshell/Modules/Notifications/Popup/NotificationPopup.qml
++++ b/quickshell/Modules/Notifications/Popup/NotificationPopup.qml
+@@ -695,6 +695,12 @@
+
+         Rectangle {
+             id: cardSurface
++            gradient: Theme.greywardGraphite && !win.connectedFrameMode ? satinNotice : null
++            Gradient {
++                id: satinNotice
++                GradientStop { position: 0; color: "#2ad3e6f6" }
++                GradientStop { position: 1; color: "#03a1b7c8" }
++            }
+             anchors.fill: parent
+             anchors.margins: content.cardInset
+             radius: win.connectedFrameMode ? Theme.connectedSurfaceRadius : NotificationMetrics.popupRadius
+--- a/quickshell/Modules/WallpaperBackground.qml
++++ b/quickshell/Modules/WallpaperBackground.qml
+@@ -40,6 +40,7 @@
+         screen: modelData
+
+         WlrLayershell.layer: WlrLayer.Background
++        WlrLayershell.namespace: "dms:wallpaper"
+         WlrLayershell.exclusionMode: ExclusionMode.Ignore
+
+         anchors.top: true
+@@ -936,6 +937,7 @@
+
+             PositionedWallpaper {
+                 id: currentWallpaper
++                workstationExposure: Theme.greywardGraphite
+
+                 readonly property string activePath: source.toString() || root.currentSource || root.wallpaperSource
+                 readonly property var wallpaperPos: {
+@@ -1007,6 +1009,7 @@
+
+             PositionedWallpaper {
+                 id: nextWallpaper
++                workstationExposure: Theme.greywardGraphite
+
+                 readonly property string nextPath: source.toString() || root.wallpaperSource
+                 readonly property var wallpaperPos: {
+--- a/quickshell/Shaders/frag/bar_chrome.frag
++++ b/quickshell/Shaders/frag/bar_chrome.frag
+@@ -25,6 +25,7 @@
+     vec4 trailCorner;
+     vec4 bodyRect;
+     vec4 bodyCorner;
++    float graphite;
+ } ubuf;
+
+ float sdRoundBox4(vec2 p, vec4 rect, vec4 r) {
+@@ -89,7 +90,20 @@
+         return;
+     }
+     float cov = 1.0 - smoothstep(-fw, fw, d);
+-    vec4 col = vec4(ubuf.surfaceColor.rgb, 1.0) * (cov * ubuf.surfaceColor.a);
++    vec4 surface = ubuf.surfaceColor;
++    if (ubuf.graphite > .5) {
++        float t = clamp((px.y - ubuf.leadRect.y) / max(1.0, ubuf.leadRect.w), 0.0, 1.0);
++        vec3 rail = mix(vec3(89.,102.,115.), vec3(40.,47.,55.), clamp(t/.04, 0., 1.));
++        rail = mix(rail, vec3(29.,35.,42.), clamp((t-.04)/.52, 0., 1.));
++        rail = mix(rail, vec3(22.,28.,34.), clamp((t-.56)/.44, 0., 1.));
++        float r = clamp((px.y - ubuf.bodyRect.y) / max(1.0, ubuf.bodyRect.w), 0., 1.);
++        vec3 menu = mix(vec3(51.,58.,65.), vec3(39.,45.,51.), smoothstep(0., .84, r));
++        float aperture = sdRoundBox4(px, ubuf.bodyRect, ubuf.bodyCorner);
++        float join = (1.0 - smoothstep(-1., 14., aperture)) * (1.0 - smoothstep(-14., 28., px.y - ubuf.leadRect.y));
++        surface.rgb = mix(rail, menu, join) / 255.0;
++        surface.a = mix(surface.a, max(surface.a, .85), join);
++    }
++    vec4 col = vec4(surface.rgb, 1.0) * (cov * surface.a);
+     if (ubuf.borderWidth > 0.0 && ubuf.borderColor.a > 0.0) {
+         // The eroded shape still rounds into the screen edges, so no stroke runs along them.
+         float inner = 1.0 - smoothstep(-fw, fw, sceneDist(px, shapes + ubuf.borderWidth, band));
+--- a/quickshell/Widgets/DContextMenu.qml
++++ b/quickshell/Widgets/DContextMenu.qml
+@@ -378,6 +378,12 @@
+                 width: root.effectiveMenuWidth
+                 height: root.effectiveMenuHeight
+                 color: Theme.readableSurfaceHigh
++                gradient: Theme.greywardGraphite && color.a > .5 ? satinMenu : null
++                Gradient {
++                    id: satinMenu
++                    GradientStop { position: 0; color: Qt.alpha("#47515b", menuContainer.color.a) }
++                    GradientStop { position: 1; color: Qt.alpha("#242b32", menuContainer.color.a) }
++                }
+                 radius: root.menuRadius
+                 border.color: BlurService.standaloneBorderColor
+                 border.width: BlurService.standaloneBorderWidth
+--- a/quickshell/Widgets/DPopoutHost.qml
++++ b/quickshell/Widgets/DPopoutHost.qml
+@@ -1848,6 +1848,12 @@
+                                 bottomLeftRadius: chrome.surfaceBottomLeftRadius
+                                 bottomRightRadius: chrome.surfaceBottomRightRadius
+                                 color: chrome.surfaceColor
++                                gradient: Theme.greywardGraphite && color.a > .5 ? satinBody : null
++                                Gradient {
++                                    id: satinBody
++                                    GradientStop { position: 0; color: Qt.alpha("#333a41", chrome.surfaceColor.a) }
++                                    GradientStop { position: 1; color: Qt.alpha("#272d33", chrome.surfaceColor.a) }
++                                }
+                                 border.color: chrome.surfaceBorderColor
+                                 border.width: chrome.surfaceBorderWidth
+                             }
+--- a/quickshell/Widgets/PositionedWallpaper.qml
++++ b/quickshell/Widgets/PositionedWallpaper.qml
+@@ -9,6 +9,7 @@
+     smooth: true
+
+     property url source: ""
++    property bool workstationExposure: false
+     property string fillModeName: "Fill"
+     property real posX: 50
+     property real posY: 50
+@@ -251,6 +252,22 @@
+         }
+     }
+
++    // Grade only the original GREYWARD landscape. The Image still owns
++    // scaling, loading and fallback on non-shader renderers.
++    Loader {
++        anchors.fill: img
++        z: 1
++        active: root.workstationExposure && !root.bypassPosition
++            && (root._sourceKey === "file:///usr/share/backgrounds/greyward/greyward-wallpaper-2109-4k.jpg"
++                || root._sourceKey === "/usr/share/backgrounds/greyward/greyward-wallpaper-2109-4k.jpg")
++            && img.status === Image.Ready && root.fillModeName === "Fill"
++            && GraphicsInfo.api !== GraphicsInfo.Software
++        sourceComponent: ShaderEffect {
++            property variant source: img
++            fragmentShader: Qt.resolvedUrl("../Shaders/qsb/greyward_horizon.frag.qsb")
++        }
++    }
++
+     Image {
+         id: img
+
+--- /dev/null
++++ b/quickshell/Shaders/frag/greyward_horizon.frag
+@@ -0,0 +1,23 @@
++#version 450
++// Colour grade for the supplied night landscape, during DMS's normal
++// wallpaper upload. No continuous animation or framebuffer sampling.
++layout(location = 0) in vec2 qt_TexCoord0;
++layout(location = 0) out vec4 fragColor;
++layout(std140, binding = 0) uniform buf {
++    mat4 qt_Matrix;
++    float qt_Opacity;
++} ubuf;
++layout(binding = 1) uniform sampler2D source;
++void main() {
++    vec2 p = qt_TexCoord0;
++    vec4 raw = texture(source, p);
++    float y = dot(raw.rgb, vec3(.2126, .7152, .0722));
++    float rise = smoothstep(.02, .67, p.y);
++    float horizon = rise * (1.0 - smoothstep(.59, .87, p.y));
++    float mid = smoothstep(.022, .245, y) * (1.0 - smoothstep(.30, .68, y));
++    float silver = (0.06 + .30 * horizon) * mid;
++    float tint = .024 * smoothstep(.005, .125, y) * (1.0 - smoothstep(.45, .90, y));
++    vec3 outColor = raw.rgb + vec3(.90, .97, 1.05) * silver + tint * vec3(0., .54, 1.);
++    float grain = fract(52.982 * fract(dot(gl_FragCoord.xy, vec2(.06711056, .00583715)))) - .5;
++    fragColor = vec4(outColor + grain * (.006 * mid), raw.a) * ubuf.qt_Opacity;
++}
+--- a/plugins/greywardSecure/SecureWidget.qml
++++ b/plugins/greywardSecure/SecureWidget.qml
+@@ -1,4 +1,5 @@
+ import QtQuick
++import QtQuick.Shapes as Shapes
+ import QtQuick.Controls
+ import QtQuick.Layouts
+ import Quickshell
+@@ -159,16 +160,42 @@
+     popoutContent: Component {
+         Rectangle {
+             width: root.flyoutWidth - Theme.spacingXL * 2
+-            implicitHeight: Math.min(content.implicitHeight + footer.implicitHeight + 46, root.flyoutHeightLimit)
++            readonly property int gutter: Theme.greywardGraphite ? 6 : 16
++            implicitHeight: Math.min(content.implicitHeight + footer.implicitHeight + 2 * gutter + 14, root.flyoutHeightLimit)
+             height: implicitHeight
+             radius: 12
+-            color: Theme.greywardGraphite ? Qt.alpha(Theme.surfaceContainer, 0.79) : Theme.surfaceContainer
++            color: Theme.greywardGraphite ? "transparent" : Theme.surfaceContainer
++            // The marker is confined to the heading. The last stop is clear at
++            // every edge, including compact and attached panel layouts.
++            Shapes.Shape {
++                id: signalWash
++                visible: Theme.greywardGraphite && root.fresh && root.assessment.signal !== "unknown"
++                x: 1 - PopoutMetrics.contentPadding
++                y: x
++                width: parent.width - x * 2
++                height: width
++                transform: Scale { yScale: Math.min(122, signalWash.parent.height) / Math.max(1, signalWash.width) }
++                Shapes.ShapePath {
++                    strokeWidth: -1
++                    fillGradient: Shapes.RadialGradient {
++                        centerX: signalWash.width / 2
++                        centerY: centerX
++                        focalX: centerX
++                        focalY: centerY
++                        centerRadius: centerX
++                        GradientStop { position: 0; color: Qt.alpha(root.accent, .157) }
++                        GradientStop { position: .55; color: Qt.alpha(root.accent, .074) }
++                        GradientStop { position: 1; color: Qt.alpha(root.accent, 0) }
++                    }
++                    PathRectangle { width: signalWash.width; height: signalWash.height }
++                }
++            }
+             border.width: Theme.greywardGraphite ? 0 : 1
+             border.color: Theme.outlineVariant
+             SecurityViewport {
+                 id: scroller
+                 anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right
+-                anchors.bottom: footer.top; anchors.margins: 16; anchors.bottomMargin: 14
++                anchors.bottom: footer.top; anchors.margins: parent.gutter; anchors.bottomMargin: 14
+                 body: content
+                 onContentHeightChanged: if (profiles.visible) {
+                     const top = profileToggle.mapToItem(content, 0, 0).y;
+@@ -280,7 +307,7 @@
+             ColumnLayout {
+                 id: footer
+                 anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+-                anchors.margins: 16; spacing: 8
++                anchors.margins: parent.gutter; spacing: 8
+                 SecurityButton {
+                     iconName: "open_in_new"; wrapText: true; maximumWidth: footer.width
+                     text: root.launchPending ? root.local(qsTr("Opening Security Center…"), "Ouverture en cours…") : root.local(qsTr("Open Security Center"), "Ouvrir le Centre de sécurité")
+--- a/quickshell/Modules/DBar/DBarBody.qml
++++ b/quickshell/Modules/DBar/DBarBody.qml
+@@ -610,6 +610,10 @@
+         visible: false
+
+         readonly property bool barHasTransparency: !barWindow.isIsland && barWindow._backgroundAlpha > 0 && barWindow._backgroundAlpha < 1
++        // Labwc backs blur hints with wallpaper. Keep the graphite taskbar
++        // live and request that backing only for its adjoining drawer.
++        readonly property bool liveRail: barHasTransparency && Theme.greywardGraphite && barWindow.barPos === SettingsData.Position.Bottom
++        readonly property bool backedDrawer: liveRail && barWindow.popoutOut
+         readonly property bool islandTranslucent: !!barWindow.islandHost && barWindow.islandHost.surfaceOpacity > 0 && barWindow.islandHost.surfaceOpacity < 1
+         readonly property bool islandNotch: barWindow.islandHost?.notch ?? false
+         readonly property bool satelliteTranslucent: barWindow.islandSatelliteBackground && barWindow.islandSatellitesEnabled && barWindow.islandSatelliteOpacity > 0 && barWindow.islandSatelliteOpacity < 1
+@@ -625,8 +629,8 @@
+                 return;
+
+             const widgets = barWindow.contentRevealed ? barWindow._blurWidgetItems.filter(w => w && w.visible && w.width > 0 && w.height > 0) : [];
+-            const hasBar = barHasTransparency;
+-            if (!hasBar && widgets.length === 0 && !islandTranslucent && !satelliteTranslucent)
++            const hasBar = barHasTransparency && !liveRail;
++            if (!hasBar && !backedDrawer && widgets.length === 0 && !islandTranslucent && !satelliteTranslucent)
+                 return;
+
+             const region = blurRegionComp.createObject(barWindow);
+@@ -667,7 +671,7 @@
+                         subRegions.push(sub);
+                 }
+             }
+-            if ((satelliteTranslucent || hasBar) && barChromeLoader.item) {
++            if ((satelliteTranslucent || hasBar || backedDrawer) && barChromeLoader.item) {
+                 for (const key of ["startFillet", "endFillet", "startWing", "endWing"]) {
+                     const sub = blurChromeFilletComp.createObject(region, {
+                         chrome: barChromeLoader.item,
+@@ -676,7 +680,7 @@
+                     if (sub)
+                         subRegions.push(sub);
+                 }
+-                for (const key of ["lead", "trail", "body"]) {
++                for (const key of (backedDrawer ? ["body"] : ["lead", "trail", "body"])) {
+                     const sub = blurChromeRegionComp.createObject(region, {
+                         chrome: barChromeLoader.item,
+                         rectKey: key + "Rect",
+@@ -732,6 +736,8 @@
+             old.destroy();
+         }
+
++        onLiveRailChanged: _blurRebuildTimer.restart()
++        onBackedDrawerChanged: _blurRebuildTimer.restart()
+         onBarHasTransparencyChanged: _blurRebuildTimer.restart()
+         onIslandTranslucentChanged: _blurRebuildTimer.restart()
+         onIslandNotchChanged: _blurRebuildTimer.restart()
+@@ -1327,6 +1333,40 @@
+                     }
+                 }
+
++                // At the default 55% tint, pass 45% of the scene between
++                // groups and 22% behind controls. Paint below both renderers.
++                Rectangle {
++                    id: textShade
++                    anchors.fill: barUnitInset
++                    visible: barBlur.liveRail && barBackground.visible
++                    topLeftRadius: barBackground.farRadius
++                    topRightRadius: topLeftRadius
++                    bottomLeftRadius: barBackground.nearRadius
++                    bottomRightRadius: bottomLeftRadius
++                    readonly property real leftEnd: topBarContent.x + topBarContent.hLeftSection.x + topBarContent.hLeftSection.width
++                    readonly property real midStart: topBarContent.x + topBarContent.hCenterSection.x + topBarContent.hCenterSection.contentStart
++                    readonly property real midEnd: midStart + topBarContent.hCenterSection.contentSize
++                    readonly property real rightStart: topBarContent.x + topBarContent.hRightSection.x
++                    readonly property color ink: Qt.rgba(0, 0, 0, Math.min(0.51, barWindow._backgroundAlpha))
++                    readonly property real feather: 64
++                    readonly property real fadeLeft: Math.min(feather, Math.max(0, (midStart - leftEnd) / 2))
++                    readonly property real fadeRight: Math.min(feather, Math.max(0, (rightStart - midEnd) / 2))
++                    readonly property color softLeft: Qt.alpha(ink, ink.a * (1 - fadeLeft / feather))
++                    readonly property color softRight: Qt.alpha(ink, ink.a * (1 - fadeRight / feather))
++                    function at(px) { return Math.min(1, Math.max(0, px / Math.max(1, width))); }
++                    gradient: Gradient {
++                        orientation: Gradient.Horizontal
++                        GradientStop { position: textShade.at(textShade.leftEnd); color: textShade.ink }
++                        GradientStop { position: textShade.at(textShade.leftEnd + textShade.fadeLeft); color: textShade.softLeft }
++                        GradientStop { position: textShade.at(textShade.midStart - textShade.fadeLeft); color: textShade.softLeft }
++                        GradientStop { position: textShade.at(textShade.midStart); color: textShade.ink }
++                        GradientStop { position: textShade.at(textShade.midEnd); color: textShade.ink }
++                        GradientStop { position: textShade.at(textShade.midEnd + textShade.fadeRight); color: textShade.softRight }
++                        GradientStop { position: textShade.at(textShade.rightStart - textShade.fadeRight); color: textShade.softRight }
++                        GradientStop { position: textShade.at(textShade.rightStart); color: textShade.ink }
++                    }
++                }
++
+                 // The chrome sizes itself to what it paints; the loader only fixes the window origin.
+                 Loader {
+                     id: barChromeLoader

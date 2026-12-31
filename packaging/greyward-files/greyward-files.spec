@@ -1,6 +1,6 @@
 Name: greyward-files
-Version: 1.3.1
-Release: 16%{?dist}
+Version: 1.5.1
+Release: 10%{?dist}
 Summary: GREYWARD Strata file manager and transparent desktop integration
 License: MIT AND GPL-3.0-only AND GPL-2.0-or-later AND Apache-2.0 AND OFL-1.1 AND ISC AND LGPL-2.0-or-later AND LicenseRef-UnRAR AND LicenseRef-GREYWARD-Branding
 URL: https://github.com/lgse/strata
@@ -8,7 +8,7 @@ ExclusiveArch: x86_64
 Source0: strata-%{version}-x86_64-unknown-linux-gnu.tar.gz
 Source1: strata-source.tar.gz
 Source2: greyward-files-inputs.tar.gz
-Source3: pcmanfm-qt-2.4.1.tar.xz
+Source3: pcmanfm-qt-2.5.0.tar.xz
 Source4: strata-vendor-%{version}.tar.gz
 Source5: strata-%{version}-vendor.toml
 BuildRequires: cmake
@@ -16,8 +16,8 @@ BuildRequires: gcc-c++
 BuildRequires: qt6-qtbase-devel
 BuildRequires: python3
 BuildRequires: patch
-BuildRequires: cmake(fm-qt6) >= 2.4.0
-BuildRequires: cmake(lxqt2-build-tools) >= 2.4.0
+BuildRequires: cmake(fm-qt6) >= 2.5.0
+BuildRequires: cmake(lxqt2-build-tools) >= 2.5.0
 BuildRequires: cmake(LayerShellQt)
 BuildRequires: cmake(Qt6LinguistTools)
 BuildRequires: qt6-qtbase-private-devel
@@ -30,7 +30,6 @@ BuildRequires: pkgconfig(gdk-pixbuf-2.0)
 BuildRequires: pkgconfig(gio-2.0)
 BuildRequires: pkgconfig(pango)
 BuildRequires: pkgconfig(xkbcommon)
-BuildRequires: pkgconfig(poppler-glib)
 BuildRequires: pkgconfig(fontconfig)
 # Native ELF dependencies are generated from the private desktop component.
 # Do not pull in the public PCManFM browser, terminal or sudo front ends.
@@ -54,8 +53,8 @@ Requires: breeze-icon-theme
 Requires: greyward-session >= 0.1.0-17
 Requires: greyward-security-center >= 0.1.0-123
 Requires: greyward-security-context >= 0.1.0-114
-%global strata_source_commit 2d2a14610c5d68eb9f77384e4f1414c0489cd232
-%global strata_source_root lgse-strata-2d2a146
+%global strata_source_commit 64c7fa5dd937dcbe34374a829f68a6c195dab8e6
+%global strata_source_root lgse-strata-64c7fa5
 %{!?greyward_cargo_target:%global greyward_cargo_target strata-target}
 %global debug_package %{nil}
 # Keep the checked built ELF intact during packaging.
@@ -100,33 +99,26 @@ for name,digest in m['inputs']['desktop']['integrationInputs'].items():
         raise SystemExit('Desktop integration input changed')
 with tarfile.open(sys.argv[4]) as archive:
     archive.extractall(source,filter='data')
-# Keep the workspace-relative inputs used by rune-fx and rune-text
-# after Cargo has placed Rune in a versioned vendor directory.
-rune_assets = (
-    'src/shaders/clip.wgsl',
-    'assets/Inter-Regular.ttf',
-    'assets/Inter-Medium.ttf',
-    'assets/Inter-SemiBold.ttf',
-)
-for path in rune_assets:
-    destination = source/'vendor/rune'/path
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(source/'vendor/rune-0.0.1'/path, destination)
+# Rune assets are part of the unversioned vendored crate in this release.
 (source/'.cargo').mkdir(exist_ok=True)
 (source/'.cargo/config.toml').write_bytes(pathlib.Path(sys.argv[5]).read_bytes())
 PY
-patch --directory=desktop/pcmanfm-qt-2.4.1 -p1 --fuzz=0 < packaging/greyward-files/pcmanfm-desktop-only.patch
-patch --directory=desktop/pcmanfm-qt-2.4.1 -p1 --fuzz=0 < packaging/greyward-files/pcmanfm-multi-output.patch
-patch --directory=desktop/pcmanfm-qt-2.4.1 -p1 --fuzz=0 < packaging/greyward-files/pcmanfm-strata-routing.patch
-patch --directory=desktop/pcmanfm-qt-2.4.1 -p1 --fuzz=0 < packaging/greyward-files/pcmanfm-scan-properties.patch
-patch --directory=desktop/pcmanfm-qt-2.4.1 -p1 --fuzz=0 < packaging/greyward-files/pcmanfm-lifecycle.patch
-patch --directory=desktop/pcmanfm-qt-2.4.1 -p1 --fuzz=0 < packaging/greyward-files/pcmanfm-no-automount.patch
-cp environment/session/desktop/output-layout.h desktop/pcmanfm-qt-2.4.1/pcmanfm/greyward-output-layout.h
+patch --directory=desktop/pcmanfm-qt-2.5.0 -p1 --fuzz=0 < packaging/greyward-files/pcmanfm-desktop-only.patch
+patch --directory=desktop/pcmanfm-qt-2.5.0 -p1 --fuzz=0 < packaging/greyward-files/pcmanfm-multi-output.patch
+patch --directory=desktop/pcmanfm-qt-2.5.0 -p1 --fuzz=0 < packaging/greyward-files/pcmanfm-strata-routing.patch
+patch --directory=desktop/pcmanfm-qt-2.5.0 -p1 --fuzz=0 < packaging/greyward-files/pcmanfm-scan-properties.patch
+patch --directory=desktop/pcmanfm-qt-2.5.0 -p1 --fuzz=0 < packaging/greyward-files/pcmanfm-lifecycle.patch
+patch --directory=desktop/pcmanfm-qt-2.5.0 -p1 --fuzz=0 < packaging/greyward-files/pcmanfm-no-automount.patch
+patch --directory=desktop/pcmanfm-qt-2.5.0 -p1 --fuzz=0 < packaging/greyward-files/pcmanfm-folder-art.patch
+cp environment/session/desktop/output-layout.h desktop/pcmanfm-qt-2.5.0/pcmanfm/greyward-output-layout.h
 patch --directory=source/%{strata_source_root} -p1 --fuzz=0 < packaging/greyward-files/strata-preview-mode.patch
 patch --directory=source/%{strata_source_root} -p1 --fuzz=0 < packaging/greyward-files/strata-native-icons.patch
 patch --directory=source/%{strata_source_root} -p1 --fuzz=0 < packaging/greyward-files/strata-scan-properties.patch
 patch --directory=source/%{strata_source_root} -p1 --fuzz=0 < packaging/greyward-files/strata-window-controls.patch
 patch --directory=source/%{strata_source_root} -p1 --fuzz=0 < packaging/greyward-files/strata-protected-folders.patch
+patch --directory=source/%{strata_source_root} -p1 --fuzz=0 < packaging/greyward-files/strata-workspace.patch
+patch --directory=source/%{strata_source_root} -p1 --fuzz=0 < packaging/greyward-files/strata-folder-art.patch
+patch --directory=source/%{strata_source_root} -p1 --fuzz=0 < packaging/greyward-files/strata-frost.patch
 
 %build
 export CARGO_HOME="$PWD/cargo-home"
@@ -137,7 +129,7 @@ export PKG_CONFIG=/usr/bin/pkgconf
 export RUSTFLAGS="${RUSTFLAGS:-} -C debuginfo=0"
 export CARGO_PROFILE_RELEASE_LTO=thin
 export STRATA_RELEASE_TAG=v%{version}
-export STRATA_BUILD_COMMIT=%{strata_source_commit}+greyward-files16
+export STRATA_BUILD_COMMIT=%{strata_source_commit}+greyward-files1
 export STRATA_UPDATER=disabled
 export STRATA_INTEGRATIONS=package
 python3 tools/generate-file-icons.py --catalog branding/source/greyward-icon-family.json --upstream source/%{strata_source_root} --destination icons-build
@@ -145,21 +137,50 @@ python3 tools/generate-file-icons.py --catalog branding/source/greyward-icon-fam
 # Keep toolbar/action glyphs on upstream's theme-aware paths.
 icons=source/%{strata_source_root}/crates/strata-kit/icons/greyward
 install -d "$icons"
-install -m 0644 "$icons/strata-folder-protected.svg" "$icons/../lucide-extra/"
+# Rune's restricted vector compiler rejects SVG title elements. Strip only
+# those metadata lines from the private build copies. Preserve the theme SVGs.
+folder_icon() {
+    dest="$icons/strata-folder-$3.svg"
+    sed '/^[[:space:]]*<title>[^<]*<\/title>[[:space:]]*$/d' \
+        "icons-build/theme/Greyward/$1/places/folder-$2.svg" > "$dest"
+    install -m 0644 "$dest" "$icons/../lucide-extra/"
+}
+folder_icon scalable denied denied
+for state in locked unlocked; do
+    key=$state
+    if [ "$state" = locked ]; then key=protected; fi
+    folder_icon scalable "$state" "$key"
+    folder_icon 24x24 "$state" "$key-small"
+    folder_icon 16x16 "$state" "$key-tiny"
+done
+# Additional desktop MIME families without a matching upstream object glyph.
+# Use the theme vectors directly, never the default application icons.
+# Named Office MIME icons override generic theme lookups in shared-mime-info.
+# Copy only the original document SVGs. Never substitute application artwork.
+for app in writer sheets slides pdf; do
+    target="strata-greyward-$app-document.svg"
+    install -m 0644 "branding/source/greyward-$app-document.svg" "$icons/$target"
+    install -m 0644 "$icons/$target" "$icons/../lucide-extra/"
+done
+for mime in x-office-document application-x-desktop application-x-executable application-x-rpm application-octet-stream application-pgp-keys; do
+    key=$(echo "$mime" | tr . -)
+    install -m 0644 "icons-build/theme/Greyward/scalable/mimetypes/$mime.svg" "$icons/strata-mime-$key.svg"
+    install -m 0644 "$icons/strata-mime-$key.svg" "$icons/../lucide-extra/"
+done
 install -C -m 0644 icons-build/strata/icons/catppuccin/*.svg "$icons/"
 for glyph in folder folder-open folder-archive folder-input folder-output folder-plus file-text file-code file-terminal file-spreadsheet file-archive file-type image audio-lines video presentation; do
     install -C -m 0644 "icons-build/strata/icons/scalable/actions/strata-$glyph.svg" "$icons/"
 done
-(cd source/%{strata_source_root} && cargo build --release --frozen --offline --jobs 2)
+(cd source/%{strata_source_root} && cargo build --release --frozen --offline --jobs "${CARGO_BUILD_JOBS:-2}")
 cmake -S environment/session/desktop/style -B style-build -DCMAKE_BUILD_TYPE=Release
-cmake --build style-build --parallel 2
+cmake --build style-build --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-2}"
 # Match Fedora's PIE executable contract even in a minimal builder. Preserve
 # supplied distribution linker hardening; non-PIE Qt signal pointers can differ.
-cmake -S desktop/pcmanfm-qt-2.4.1 -B desktop-build \
+cmake -S desktop/pcmanfm-qt-2.5.0 -B desktop-build \
   -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
   -DCMAKE_EXE_LINKER_FLAGS="${LDFLAGS:-} -pie" \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib64
-cmake --build desktop-build --parallel 2
+cmake --build desktop-build --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-2}"
 
 %install
 binary=binary/strata-%{version}-x86_64-unknown-linux-gnu
@@ -195,11 +216,13 @@ install -Dm0644 packaging/greyward-files/source.json %{buildroot}/usr/share/grey
 mkdir -p %{buildroot}%{_licensedir}/%{name}
 cp "$binary/LICENSE" "$binary/THIRD_PARTY_LICENSES.md" "$binary/UnRAR.txt" %{buildroot}%{_licensedir}/%{name}/
 cp -a source/%{strata_source_root}/data/licenses %{buildroot}%{_licensedir}/%{name}/upstream
+install -m0644 source/%{strata_source_root}/vendor/rune/assets/Inter-LICENSE.txt %{buildroot}%{_licensedir}/%{name}/Inter-LICENSE.txt
 install -m0644 branding/LICENSE %{buildroot}%{_licensedir}/%{name}/GREYWARD-Branding-NOTICE
-install -m0644 desktop/pcmanfm-qt-2.4.1/LICENSE %{buildroot}%{_licensedir}/%{name}/PCManFM-LICENSE
+install -m0644 desktop/pcmanfm-qt-2.5.0/LICENSE %{buildroot}%{_licensedir}/%{name}/PCManFM-LICENSE
 cp -a icons-build/LICENSES %{buildroot}%{_licensedir}/%{name}/icon-family
 
 %check
+grep -Fxq 'sidebar_show_system_mounts = true' %{buildroot}/usr/share/greyward/files/strata-settings.toml
 GREYWARD_FILES_PACKAGE_ROOT="%{buildroot}" python3 tests/test_files_launchers.py
 g++ -std=c++17 -Wall -Wextra -Werror tests/test_desktop_output_layout.cpp $(pkg-config --cflags --libs Qt6Core) -o desktop-output-layout-test
 ./desktop-output-layout-test
@@ -211,10 +234,10 @@ export PKG_CONFIG=/usr/bin/pkgconf
 export RUSTFLAGS="${RUSTFLAGS:-} -C debuginfo=0"
 export CARGO_PROFILE_RELEASE_LTO=thin
 export STRATA_RELEASE_TAG=v%{version}
-export STRATA_BUILD_COMMIT=%{strata_source_commit}+greyward-files16
+export STRATA_BUILD_COMMIT=%{strata_source_commit}+greyward-files1
 export STRATA_UPDATER=disabled
 export STRATA_INTEGRATIONS=package
-(cd source/%{strata_source_root} && cargo test --release --frozen --offline --jobs 2 -p strata-kit --lib -- icons::lucide)
+(cd source/%{strata_source_root} && cargo test --release --frozen --offline --jobs "${CARGO_BUILD_JOBS:-2}" -p strata-kit --lib -- icons::lucide fonts::tests)
 python3 - <<'PY'
 import pathlib,hashlib,os
 source=pathlib.Path(os.environ['CARGO_TARGET_DIR'])/'release/strata'
@@ -246,6 +269,47 @@ PY
 %license %{_licensedir}/%{name}
 
 %changelog
+* Thu Dec 31 2026 MANTIS SYSTEMS - 1.5.1-10
+- Use the common control artwork, remove the extra outline and match inactive colours.
+
+* Thu Dec 31 2026 MANTIS SYSTEMS - 1.5.1-9
+- Match the round window controls in Security Center and the native terminal.
+
+* Thu Dec 31 2026 MANTIS SYSTEMS - 1.5.1-7
+- Use geometric window actions with independent target spacing in both Strata title bars.
+
+* Wed Dec 30 2026 MANTIS SYSTEMS - 1.5.1-6
+- Share silver folder locks and optical sizes between the native theme and Strata.
+
+* Wed Dec 30 2026 MANTIS SYSTEMS - 1.5.1-5
+- Preserve folder access indicators over saved Strata colors, glyphs and thumbnails.
+
+* Wed Dec 30 2026 MANTIS SYSTEMS - 1.5.1-4
+- Distinguish sealed, accessible and denied folders in Strata and on the desktop.
+
+* Wed Dec 30 2026 MANTIS SYSTEMS - 1.5.1-2
+- Show mounted system drives in Devices on first launch. Keep existing preferences.
+
+* Wed Dec 30 2026 MANTIS SYSTEMS - 1.5.1-1
+- Rebase protected navigation, previews, scan receipts and Graphite on Rune with Vulkan and CPU fallback.
+
+* Wed Dec 30 2026 MANTIS SYSTEMS - 1.3.1-20
+- Match desktop PDF, office document, launcher and package artwork across views.
+- Show the release action in the verified folder prompt and widen default Size.
+
+* Wed Dec 30 2026 MANTIS SYSTEMS - 1.3.1-19
+- Group grid selection and folder actions. Distinguish access denial from protected folders.
+- Localize standard locations and refine list rows, file extensions and image frames.
+
+* Tue Dec 29 2026 MANTIS SYSTEMS - 1.3.1-18
+- Match verified Desktop aliases in the native folder index and order visible names.
+- Suppress the source folder item count while filtering search results.
+
+* Tue Dec 29 2026 MANTIS SYSTEMS - 1.3.1-17
+- Use Inter and unify window controls, navigation, grid and preview hierarchy.
+- Recognize matching application shortcuts without changing launch policy.
+- Derive the Protected Data folder artwork from the shared file icon source.
+
 * Tue Dec 22 2026 MANTIS SYSTEMS - 1.3.1-16
 - Lock a personal folder from the Strata menu through Protected Data.
 

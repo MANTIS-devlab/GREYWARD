@@ -25,13 +25,26 @@ class DesktopPalette(unittest.TestCase):
         self.assertEqual(shell['dark']['surfaceVariant'], '#101214')
         self.assertEqual(shell['dark']['surfaceContainer'], '#16191C')
         self.assertEqual(shell['dark']['matugen_type'], 'scheme-monochrome')
-        self.assertIn(b'--graphite: #171A1D;', generated[ROOT / 'security-center/tauri/frontend/theme-tokens.css'])
+        self.assertIn(b'--graphite: #202329;', generated[ROOT / 'security-center/tauri/frontend/theme-tokens.css'])
         for mode in ('dark', 'light'):
             colors = shell[mode]
             for foreground, background in (('surfaceText', 'surface'), ('surfaceVariantText', 'surfaceVariant'),
                                            ('onPrimary', 'primary'), ('onPrimaryContainer', 'primaryContainer')):
                 low, high = sorted((luminance(colors[foreground]), luminance(colors[background])))
                 self.assertGreaterEqual((high+.05)/(low+.05), 4.5, (mode, foreground, background))
+
+    def test_files_and_center_share_content_and_selection(self):
+        import tomllib
+        roles = palette.load()['dark']
+        generated = palette.outputs(palette.load())
+        files = tomllib.loads(generated[ROOT / 'environment/session/desktop/obsidian.toml'].decode())
+        center = generated[ROOT / 'security-center/tauri/frontend/theme-tokens.css'].decode()
+        for key, role in (('background', 'canvas'), ('surface', 'surface'),
+                          ('highlight', 'highest'), ('accent', 'accent')):
+            self.assertEqual(files[key], roles[role])
+            self.assertIn(palette.rgb(roles[role]), center)
+        for key in ('text', 'muted', 'dim_text'):
+            self.assertGreaterEqual((luminance(files[key])+.05)/(luminance(files['highlight'])+.05), 4.5)
 
     def test_dashboard_status_text_remains_readable_on_its_tinted_surface(self):
         for mode in ('dark', 'light'):

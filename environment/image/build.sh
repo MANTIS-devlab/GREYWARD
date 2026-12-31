@@ -254,8 +254,9 @@ for required in \
   "$production/crypto-policy/GREYWARD.pmod" \
   "$production/desktop-entry-overrides/rygel-preferences.desktop" \
   "$production/desktop-entry-overrides/com.raggesilver.BlackBox.desktop" \
-  "$production/blackbox/gtk.css" \
+  "$production/blackbox/gtk.css" "$production/blackbox/gtk3.css" "$production/blackbox/header.css" \
   "$production/blackbox/schemes/greyward-obsidian.json" \
+  "$production/blackbox/schemes/greyward-graphite.json" \
   "$production/blackbox/schemes/dark-pastel.json" \
   "$production/blackbox/schemes/paraiso-dark.json" \
   "$production/blackbox/schemes/seti.json" \
@@ -296,7 +297,8 @@ for required in \
   "$session/dankmaterialshell/plugins/greywardSoftware/SoftwareWidget.qml" \
   "$session" "$session/labwc" "$session/dankmaterialshell" "$flatpak" \
   "$branding" "$branding/source/greyward-terminal.svg" \
-  "$branding/wallpaper/greyward-wallpaper-black-art-4k.jpg" "$production/dconf" "$kickstart"; do
+  "$branding/wallpaper/greyward-wallpaper-black-art-4k.jpg" "$branding/wallpaper/greyward-wallpaper-2109-4k.jpg" \
+  "$production/dconf" "$kickstart"; do
   test -e "$required" || { echo "Missing production input: $required" >&2; exit 1; }
 done
 
@@ -580,7 +582,7 @@ cp -a "$production/desktop-entry-overrides/rygel-preferences.desktop" \
 cp -a "$production/desktop-entry-overrides/com.raggesilver.BlackBox.desktop" \
   "$output/desktop-entry-overrides/"
 mkdir -p "$output/blackbox/schemes"
-cp "$production/blackbox/gtk.css" "$output/blackbox/"
+cp "$production/blackbox/gtk.css" "$production/blackbox/gtk3.css" "$production/blackbox/header.css" "$output/blackbox/"
 cp -a "$production/blackbox/schemes/"*.json "$output/blackbox/schemes/"
 mkdir -p "$output/zsh"
 cp -a "$production/zsh/sources.env" "$production/zsh/zshrc" "$production/zsh/p10k.zsh" \

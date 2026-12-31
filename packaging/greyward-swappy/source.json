@@ -1,12 +1,12 @@
 {
   "schema": "greyward.swappy-source/v1",
-  "version": "1.5.1",
-  "fedoraSource": "https://kojipkgs.fedoraproject.org/packages/swappy/1.5.1/8.fc44/src/swappy-1.5.1-8.fc44.src.rpm",
-  "signingKey": "6A6B35DBE9442683.gpg",
+  "version": "1.9.0",
+  "signingKey": "CDB9D2788FEC3110.gpg",
   "inputs": {
-    "swappy-1.5.1.tar.gz": "47886ad52d81980da3fd6cd401d985a8a6fb0a28bfa687d3b40d39d7f9349147",
-    "swappy-1.5.1.tar.gz.sig": "50923e268396263f08209ba4560830402a39a13517141952bb17c35712c87ec3",
-    "6A6B35DBE9442683.gpg": "63f113ff3b99222bf032ba762d08c2bd4ab1cfa50aefc0acb77360536175c2a5"
+    "swappy-1.9.0.tar.gz": "8eca4215e4d0caa2a77509990f6b9322cb11c500ed195c1ca9afcb830c23cf40",
+    "swappy-1.9.0.tar.gz.sig": "4f5e4925e666e57834a6d16582eec176a37c0bb1b3f0a728a240652112d3cf97",
+    "CDB9D2788FEC3110.gpg": "4bdf5b5d763aa93a682d5594e76b018df55c00ef18abf00be51843bb1867a66e"
   },
-  "patchSha256": "502ac78befd0665d236dcbbc96dc6ff7b0d8ab75641e12621e7658ea1478e120"
+  "patchSha256": "d386a87d27364962ad90431dd4527ca790f3a5894d30d7da7e232563bdad8c7e",
+  "fingerprint": "D3467EB833782222B100C129CDB9D2788FEC3110"
 }

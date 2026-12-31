@@ -1,163 +1,257 @@
+--- a/include/swappy.h
++++ b/include/swappy.h
+@@ -24,6 +24,7 @@
+   SWAPPY_PAINT_MODE_ELLIPSE,   /* Ellipse shapes */
+   SWAPPY_PAINT_MODE_ARROW,     /* Arrow shapes */
+   SWAPPY_PAINT_MODE_BLUR,      /* Blur mode */
++  SWAPPY_PAINT_MODE_REDACT,
+   SWAPPY_PAINT_MODE_CROP,      /* Crop mode */
+ };
+ 
+@@ -141,6 +142,7 @@
+   GtkBox *painting_box;
+   GtkRadioButton *brush;
+   GtkRadioButton *text;
++  GtkRadioButton *redact;
+   GtkRadioButton *rectangle;
+   GtkRadioButton *ellipse;
+   GtkRadioButton *arrow;
+--- a/include/application.h
++++ b/include/application.h
+@@ -30,6 +30,7 @@
+ 
+ void brush_clicked_handler(GtkWidget *widget, struct swappy_state *state);
+ void text_clicked_handler(GtkWidget *widget, struct swappy_state *state);
++void redact_clicked_handler(GtkWidget *widget, struct swappy_state *state);
+ void rectangle_clicked_handler(GtkWidget *widget, struct swappy_state *state);
+ void ellipse_clicked_handler(GtkWidget *widget, struct swappy_state *state);
+ void arrow_clicked_handler(GtkWidget *widget, struct swappy_state *state);
+--- a/src/application.c
++++ b/src/application.c
+@@ -398,6 +398,11 @@
+   switch_mode_to_text(state);
+ }
+ 
++void redact_clicked_handler(GtkWidget *widget, struct swappy_state *state) {
++  state->mode = SWAPPY_PAINT_MODE_REDACT;
++  gtk_widget_set_sensitive(GTK_WIDGET(state->ui->fill_shape), false);
++}
++
+ void rectangle_clicked_handler(GtkWidget *widget, struct swappy_state *state) {
+   switch_mode_to_rectangle(state);
+ }
+@@ -481,6 +486,7 @@
+ 
+   switch (state->temp_paint->type) {
+     case SWAPPY_PAINT_MODE_ELLIPSE:
++    case SWAPPY_PAINT_MODE_REDACT:
+     case SWAPPY_PAINT_MODE_RECTANGLE:
+       paint_update_temporary_shape(state, state->temp_paint->content.shape.to.x,
+                                    state->temp_paint->content.shape.to.y,
+@@ -532,6 +538,7 @@
+     case GDK_KEY_o:
+     case GDK_KEY_a:
+     case GDK_KEY_d:
++    case GDK_KEY_m:
+     case GDK_KEY_c:
+       return TRUE;
+     default:
+@@ -638,6 +645,9 @@
+         switch_mode_to_arrow(state);
+         gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(state->ui->arrow), true);
+         break;
++      case GDK_KEY_m:
++        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(state->ui->redact), true);
++        break;
+       case GDK_KEY_d:
+         switch_mode_to_blur(state);
+         gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(state->ui->blur), true);
+@@ -772,6 +782,7 @@
+     switch (state->mode) {
+       case SWAPPY_PAINT_MODE_BLUR:
+       case SWAPPY_PAINT_MODE_BRUSH:
++      case SWAPPY_PAINT_MODE_REDACT:
+       case SWAPPY_PAINT_MODE_RECTANGLE:
+       case SWAPPY_PAINT_MODE_ELLIPSE:
+       case SWAPPY_PAINT_MODE_ARROW:
+@@ -805,6 +816,7 @@
+   switch (state->mode) {
+     case SWAPPY_PAINT_MODE_BLUR:
+     case SWAPPY_PAINT_MODE_BRUSH:
++    case SWAPPY_PAINT_MODE_REDACT:
+     case SWAPPY_PAINT_MODE_RECTANGLE:
+     case SWAPPY_PAINT_MODE_ELLIPSE:
+     case SWAPPY_PAINT_MODE_ARROW:
+@@ -835,6 +847,7 @@
+   switch (state->mode) {
+     case SWAPPY_PAINT_MODE_BLUR:
+     case SWAPPY_PAINT_MODE_BRUSH:
++    case SWAPPY_PAINT_MODE_REDACT:
+     case SWAPPY_PAINT_MODE_RECTANGLE:
+     case SWAPPY_PAINT_MODE_ELLIPSE:
+     case SWAPPY_PAINT_MODE_ARROW:
+@@ -1041,6 +1054,12 @@
+       GTK_WINDOW(gtk_builder_get_object(builder, "paint-window"));
+   GtkHeaderBar *header_bar =
+       GTK_HEADER_BAR(gtk_builder_get_object(builder, "header-bar"));
++  gtk_window_set_icon_name(window, "greyward-screenshot");
++  gboolean fr = g_str_has_prefix(g_get_language_names()[0], "fr");
++  gtk_header_bar_set_title(header_bar, fr ? "Capture d’écran" : "Screenshot Editor");
++  GtkWidget *mask = GTK_WIDGET(gtk_builder_get_object(builder, "redact"));
++  gtk_button_set_label(GTK_BUTTON(mask), fr ? "Masquer" : "Redact");
++  gtk_widget_set_tooltip_text(mask, fr ? "Masquer avec un aplat opaque (M)" : "Cover with an opaque rectangle (M)");
+   GtkIMContext *im_context = gtk_im_multicontext_new();
+   gtk_im_context_set_client_window(im_context,
+                                    gtk_widget_get_window(GTK_WIDGET(window)));
+@@ -1120,6 +1139,7 @@
+ 
+   state->ui->brush = brush;
+   state->ui->text = text;
++  state->ui->redact = GTK_RADIO_BUTTON(gtk_builder_get_object(builder, "redact"));
+   state->ui->rectangle = rectangle;
+   state->ui->ellipse = ellipse;
+   state->ui->arrow = arrow;
+@@ -1165,6 +1185,10 @@
+       break;
+     case SWAPPY_PAINT_MODE_TEXT:
+       gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(state->ui->text), true);
++      gtk_widget_set_sensitive(GTK_WIDGET(state->ui->fill_shape), false);
++      break;
++    case SWAPPY_PAINT_MODE_REDACT:
++      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(state->ui->redact), true);
+       gtk_widget_set_sensitive(GTK_WIDGET(state->ui->fill_shape), false);
+       break;
+     case SWAPPY_PAINT_MODE_RECTANGLE:
+--- a/src/render.c
++++ b/src/render.c
+@@ -365,6 +365,15 @@
+   cairo_set_source_rgba(cr, shape.r, shape.g, shape.b, shape.a);
+   cairo_set_line_width(cr, shape.w);
+ 
++  if (shape.type == SWAPPY_PAINT_MODE_REDACT) {
++    // Shared by the preview, clipboard and file exports. Cover edge pixels too.
++    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
++    cairo_set_antialias(cr, CAIRO_ANTIALIAS_NONE);
++    cairo_set_source_rgb(cr, 0.075, 0.086, 0.098);
++    cairo_rectangle(cr, floor(x), floor(y), ceil(x + w) - floor(x), ceil(y + h) - floor(y));
++    cairo_fill(cr);
++    return;
++  }
+   cairo_rectangle(cr, x, y, w, h);
+   cairo_close_path(cr);
+ 
+@@ -384,6 +393,7 @@
+ static void render_shape(cairo_t *cr, struct swappy_paint_shape shape) {
+   cairo_save(cr);
+   switch (shape.type) {
++    case SWAPPY_PAINT_MODE_REDACT:
+     case SWAPPY_PAINT_MODE_RECTANGLE:
+       render_shape_rectangle(cr, shape);
+       break;
+@@ -532,6 +542,7 @@
+     case SWAPPY_PAINT_MODE_BRUSH:
+       render_brush(cr, paint->content.brush);
+       break;
++    case SWAPPY_PAINT_MODE_REDACT:
+     case SWAPPY_PAINT_MODE_RECTANGLE:
+     case SWAPPY_PAINT_MODE_ELLIPSE:
+     case SWAPPY_PAINT_MODE_ARROW:
+--- a/src/paint.c
++++ b/src/paint.c
+@@ -113,6 +113,7 @@
+ 
+       paint->content.brush.points = g_list_prepend(NULL, point);
+       break;
++    case SWAPPY_PAINT_MODE_REDACT:
+     case SWAPPY_PAINT_MODE_RECTANGLE:
+     case SWAPPY_PAINT_MODE_ELLIPSE:
+     case SWAPPY_PAINT_MODE_ARROW:
+@@ -192,6 +193,7 @@
+ 
+       paint->content.brush.points = g_list_prepend(points, point);
+       break;
++    case SWAPPY_PAINT_MODE_REDACT:
+     case SWAPPY_PAINT_MODE_RECTANGLE:
+     case SWAPPY_PAINT_MODE_ELLIPSE:
+       paint->can_draw = true;  // all set
+--- a/src/main.c
++++ b/src/main.c
+@@ -6,6 +6,9 @@
+ #include "config.h"
+ 
+ int main(int argc, char *argv[]) {
++  g_setenv("GTK_THEME", "Adwaita:dark", TRUE);
++  g_setenv("GIO_USE_VFS", "local", TRUE);
++  g_setenv("GIO_USE_VOLUME_MONITOR", "unix", TRUE);
+   struct swappy_state state = {0};
+   int status;
+ 
 --- a/res/swappy.glade
 +++ b/res/swappy.glade
-@@ -60,7 +60,7 @@
+@@ -65,7 +65,7 @@
    <object class="GtkApplicationWindow" id="paint-window">
-     <property name="visible">True</property>
+     <property name="visible">False</property>
      <property name="can_focus">False</property>
 -    <property name="resizable">False</property>
 +    <property name="resizable">True</property>
      <property name="window_position">center</property>
      <property name="show_menubar">False</property>
      <signal name="delete-event" handler="window_delete_handler" swapped="no"/>
-@@ -654,6 +654,8 @@
+@@ -178,6 +178,18 @@
+                         <property name="position">6</property>
+                       </packing>
+                     </child>
++                    <child>
++                      <object class="GtkLabel">
++                        <property name="visible">True</property>
++                        <property name="can_focus">False</property>
++                        <property name="label" translatable="no">M</property>
++                      </object>
++                      <packing>
++                        <property name="expand">False</property>
++                        <property name="fill">True</property>
++                        <property name="position">7</property>
++                      </packing>
++                    </child>
+                   </object>
+                   <packing>
+                     <property name="expand">False</property>
+@@ -223,6 +235,17 @@
+                         <property name="fill">True</property>
+                         <property name="position">1</property>
+                       </packing>
++                    </child>
++                    <child>
++                      <object class="GtkRadioButton" id="redact">
++                        <property name="name">greyward-redact</property>
++                        <property name="label">Redact</property>
++                        <property name="visible">True</property>
++                        <property name="can_focus">True</property>
++                        <property name="draw_indicator">False</property>
++                        <property name="group">brush</property>
++                        <signal name="clicked" handler="redact_clicked_handler" swapped="no"/>
++                      </object>
+                     </child>
+                     <child>
+                       <object class="GtkRadioButton" id="rectangle">
+@@ -775,6 +798,8 @@
      </child>
      <child type="titlebar">
-       <object class="GtkHeaderBar">
+       <object class="GtkHeaderBar" id="header-bar">
 +        <property name="show_close_button">True</property>
 +        <property name="decoration_layout">menu:minimize,maximize,close</property>
          <property name="visible">True</property>
          <property name="can_focus">False</property>
          <property name="spacing">10</property>
---- a/src/application.c
-+++ b/src/application.c
-@@ -740,6 +740,8 @@
-   GtkWindow *window =
-       GTK_WINDOW(gtk_builder_get_object(builder, "paint-window"));
- 
-+  gtk_window_set_icon_name(window, "greyward-screenshot");
-+  g_object_set(gtk_settings_get_default(), "gtk-application-prefer-dark-theme", TRUE, NULL);
-   g_signal_connect(window, "destroy", G_CALLBACK(on_destroy), state);
- 
-   state->ui->panel_toggle_button =
-@@ -802,6 +804,10 @@
-   action_toggle_painting_panel(state, &state->config->show_panel);
- 
-+  GtkRequisition natural;
-+  gtk_widget_get_preferred_size(GTK_WIDGET(window), NULL, &natural);
-+  gtk_window_resize(window, natural.width, natural.height);
-+
-   g_object_unref(G_OBJECT(builder));
- 
-   return true;
+--- a/res/style/swappy.css
++++ b/res/style/swappy.css
+@@ -27,3 +27,9 @@
+ .color-box .color-blue image {
+   background-color: rgb(0, 0, 255);
  }
---- a/src/main.c
-+++ b/src/main.c
-@@ -5,5 +5,10 @@
- 
- int main(int argc, char *argv[]) {
-+  // Native GTK dark variant, scoped to this editor process only.
-+  g_setenv("GTK_THEME", "Adwaita:dark", TRUE);
-+  g_setenv("GIO_USE_VFS", "local", TRUE);
-+  g_setenv("GIO_USE_VOLUME_MONITOR", "unix", TRUE);
 +
-   struct swappy_state state = {0};
-   int status;
- 
---- a/src/application.c
-+++ b/src/application.c
-@@ -307,9 +307,94 @@
- }
- 
- void save_clicked_handler(GtkWidget *widget, struct swappy_state *state) {
--  // Commit a potential paint (e.g. text being written)
-+  // Keep pending annotations, including the text currently being entered.
-   commit_state(state);
--  save_state_to_file_or_folder(state, NULL);
-+  GtkWindow *window = state->ui->window;
-+  GtkWidget *dialog = gtk_file_chooser_dialog_new(
-+      "Save Screenshot", window, GTK_FILE_CHOOSER_ACTION_SAVE,
-+      "_Cancel", GTK_RESPONSE_CANCEL, "_Save", GTK_RESPONSE_ACCEPT, NULL);
-+  GtkFileChooser *chooser = GTK_FILE_CHOOSER(dialog);
-+  gtk_file_chooser_set_local_only(chooser, TRUE);
-+  gtk_file_chooser_set_do_overwrite_confirmation(chooser, TRUE);
-+  GtkFileFilter *filter = gtk_file_filter_new();
-+  gtk_file_filter_set_name(filter, "PNG image");
-+  gtk_file_filter_add_mime_type(filter, "image/png");
-+  gtk_file_chooser_add_filter(chooser, filter);
-+
-+  const char *last = g_object_get_data(G_OBJECT(window), "greyward-saved-path");
-+  if (last) {
-+    gtk_file_chooser_set_filename(chooser, last);
-+  } else {
-+    // Preserve an explicitly configured save directory. Otherwise keep an
-+    // edited capture beside its source rather than silently on the Desktop.
-+    GKeyFile *preferences = g_key_file_new();
-+    gboolean configured = state->config->config_file &&
-+        g_key_file_load_from_file(preferences, state->config->config_file,
-+                                 G_KEY_FILE_NONE, NULL) &&
-+        g_key_file_has_key(preferences, "Default", "save_dir", NULL);
-+    gchar *folder = !configured && state->file_str &&
-+        g_path_is_absolute(state->file_str)
-+        ? g_path_get_dirname(state->file_str)
-+        : g_strdup(state->config->save_dir);
-+    gtk_file_chooser_set_current_folder(chooser, folder);
-+    g_free(folder);
-+    g_key_file_unref(preferences);
-+    gchar *base = state->file_str && strcmp(state->file_str, "-")
-+        ? g_path_get_basename(state->file_str) : g_strdup("Screenshot");
-+    gchar *extension = strrchr(base, '.');
-+    if (extension && extension != base) *extension = '\0';
-+    gchar *name = g_strdup_printf("%s-edited.png", base);
-+    gtk_file_chooser_set_current_name(chooser, name);
-+    g_free(name);
-+    g_free(base);
-+  }
-+
-+  gchar *filename = NULL;
-+  if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT)
-+    filename = gtk_file_chooser_get_filename(chooser);
-+  gtk_widget_destroy(dialog);
-+  if (!filename) return;
-+
-+  GError *error = NULL;
-+  GdkPixbuf *pixbuf = pixbuf_get_from_state(state);
-+  gchar *png = NULL;
-+  gsize length = 0;
-+  gboolean saved = pixbuf && gdk_pixbuf_save_to_buffer(
-+      pixbuf, &png, &length, "png", &error, NULL);
-+  if (saved) {
-+    GFile *target = g_file_new_for_path(filename);
-+    saved = g_file_replace_contents(target, png, length, NULL, FALSE,
-+        G_FILE_CREATE_PRIVATE | G_FILE_CREATE_REPLACE_DESTINATION,
-+        NULL, NULL, &error);
-+    g_object_unref(target);
-+  }
-+  g_free(png);
-+  if (pixbuf) g_object_unref(pixbuf);
-+
-+  if (!saved) {
-+    GtkWidget *failure = gtk_message_dialog_new(window, GTK_DIALOG_MODAL,
-+        GTK_MESSAGE_ERROR, GTK_BUTTONS_CLOSE, "Screenshot could not be saved");
-+    gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(failure),
-+        "%s", error ? error->message : "The image is unavailable. Try saving again.");
-+    gtk_dialog_run(GTK_DIALOG(failure));
-+    gtk_widget_destroy(failure);
-+    g_clear_error(&error);
-+  } else {
-+    g_object_set_data_full(G_OBJECT(window), "greyward-saved-path",
-+                          g_strdup(filename), g_free);
-+    gchar *base = g_filename_display_basename(filename);
-+    gchar *status = g_strdup_printf("Saved: %s", base);
-+    GtkWidget *header = gtk_window_get_titlebar(window);
-+    if (GTK_IS_HEADER_BAR(header)) {
-+      gtk_header_bar_set_title(GTK_HEADER_BAR(header), "Screenshot Editor");
-+      gtk_header_bar_set_subtitle(GTK_HEADER_BAR(header), status);
-+    }
-+    if (widget) gtk_widget_set_tooltip_text(widget, filename);
-+    g_free(status);
-+    g_free(base);
-+    if (state->config->early_exit) gtk_main_quit();
-+  }
-+  g_free(filename);
- }
- 
- void clear_clicked_handler(GtkWidget *widget, struct swappy_state *state) {
-@@ -351,7 +436,7 @@
-         clipboard_copy_drawing_area_to_selection(state);
-         break;
-       case GDK_KEY_s:
--        save_state_to_file_or_folder(state, NULL);
-+        save_clicked_handler(NULL, state);
-         break;
-       case GDK_KEY_b:
-         action_toggle_painting_panel(state, NULL);
++headerbar { background-image: none; background-color: #24282e; color: #eef1f4; }
++.drawing { background-color: #1c2024; }
++.drawing .text-button { border-radius: 5px; }
++.drawing .text-button:checked { background-image: none; background-color: #425260; color: #ffffff; }
++#greyward-redact { font: 600 13px "Inter", sans-serif; padding: 4px 8px; }

@@ -13,7 +13,7 @@ from pathlib import Path
 from github import GitHub
 from model import UTC, SLUGS, MAX_ARTIFACT_BYTES, timestamp
 from release import STATE, encode, load_state, upload
-from seal import digest, validate_candidate
+from seal import digest, validate_candidate, validate_evidence
 
 
 def expected_files(lock, slug):
@@ -29,15 +29,14 @@ def validate_transfer(repo, incoming, candidate, slug):
     files = list(incoming.iterdir())
     if {p.name for p in files} != expected_files(lock, slug) or any(not p.is_file() or p.is_symlink() for p in files):
         raise ValueError('Build output must be exactly the regular expected five files')
-    # Avoid exceeding the free Actions artifact allowance even as sources grow.
-    if sum(p.stat().st_size for p in files) > MAX_ARTIFACT_BYTES:
-        raise ValueError('One-app artifact exceeds the reviewed free-storage budget')
-    engine = json.loads((incoming / (slug + '-engine.json')).read_text())
-    gui = json.loads((incoming / (slug + '-gui.json')).read_text())
-    if set(engine) != {slug} or not engine[slug] or any(v is not True for v in engine[slug].values()):
-        raise ValueError('Engine did not pass')
-    if gui.get('private_x11_startup') is not True or gui.get('no_tcp_udp_listener') is not True:
-        raise ValueError('GUI/listener check did not pass')
+    # One app is staged at a time, leaving room for the small candidate artifact.
+    size = sum(p.stat().st_size for p in files)
+    if size > MAX_ARTIFACT_BYTES:
+        raise ValueError(f'{slug} artifact requires {size} bytes, above the {MAX_ARTIFACT_BYTES}-byte budget')
+    print(f'{slug} artifact uses {size} of {MAX_ARTIFACT_BYTES} available bytes', flush=True)
+    app = next(a for a in lock['applications'] if a['slug'] == slug)
+    for kind in ('engine', 'gui'):
+        validate_evidence(app, kind, json.loads((incoming / f'{slug}-{kind}.json').read_text()))
     return lock, files
 
 

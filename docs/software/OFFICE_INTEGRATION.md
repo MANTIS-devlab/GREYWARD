@@ -1,6 +1,12 @@
 # GREYWARD Office integration
 
-Status: the initial integration was accepted on 25 October 2026. Generation 16
+## Auberon 0.7.0
+
+The [Office source manifest](../../packaging/greyward-office/source.json) pins revision 63 for Writer 0.22.0, Sheets 0.20.0, Slides 0.21.0 and PDF 0.23.2. The [release inventory](../patch-notes/0.7.0-auberon-packages.tsv) records the exact RPM releases. Office updates can subsequently change those versions.
+
+## Historical acceptance
+
+The initial integration was accepted on 25 October 2026. Generation 16
 completed the real GitHub build/sign/public DNF pipeline on 6 November. The
 signed remote channel is active on the reference, whose installed Update Center
 provider detects all four new versions without compatibility holds. Installed

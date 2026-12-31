@@ -1,0 +1,672 @@
+--- a/quickshell/Modules/DBar/Widgets/ControlCenterButton.qml
++++ b/quickshell/Modules/DBar/Widgets/ControlCenterButton.qml
+@@ -476,7 +476,7 @@
+                             root.refreshInteractionRefs();
+                         }
+ 
+-                        DIcon {
++                        GreywardStatusIcon {
+                             id: vIconOnlyItem
+                             anchors.centerIn: parent
+                             visible: !verticalGroupItem.modelData.composite
+@@ -511,7 +511,7 @@
+                             }
+                         }
+ 
+-                        DIcon {
++                        GreywardStatusIcon {
+                             id: audioIconV
+                             visible: verticalGroupItem.modelData.id === "audio"
+                             name: AudioService.sinkVolumeIconName
+@@ -639,7 +639,7 @@
+                             root.refreshInteractionRefs();
+                         }
+ 
+-                        DIcon {
++                        GreywardStatusIcon {
+                             id: iconOnlyItem
+                             anchors.verticalCenter: parent.verticalCenter
+                             anchors.left: parent.left
+@@ -691,7 +691,7 @@
+                                 anchors.verticalCenter: parent.verticalCenter
+                                 spacing: Theme.spacingXXS
+ 
+-                                DIcon {
++                                GreywardStatusIcon {
+                                     id: audioIcon
+                                     name: AudioService.sinkVolumeIconName
+                                     size: root.getControlCenterIconSize()
+--- a/plugins/greywardSecure/SecureWidget.qml
++++ b/plugins/greywardSecure/SecureWidget.qml
+@@ -46,7 +46,7 @@
+     readonly property var primaryItem: items.length ? items[0] : null
+     readonly property var assessment: Status.card("protection", presentation, fresh, provider !== null)
+     readonly property string statusLabel: !displayFresh ? initialized ? qsTr("Unavailable") : qsTr("Connecting") : !fresh ? qsTr("Refreshing security status") : assessment.value
+-    readonly property string statusReason: !displayFresh ? initialized ? qsTr("Current security status cannot be confirmed") : qsTr("Reading security status") : !fresh ? qsTr("The last confirmed status is shown. Actions are paused while GREYWARD refreshes it.") : assessment.detail
++    readonly property string statusReason: !displayFresh ? initialized ? qsTr("Status unavailable. Open Security Center and refresh to check again.") : qsTr("Reading security status") : !fresh ? qsTr("The last confirmed status is shown. Actions are paused while GREYWARD refreshes it.") : assessment.detail
+     readonly property color accent: assessment.signal === "unknown" ? Theme.surfaceVariantText : Palette.color(assessment.signal, Theme.isLightMode)
+     readonly property var liveIcons: {
+         const result = []; const seen = {};
+@@ -55,7 +55,9 @@
+             seen[item.kind] = true;
+             result.push({kind: item.kind, icon: item.icon, title: item.title});
+         }
+-        return result;
++        // Camera and microphone occupancy must remain visible during USB bursts.
++        const sensor = item => Number(item.kind === "camera" || item.kind === "microphone");
++        return result.sort((a, b) => sensor(b) - sensor(a));
+     }
+     readonly property bool hasAttention: fresh && attentionId !== "" && items.some(item => item.id === attentionId)
+     readonly property string attentionLabel: primaryItem?.kind === "usb" ? qsTr("Device approval") : primaryItem?.severity === "CRITICAL" ? qsTr("Threat detected") : qsTr("Review needed")
+@@ -85,9 +87,10 @@
+         Keys.onSpacePressed: root.triggerPopout()
+         Accessible.role: Accessible.Button
+         Accessible.name: root.accessibleSummary
++        Accessible.description: root.statusReason
+         Accessible.onPressAction: root.triggerPopout()
+         Rectangle { anchors.fill: parent; radius: 8; color: "transparent"; border.width: parent.activeFocus ? 2 : 0; border.color: Theme.primary }
+-        Behavior on implicitWidth { NumberAnimation { duration: root.reducedMotion ? 0 : 200; easing.type: Easing.OutCubic } }
++        Behavior on implicitWidth { NumberAnimation { duration: root.reducedMotion ? 0 : 120; easing.type: Easing.OutCubic } }
+         Row {
+             id: statusRow
+             anchors.centerIn: parent; spacing: 4
+@@ -103,7 +106,7 @@
+             }
+             Repeater { model: vertical ? [] : root.liveIcons.slice(0,2); delegate: DIcon { required property var modelData; name: modelData.icon; size: root.iconSize; color: modelData.kind === "camera" || modelData.kind === "microphone" ? Theme.primary : Theme.surfaceText; anchors.verticalCenter: parent.verticalCenter } }
+             Text { visible: !vertical && root.liveIcons.length > 2; text: "+" + (root.liveIcons.length - 2); color: Theme.surfaceText; font.pixelSize: 11; anchors.verticalCenter: parent.verticalCenter }
+-            Text { visible: !vertical && root.hasAttention; width: visible ? 108 : 0; text: root.attentionLabel; color: root.accent; font.family: Theme.fontFamily; font.pixelSize: 12; elide: Text.ElideRight; anchors.verticalCenter: parent.verticalCenter }
++            Text { visible: !vertical && root.hasAttention && root.parentScreen?.width >= 1600; width: visible ? Math.min(144, implicitWidth + 4) : 0; text: root.attentionLabel; color: root.accent; font.family: Theme.fontFamily; font.pixelSize: 12; elide: Text.ElideRight; anchors.verticalCenter: parent.verticalCenter }
+         }
+         Rectangle {
+             visible: root.fresh && root.items.some(item => ["CRITICAL", "ACTION", "WARNING"].includes(item.severity))
+@@ -121,12 +124,9 @@
+             width: root.flyoutWidth - Theme.spacingXL * 2
+             implicitHeight: Math.min(content.implicitHeight + footer.implicitHeight + 54, root.flyoutHeightLimit)
+             height: implicitHeight
+-            radius: 19
+-            gradient: Gradient {
+-                GradientStop { position: 0; color: Qt.tint(Theme.surfaceContainer, Qt.alpha(root.accent, 0.095)) }
+-                GradientStop { position: 0.46; color: Theme.surfaceContainer }
+-            }
+-            border.color: Qt.alpha(root.accent, 0.2)
++            radius: 12
++            color: Theme.surfaceContainer
++            border.color: Theme.outlineVariant
+             SecurityViewport {
+                 id: scroller
+                 anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right
+@@ -138,9 +138,9 @@
+                 }
+                 ColumnLayout {
+                     id: content
+-                    width: scroller.width; spacing: 14
++                    width: scroller.width; spacing: 12
+                     RowLayout {
+-                        Layout.fillWidth: true; spacing: 14
++                        Layout.fillWidth: true; spacing: 12
+                         SecuritySeal { accent: root.accent }
+                         ColumnLayout {
+                             Layout.fillWidth: true; Layout.minimumWidth: 0; spacing: 2
+--- a/plugins/greywardPublicIp/PublicIpWidget.qml
++++ b/plugins/greywardPublicIp/PublicIpWidget.qml
+@@ -29,6 +29,8 @@
+     property double fallbackBackoffUntil: 0
+     property bool requestInFlight: false
+     property int requestGeneration: 0
++    property int routeGeneration: 0
++    property double confirmedAt: 0
+     property int transientRetryCount: 0
+     readonly property string runtimeStateKey: "networkIdentityRuntime"
+     readonly property string instanceToken: Math.random().toString(36).slice(2)
+@@ -38,9 +40,9 @@
+     readonly property string publicDisplay: !stateInitialized ? qsTr("Starting")
+         : !publicLookupEnabled ? qsTr("Off")
+         : publicState === "AVAILABLE" ? publicIp
+-        : publicState === "CHECKING" ? (publicIp !== "" ? publicIp : qsTr("Checking…")) : qsTr("Unavailable")
++        : publicState === "CHECKING" ? qsTr("Checking…") : qsTr("Unavailable")
+     readonly property string localDisplay: localAddress !== "" ? localAddress : qsTr("Unavailable")
+-    readonly property bool hasCountryCode: /^[A-Z]{2}$/.test(countryCode)
++    readonly property bool hasCountryCode: publicState === "AVAILABLE" && /^[A-Z]{2}$/.test(countryCode)
+ 
+     function processCommandId(operation) {
+         const screenName = String(root.parentScreen?.name || "unknown")
+@@ -61,6 +63,10 @@
+             return
+         root.pluginService.setGlobalVar(root.pluginId, root.runtimeStateKey, {
+             owner: root.instanceToken,
++            networkSnapshot: root.networkSnapshot,
++            confirmedAt: root.confirmedAt,
++            primaryBackoffUntil: root.primaryBackoffUntil,
++            fallbackBackoffUntil: root.fallbackBackoffUntil,
+             publicLookupEnabled: root.publicLookupEnabled,
+             publicIp: root.publicIp,
+             localAddress: root.localAddress,
+@@ -73,6 +79,10 @@
+         const state = root.sharedRuntimeState()
+         if (!state)
+             return false
++        root.networkSnapshot = state.networkSnapshot || ""
++        root.confirmedAt = state.confirmedAt || 0
++        root.primaryBackoffUntil = state.primaryBackoffUntil || 0
++        root.fallbackBackoffUntil = state.fallbackBackoffUntil || 0
+         root.publicLookupEnabled = state.publicLookupEnabled === true
+         const publicIp = String(state.publicIp || "").trim()
+         root.publicIp = root.isPublicAddress(publicIp) ? publicIp : ""
+@@ -99,7 +109,14 @@
+         root.runtimeOwner = true
+         if (state) {
+             root.syncRuntimeState()
++            if (root.networkSnapshot !== root.routeSnapshot()
++                    || (root.publicState === "AVAILABLE" && Date.now() - root.confirmedAt >= root.refreshIntervalMs)) {
++                root.networkSnapshot = ""
++                root.scheduleNetworkRefresh()
++                return
++            }
+         } else {
++            root.networkSnapshot = root.routeSnapshot()
+             root.publicIp = ""
+             root.localAddress = ""
+             root.countryCode = ""
+@@ -120,6 +137,7 @@
+         if (!root.runtimeOwner || !root.pluginService || !root.pluginId)
+             return
+         root.runtimeOwner = false
++        root.routeGeneration += 1
+         const state = root.sharedRuntimeState()
+         if (state && state.owner === root.instanceToken)
+             root.pluginService.setGlobalVar(root.pluginId, root.runtimeStateKey,
+@@ -196,6 +214,7 @@
+         if (!identity || !root.isPublicAddress(identity.ip)
+                 || !/^[A-Z]{2}$/.test(identity.countryCode))
+             return false
++        root.confirmedAt = Date.now()
+         root.publicIp = identity.ip
+         root.countryCode = identity.countryCode
+         root.publicState = "AVAILABLE"
+@@ -287,7 +306,6 @@
+         root.requestGeneration += 1
+         const generation = root.requestGeneration
+         root.requestInFlight = true
+-        // Keep last confirmed identity visible while refreshing; never persist it.
+         root.publicState = "CHECKING"
+         root.publishRuntimeState()
+         if (Date.now() < root.primaryBackoffUntil) {
+@@ -320,11 +338,14 @@
+     }
+ 
+     function refreshLocalAddress() {
++        const generation = ++root.routeGeneration
+         // `ip route get` consults the local routing table; it does not send a
+         // packet to the reserved TEST-NET destination used for route selection.
+         Proc.runCommand(root.processCommandId("localRoute"), [
+             "ip", "-json", "route", "get", "192.0.2.1"
+         ], function (stdout, exitCode) {
++            if (!root.runtimeOwner || generation !== root.routeGeneration)
++                return
+             let nextLocal = ""
+             if (exitCode === 0) {
+                 try {
+@@ -343,6 +364,8 @@
+                 return
+             }
+             Proc.runCommand(root.processCommandId("localAddresses"), ["hostname", "-I"], function (fallbackOutput, fallbackExitCode) {
++                if (!root.runtimeOwner || generation !== root.routeGeneration)
++                    return
+                 root.localAddress = fallbackExitCode === 0
+                     ? root.chooseLocalAddress(String(fallbackOutput || "").trim().split(/\s+/)) : ""
+                 root.publishRuntimeState()
+@@ -350,17 +373,40 @@
+         }, 250, undefined, root)
+     }
+ 
++    property string networkSnapshot: ""
++    function routeSnapshot() {
++        const net = DMSNetworkService
++        return JSON.stringify([net.networkAvailable, net.networkStatus, net.primaryConnection,
++            net.ethernetConnectionUuid, net.ethernetIP, net.ethernetInterface, net.ethernetConnected,
++            net.cellularConnectionUuid, net.cellularIP, net.cellularInterface, net.cellularConnected,
++            net.wifiConnectionUuid, net.wifiIP, net.wifiInterface, net.wifiConnected,
++            net.vpnActive.map(v => [v.uuid, v.device, v.state])])
++    }
++
+     function scheduleNetworkRefresh() {
+         if (!root.runtimeOwner)
+             return
++        // connectionChanged is also emitted for signal strength updates.
++        // Leave the confirmed value and in-flight request alone in that case.
++        const signature = root.routeSnapshot()
++        if (signature === networkSnapshot)
++            return
++        networkSnapshot = signature
++        // Invalidate both public and local snapshot before a VPN or route switch.
++        // Old callbacks must never be able to paint the new route.
++        root.localAddress = ""
++        root.publicIp = ""
++        root.countryCode = ""
++        root.publishRuntimeState()
+         root.refreshLocalAddress()
+         if (!root.stateInitialized || !root.publicLookupEnabled)
+             return
+         root.requestGeneration += 1
+         root.requestInFlight = false
+-        // Keep last confirmed identity visible while refreshing; never persist it.
+         root.publicState = "CHECKING"
+         root.publishRuntimeState()
++        initialFetchTimer.stop()
++        transientRetryTimer.stop()
+         networkRefreshTimer.restart()
+     }
+ 
+@@ -463,51 +509,58 @@
+     }
+ 
+     horizontalBarPill: Component {
+-        Row {
+-            spacing: Theme.spacingXS
+-            height: 28
+-
+-            CountryFlag { anchors.verticalCenter: parent.verticalCenter }
+-
+-            StyledText {
+-                text: root.publicDisplay
+-                color: root.publicLookupEnabled ? Theme.widgetTextColor : Theme.surfaceVariantText
+-                font.pixelSize: root.textSize
+-                isMonospace: true
+-                verticalAlignment: Text.AlignVCenter
+-                anchors.verticalCenter: parent.verticalCenter
+-            }
+-
++        Item {
++            implicitWidth: addresses.implicitWidth
++            implicitHeight: addresses.implicitHeight
++            width: implicitWidth
++            height: implicitHeight
++            Accessible.role: Accessible.Button
++            Accessible.name: qsTr("Public IP") + " " + root.publicDisplay + ". " + qsTr("Local IP") + " " + root.localDisplay
++            Accessible.onPressAction: root.triggerPopout()
++            activeFocusOnTab: true
++            Keys.onReturnPressed: root.triggerPopout()
++            Keys.onSpacePressed: root.triggerPopout()
+             Rectangle {
+-                width: 1
+-                height: 16
+-                color: Qt.rgba(Theme.surfaceVariantText.r, Theme.surfaceVariantText.g,
+-                               Theme.surfaceVariantText.b, 0.38)
+-                anchors.verticalCenter: parent.verticalCenter
+-            }
+-
+-            Rectangle {
+-                width: 24
+-                height: 24
+-                radius: 12
+-                color: Qt.rgba(Theme.secondary.r, Theme.secondary.g, Theme.secondary.b, 0.14)
+-                anchors.verticalCenter: parent.verticalCenter
+-
+-                DIcon {
+-                    anchors.centerIn: parent
+-                    name: "lan"
+-                    size: 15
+-                    color: Theme.secondary
++                anchors.fill: parent; anchors.margins: -3
++                visible: parent.activeFocus
++                color: "transparent"; border.width: 2; border.color: Theme.primary; radius: 5
++            }
++            Grid {
++                id: addresses
++                readonly property bool compact: root.widgetThickness >= 27 &&
++                    ((root.parentScreen?.width ?? 1920) < 1540 ||
++                     root.publicDisplay.length + root.localDisplay.length > 33)
++                readonly property real addressSize: compact
++                    ? Math.min(root.textSize, Math.max(12, Math.floor(root.widgetThickness / 2) - 2))
++                    : root.textSize
++                columns: compact ? 2 : 4
++                columnSpacing: compact ? 6 : 8
++                rowSpacing: 0
++                verticalItemAlignment: Grid.AlignVCenter
++                horizontalItemAlignment: Grid.AlignLeft
++                Item {
++                    width: 20; height: 14
++                    CountryFlag { anchors.centerIn: parent }
++                    DIcon { anchors.centerIn: parent; visible: !root.hasCountryCode; name: "public"; color: Theme.surfaceVariantText; size: 15 }
+                 }
+-            }
+-
+-            StyledText {
+-                text: root.localDisplay
+-                color: Theme.widgetTextColor
+-                font.pixelSize: root.textSize
+-                isMonospace: true
+-                verticalAlignment: Text.AlignVCenter
+-                anchors.verticalCenter: parent.verticalCenter
++                StyledText {
++                    text: root.publicDisplay
++                    textFormat: Text.PlainText
++                    font.pixelSize: addresses.addressSize
++                    color: root.publicState === "AVAILABLE" ? Theme.widgetTextColor : Theme.surfaceVariantText
++                    isMonospace: true
++                }
++                Item {
++                    width: 20; height: 14
++                    DIcon { anchors.centerIn: parent; name: "lan"; size: 15; color: Theme.secondary }
++                }
++                StyledText {
++                    text: root.localDisplay
++                    textFormat: Text.PlainText
++                    color: Theme.widgetTextColor
++                    font.pixelSize: addresses.addressSize
++                    isMonospace: true
++                }
+             }
+         }
+     }
+@@ -527,13 +580,13 @@
+         }
+     }
+ 
+-    popoutWidth: 420
+-    popoutHeight: root.publicLookupEnabled ? 240 : 290
++    popoutWidth: Math.min(484, Math.max(280, Number(parentScreen?.width || 516) - 32))
++    popoutHeight: root.publicLookupEnabled ? 277 : 336
+     popoutContent: Component {
+         PopoutComponent {
+             headerText: qsTr("Network identity")
+-            detailsText: root.publicState === "CHECKING" && root.publicIp !== ""
+-                ? qsTr("Last confirmed public IP shown while refreshing") : qsTr("Current public and local IP addresses")
++            detailsText: root.publicState === "CHECKING" ? qsTr("Checking the current connection…")
++                : qsTr("Public and local IP addresses")
+             showCloseButton: true
+ 
+             Item {
+@@ -555,7 +608,7 @@
+ 
+                     Row {
+                         width: parent.width
+-                        height: 30
++                        height: Math.max(30, children[1].implicitHeight)
+                         spacing: Theme.spacingS
+ 
+                         CountryFlag { anchors.verticalCenter: parent.verticalCenter }
+@@ -566,14 +619,14 @@
+                             color: root.publicLookupEnabled ? Theme.surfaceText : Theme.surfaceVariantText
+                             font.pixelSize: Theme.fontSizeMedium
+                             isMonospace: true
+-                            elide: Text.ElideRight
++                            wrapMode: Text.WrapAnywhere
+                             anchors.verticalCenter: parent.verticalCenter
+                         }
+                     }
+ 
+                     Row {
+                         width: parent.width
+-                        height: 30
++                        height: Math.max(30, children[1].implicitHeight)
+                         spacing: Theme.spacingS
+ 
+                         Rectangle {
+@@ -597,7 +650,7 @@
+                             color: Theme.surfaceText
+                             font.pixelSize: Theme.fontSizeMedium
+                             isMonospace: true
+-                            elide: Text.ElideRight
++                            wrapMode: Text.WrapAnywhere
+                             anchors.verticalCenter: parent.verticalCenter
+                         }
+                     }
+--- a/quickshell/Common/LayoutResolver.js
++++ b/quickshell/Common/LayoutResolver.js
+@@ -415,7 +415,11 @@
+ }
+ 
+ function surfaceOrigin(layout, width, height, anchors, margins) {
+-    const screen = layout.screen;
++    const screen = layout?.screen;
++    // Quickshell may drop an output while the last popover closes.
++    // Wait for a new screen rather than deriving bounds from a stale output.
++    if (!screen)
++        return { x: 0, y: 0 };
+     const left = margins?.left ?? 0;
+     const right = margins?.right ?? 0;
+     const top = margins?.top ?? 0;
+--- a/quickshell/Common/Theme.qml
++++ b/quickshell/Common/Theme.qml
+@@ -2484,6 +2484,15 @@
+         function parseAndLoadTheme() {
+             try {
+                 var themeData = JSON.parse(customThemeFileView.text());
++                // Only the system graphite preset gets the desktop surface roles.
++                // Keep personal copies, the light scheme and authentication unchanged.
++                if (SettingsData.customThemeFile === "/usr/share/greyward/dms/greyward-obsidian.json"
++                        && themeData.dark?.name === "GREYWARD Obsidian")
++                    Object.assign(themeData.dark, {
++                        surface: "#191C20", surfaceVariant: "#202329", surfaceContainer: "#24282E",
++                        surfaceContainerHigh: "#2D333A", surfaceContainerHighest: "#35414C",
++                        surfaceText: "#EEF1F4", surfaceVariantText: "#ABB6C1", outlineVariant: "#3A4047"
++                    });
+                 loadCustomTheme(themeData);
+             } catch (e) {
+                 ToastService.showError(I18n.tr("Invalid JSON format: %1", "custom theme file error toast, %1 is the error message").arg(e.message));
+--- a/quickshell/Modals/DLauncherV2/LauncherContent.qml
++++ b/quickshell/Modals/DLauncherV2/LauncherContent.qml
+@@ -696,7 +696,8 @@
+                 anchors.top: fileFilterRow.visible ? fileFilterRow.bottom : (categoryRow.visible ? categoryRow.bottom : parent.top)
+                 anchors.topMargin: (fileFilterRow.visible || categoryRow.visible) ? contentStack.gap : 0
+                 anchors.bottom: actionPanel.top
+-                anchors.bottomMargin: actionPanel.height > 0 ? contentStack.gap : (footerBar.showFooter || contentHolder.inverted ? 0 : Theme.spacingM)
++                anchors.bottomMargin: (root.viewModeContext === "appDrawer" && footerBar.showFooter && !contentHolder.inverted)
++                    ? Theme.spacingS : (actionPanel.height > 0 ? contentStack.gap : (footerBar.showFooter || contentHolder.inverted ? 0 : Theme.spacingM))
+                 opacity: {
+                     if (!root.parentModal)
+                         return 1;
+--- a/quickshell/Modules/AppDrawer/AppDrawerPopout.qml
++++ b/quickshell/Modules/AppDrawer/AppDrawerPopout.qml
+@@ -1,6 +1,7 @@
+ import QtQuick
+ import qs.Common
+ import qs.Modals.DLauncherV2
++import qs.Modals.DLauncherV2.Components
+ import qs.Widgets
+ 
+ DPopout {
+@@ -42,7 +43,17 @@
+     }
+ 
+     popupWidth: 560
+-    popupHeight: 640
++    // Budget complete rows between the category header and the footer.
++    // Keep the drawer stable during search and preserve user font / UI density.
++    popupHeight: {
++        const footer = LauncherMetrics.footerShown(SettingsData.dankLauncherV2Size)
++            ? LauncherMetrics.footerHeight + Theme.outlineWidth + Theme.spacingS : Theme.spacingM;
++        const chrome = LauncherMetrics.chromeHeight + LauncherMetrics.sectionBand + footer;
++        const row = LauncherMetrics.rowHeight + LauncherMetrics.rowGap;
++        const available = (screen?.height ?? Theme.mediumBreakpoint) - LauncherMetrics.screenMargin;
++        const count = Math.min(9, Math.max(1, Math.floor((available - chrome) / row)));
++        return chrome + count * row;
++    }
+     triggerWidth: 40
+     positioning: ""
+     contentHandlesKeys: true
+--- a/quickshell/Modules/DBar/SectionEntry.qml
++++ b/quickshell/Modules/DBar/SectionEntry.qml
+@@ -60,7 +60,11 @@
+     readonly property real preferredSize: !available ? 0 : presentationLive || liveNaturalSize <= 0 ? naturalSize : liveNaturalSize
+     readonly property real minimumSize: !available ? 0 : presentationLive || liveNaturalSize <= 0 ? minimumOwnSize : Math.min(preferredSize, liveMinimumSize)
+     readonly property real allottedSize: sectionContext.allottedSizes[occurrenceOrder] ?? 0
+-    readonly property string overflowMode: OverflowLayout.placement(itemData, sectionContext.overflowDefaultMode)
++    // A transient collision in one section may otherwise evict the only
++    // launcher or an entire network identity as the bar converges after hotplug.
++    readonly property string overflowMode: (itemData?.widgetId === "greywardPublicIp"
++        || (itemData?.widgetId === "launcherButton" && itemData?.launcherLogoCustomPath === "/usr/share/greyward/dms/greyward-symbol.svg"))
++        && itemData?.overflowMode !== "always" ? "bar" : OverflowLayout.placement(itemData, sectionContext.overflowDefaultMode)
+     readonly property real overflowPriority: OverflowLayout.priority(itemData)
+     readonly property bool inOverflow: overflowMode === "always" || sectionContext.overflowIndices.includes(occurrenceOrder)
+     readonly property bool inPopup: inOverflow && sectionContext.overflowOpen && !!sectionContext.overflowParent
+--- a/quickshell/Modules/DBar/Widgets/WorkspaceSwitcher.qml
++++ b/quickshell/Modules/DBar/Widgets/WorkspaceSwitcher.qml
+@@ -59,7 +59,9 @@
+         property real iconsExtraHeight: 0
+         property bool contained: false
+ 
+-        readonly property real lineThickness: Math.max(Theme.spacingXXS, root.widgetThickness * (isActive ? root.activeSlimRatio : root.slimRatio))
++        readonly property real lineThickness: root.linesStyle && hasLabel && root.compactIndicators
++            ? Math.max(2, Math.round(root.widgetThickness / 14))
++            : Math.max(Theme.spacingXXS, root.widgetThickness * (isActive ? root.activeSlimRatio : root.slimRatio))
+         // a label scales the whole shape with the bar font, up to the widget thickness, so every style keeps its proportions
+         readonly property bool labeled: !root.linesStyle && !root.opt("showWorkspaceApps") && hasLabel
+         readonly property real slimBase: root.widgetThickness * (isActive ? root.activeSlimRatio : root.slimRatio)
+@@ -135,7 +137,7 @@
+     readonly property real hoveredAppAlpha: 0.85
+     readonly property real cardWindowRatio: 0.45
+     readonly property real baseLabelSize: Math.min(Theme.barTextSize(barThickness, barConfig?.fontScale, barConfig?.maximizeWidgetText), Math.floor(widgetThickness * BarMetrics.indicatorLabelRatio))
+-    readonly property real labelSize: compactIndicators ? Math.max(BarMetrics.indicatorLabelMin, Math.round(baseLabelSize * compactScale)) : baseLabelSize
++    readonly property real labelSize: compactIndicators && !root.linesStyle ? Math.max(BarMetrics.indicatorLabelMin, Math.round(baseLabelSize * compactScale)) : baseLabelSize
+     readonly property real indicatorDotSize: Math.max(Theme.spacingXS, Math.round(widgetThickness * slimRatio * BarMetrics.indicatorDotRatio))
+     // a digit's line box is off-center, so an expressive label centers on the digit box
+     readonly property real labelDigitShift: expressiveStyle ? Math.round(digitMetrics.boundingRect.y + digitMetrics.boundingRect.height / 2 - digitMetrics.tightBoundingRect.y - digitMetrics.tightBoundingRect.height / 2) : 0
+@@ -1012,6 +1014,8 @@
+                 readonly property color contentInk: {
+                     if (root.expressiveStyle && !isActive && !contained)
+                         return isPlaceholder ? Theme.surfaceTextAlpha : isHovered || isOccupied ? Theme.surfaceText : Theme.surfaceTextMedium;
++                    if (root.linesStyle && isPlaceholder && !isActive && !isUrgent)
++                        return isHovered ? Theme.surfaceText : Theme.surfaceVariantText;
+                     // lines and inactive cards draw no fill, so their label sits on the bar
+                     if (root.linesStyle || (root.cardsStyle && !isActive))
+                         return isActive ? activeColor : isUrgent ? urgentColor : isPlaceholder ? Theme.surfaceTextAlpha : Theme.surfaceTextMedium;
+--- a/quickshell/Services/AppSearchService.qml
++++ b/quickshell/Services/AppSearchService.qml
+@@ -194,6 +194,10 @@
+ 
+     // A theme icon is held by name: a file path into a generated theme is gone two generations later.
+     function _builtInIcon(name) {
++        // The default portal often probes a theme even without an explicit user choice.
++        // Keep custom packs authoritative. This system SVG predates generated theme caches.
++        if (name === "settings" && !IconThemeService.settingsTheme && !IconThemeService.drawsShellEntries)
++            return "svg:file:///usr/share/icons/hicolor/scalable/apps/greyward-settings.svg";
+         return IconThemeService.drawsShellEntries ? "dev.duxlabs.shell." + name : "svg:" + BuiltInIcons.url(name, IconThemeService.builtInTones);
+     }
+ 
+--- /dev/null
++++ b/quickshell/Modules/DBar/Widgets/GreywardStatusIcon.qml
+@@ -0,0 +1,82 @@
++pragma ComponentBehavior: Bound
++import QtQuick
++import QtQuick.Shapes
++import qs.DCommon.Widgets
++
++// The ordinary bar owns only the drawing. DMS owns state, input, badges and tint.
++Item {
++    id: mark
++
++    required property string name
++    required property int size
++    required property color color
++    implicitWidth: size
++    implicitHeight: size
++
++    // 24-unit silver linework. Interior planes share the current theme's ink.
++    readonly property string speaker: "M3 9H7L12 5V19L7 15H3Z"
++    readonly property string bell: "M4 17L5.7 14.4V10C5.7 6.5 8.3 4 12 4S18.3 6.5 18.3 10V14.4L20 17Z"
++    readonly property string radio: "M6 7L16.8 17.5L11.5 22V2L16.8 6.5L6 17"
++    readonly property string contour: {
++        switch (name) {
++        case "notifications": return bell + " M12 2.4V4M9.8 19.8Q12 22.6 14.2 19.8";
++        case "notifications_off": return "M9.2 4.5Q10.4 4 12 4C15.7 4 18.3 6.5 18.3 10V13.6M5.9 8.5L5.7 14.4L4 17H13.8M9.8 19.8Q12 22.6 14.2 19.8M3 3L21 21";
++        case "lan": return "M4.6 4.5H19.4Q21 4.5 21 6.1V15H16.8V19H7.2V15H3V6.1Q3 4.5 4.6 4.5Z M7.5 8V10.6M10.5 8V10.6M13.5 8V10.6M16.5 8V10.6";
++        case "vpn_lock": return "M12 2L20 5V11C20 16.4 16.6 19.4 12 22C7.4 19.4 4 16.4 4 11V5Z M9 11H15V15.4H9Z M10.1 11V9.2A1.9 1.9 0 0 1 13.9 9.2V11";
++        case "bluetooth": return radio;
++        case "bluetooth_connected": return radio + " M3 12H5M18.5 12H20.5";
++        case "volume_up": return speaker + " M15.7 8.7Q18.6 12 15.7 15.3M18.6 5.9Q24 12 18.6 18.1";
++        case "volume_down": return speaker + " M15.7 8.7Q18.6 12 15.7 15.3";
++        case "volume_mute": return speaker;
++        case "volume_off": return speaker + " M16 9.6L21 14.6M21 9.6L16 14.6";
++        case "power_settings_new": return "M12 3V11.5M7.4 5.6A8.3 8.3 0 1 0 16.6 5.6";
++        case "wifi": return "M2 8Q12 -.5 22 8M5.3 11.6Q12 5.8 18.7 11.6M8.6 15.1Q12 12 15.4 15.1M11.5 18.5H12.5";
++        case "wifi_2_bar": return "M5.3 11.6Q12 5.8 18.7 11.6M8.6 15.1Q12 12 15.4 15.1M11.5 18.5H12.5";
++        case "wifi_1_bar": return "M8.6 15.1Q12 12 15.4 15.1M11.5 18.5H12.5";
++        case "wifi_off": return "M2 8L4 6.6M9.5 4Q16 3 22 8M5.3 11.6L7.5 10M14.2 9Q16.7 9.6 18.7 11.6M8.6 15.1Q10 13.7 12 13.6M11.5 18.5H12.5M3 3L21 21";
++        case "network_cell": return "M4 18V16M9.3 18V12M14.7 18V8M20 18V4";
++        default: return "";
++        }
++    }
++
++    Loader {
++        anchors.fill: parent
++        active: mark.visible
++        sourceComponent: mark.contour ? silver : nativeIcon
++    }
++
++    Component {
++        id: silver
++        Shape {
++            preferredRendererType: Shape.CurveRenderer
++            transform: Scale { xScale: mark.size / 24; yScale: xScale }
++            ShapePath {
++                strokeColor: mark.color
++                strokeWidth: mark.name === "power_settings_new" ? 1.65 : 1.85
++                capStyle: ShapePath.RoundCap
++                joinStyle: ShapePath.RoundJoin
++                fillColor: "transparent"
++                PathSvg { path: mark.contour }
++            }
++            ShapePath {
++                strokeWidth: -1
++                fillColor: Qt.rgba(mark.color.r, mark.color.g, mark.color.b, mark.color.a * 0.24)
++                PathSvg {
++                    path: mark.name.startsWith("volume_") ? mark.speaker
++                        : mark.name === "notifications" ? mark.bell
++                        : mark.name === "vpn_lock" ? "M9 11H15V15.4H9Z"
++                        : mark.name === "lan" ? "M7.2 15H16.8V19H7.2Z" : ""
++                }
++            }
++        }
++    }
++
++    Component {
++        id: nativeIcon
++        DIcon {
++            name: mark.name
++            size: mark.size
++            color: mark.color
++        }
++    }
++}
+--- a/quickshell/Modules/DBar/Widgets/NotificationCenterButton.qml
++++ b/quickshell/Modules/DBar/Widgets/NotificationCenterButton.qml
+@@ -21,7 +21,7 @@
+             implicitWidth: notifIcon.width
+             implicitHeight: root.contentThickness
+ 
+-            DIcon {
++            GreywardStatusIcon {
+                 id: notifIcon
+                 anchors.centerIn: parent
+                 name: SessionData.doNotDisturb ? "notifications_off" : "notifications"
+--- a/quickshell/Modules/DBar/Widgets/PowerMenuButton.qml
++++ b/quickshell/Modules/DBar/Widgets/PowerMenuButton.qml
+@@ -13,7 +13,7 @@
+             implicitWidth: icon.width
+             implicitHeight: root.contentThickness
+ 
+-            DIcon {
++            GreywardStatusIcon {
+                 id: icon
+                 anchors.centerIn: parent
+                 name: "power_settings_new"
+--- a/quickshell/Modules/SurfaceWidgets/SurfaceWidgetFactory.qml
++++ b/quickshell/Modules/SurfaceWidgets/SurfaceWidgetFactory.qml
+@@ -809,8 +809,13 @@
+         id: spacerComponent
+ 
+         Item {
+-            width: surfaceContext.isVertical ? surfaceContext.widgetThickness : (parent.spacerSize ?? 20)
+-            height: surfaceContext.isVertical ? (parent.spacerSize ?? 20) : surfaceContext.widgetThickness
++            // Only opted-in spacers yield room. Keep preference and measured
++            // width separate so monitor changes can restore the full spacing.
++            readonly property real naturalPrimarySize: parent?.spacerSize ?? 20
++            readonly property real minimumPrimarySize: Math.min(naturalPrimarySize, Math.max(1, parent?.widgetData?.greywardCompactSize ?? naturalPrimarySize))
++            readonly property real span: Math.min(naturalPrimarySize, Math.max(minimumPrimarySize, parent?.allottedPrimarySize || naturalPrimarySize))
++            width: surfaceContext.isVertical ? surfaceContext.widgetThickness : span
++            height: surfaceContext.isVertical ? span : surfaceContext.widgetThickness
+             implicitWidth: width
+             implicitHeight: height
+ 

@@ -14,7 +14,7 @@ video/3gpp=vlc.desktop;
 inode/directory=io.github.lgse.Strata.desktop;
 
 # GREYWARD default communication and web applications.
-x-scheme-handler/mailto=io.github.hkdb.Aerion.desktop;
+x-scheme-handler/mailto=io.github.billsecond.mailcraft.desktop;
 x-scheme-handler/http=com.brave.Browser.desktop;
 x-scheme-handler/https=com.brave.Browser.desktop;
 text/html=com.brave.Browser.desktop;

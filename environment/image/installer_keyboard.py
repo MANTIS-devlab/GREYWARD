@@ -68,10 +68,31 @@ def patch(path, upstream):
     )
 
 
-def stage(stage2, root):
+def welcome_patch(summary):
+    # The modal runs a nested GTK loop. Keep the hub timer from opening the
+    # keyboard page below it, then use the original keyboard and LUKS ordering.
+    source = replace_once(summary, "        active = super()._update_spokes()",
+        """        if getattr(self, "_choosing_edition", False):
+            return True
+        active = super()._update_spokes()""")
+    click = "            self._on_spoke_clicked(keyboard.selector, None, keyboard)"
+    source = replace_once(source, click, """            if not getattr(self, "_edition_chosen", False):
+                self._choosing_edition = True
+                try:
+                    greyward_welcome(self.window.get_toplevel())
+                    self._edition_chosen = True
+                finally:
+                    self._choosing_edition = False
+""" + click)
+    return source + "\n\n" + Path(__file__).with_name("installer_welcome.py").read_text()
+
+
+def stage(stage2, root, *, welcome=False):
     for name in (SUMMARY, STORAGE):
         upstream = subprocess.check_output(["unsquashfs", "-cat", str(stage2), str(name)])
         patched = patch(name, upstream)
+        if welcome and name == SUMMARY:
+            patched = welcome_patch(patched)
         compile(patched, str(name), "exec")
         destination = root / name
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -82,6 +103,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stage2", type=Path)
     parser.add_argument("root", type=Path)
+    parser.add_argument("--welcome", action="store_true")
     args = parser.parse_args()
-    stage(args.stage2, args.root)
+    stage(args.stage2, args.root, welcome=args.welcome)
     print(*FILES, sep='\n')

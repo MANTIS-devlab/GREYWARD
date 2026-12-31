@@ -1,6 +1,8 @@
 --- a/plugins/greywardSecure/SecurityClient.qml
 +++ b/plugins/greywardSecure/SecurityClient.qml
-@@ -52,7 +52,8 @@
+@@ -49,9 +49,10 @@
+     function variantString(value) { return '"' + String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"'; }
+     function processCommandId(operation) { return root.processCommandPrefix + operation; }
      function call(method, args, callback, operation) {
 -        Proc.runCommand(root.processCommandId(operation ? method + "." + operation : method), ["/usr/bin/gdbus", "call", "--session", "--timeout", operation ? "30" : "6", "--dest", busName, "--object-path", objectPath, "--method", busName + "." + method].concat(args || []), function(stdout, code) {
 +        const timeout = method === "NetworkRulesApply" ? 125 : operation ? 30 : 6;
@@ -11,7 +13,8 @@
      }
      function readProtectedDesktopPosture(generation, callback) {
          Proc.runCommand(root.processCommandId("system-posture." + generation), ["/usr/bin/gdbus", "call", "--system", "--timeout", "6", "--dest", systemBusName, "--object-path", systemObjectPath, "--method", "systems.mantis.greyward.ApplicationSecurity1.GetSystemPosture"], function(stdout, code) {
-@@ -198,7 +199,13 @@
+@@ -197,9 +198,15 @@
+             if (response?.result?.subscriptionId) root.subscriptionId = String(response.result.subscriptionId);
          });
      }
 -    function activateSecurityCenterWindow() {
@@ -28,7 +31,9 @@
 +            return false;
          }
      }
-@@ -219,6 +226,8 @@
+     function findSecurityCenterWindow() {
+@@ -218,14 +225,16 @@
+         launchChecks += 1;
          const window = findSecurityCenterWindow();
          if (window) {
 -            try { if (typeof window.activate === "function") window.activate(); } catch (error) {}
@@ -39,14 +44,16 @@
 +                finishSecurityCenterLaunch("error", qsTr("Security Center is open, but could not be focused"));
          } else if (launchChecks >= 48) {
              finishSecurityCenterLaunch("error", qsTr("Security Center did not open. Check that it is installed, then try again."));
-@@ -226,5 +235,5 @@
+         }
      }
      function openRoute(route, resourceRef) {
 -        activateSecurityCenterWindow();
 +        activateSecurityCenterWindow(findSecurityCenterWindow());
          const command = ["/usr/bin/greyward-security-center-route", route || "overview"];
          if (route === "protected-data" && /^resource_[0-9a-f]{64}$/.test(String(resourceRef || ""))) command.push(resourceRef);
-@@ -240,9 +249,8 @@
+         if (["history", "activity"].includes(route) && /^incident-[a-f0-9]{24}$/.test(String(resourceRef || ""))) command.push(resourceRef);
+@@ -239,11 +248,10 @@
+         }
          const existingWindow = findSecurityCenterWindow();
          if (existingWindow) {
 -            try {
@@ -58,6 +65,7 @@
 +            } else {
                  launchState = "error";
                  launchMessage = qsTr("Security Center is open, but could not be focused");
+             }
 --- a/plugins/greywardSecure/SecureWidget.qml
 +++ b/plugins/greywardSecure/SecureWidget.qml
 @@ -21,7 +21,7 @@
@@ -69,18 +77,11 @@
      readonly property var presentation: provider?.presentation ?? ({items: [], activity: [], details: []})
      readonly property bool requestPending: provider?.requestPending ?? false
      readonly property bool initialized: provider?.initialized ?? false
---- a/plugins/greywardSecure/SecurityNotice.qml
-+++ b/plugins/greywardSecure/SecurityNotice.qml
-@@ -106,5 +106,5 @@
-     onEligibleChanged: if (!eligible) confirming = null
-     readonly property string feedback: provider?.actionTarget === entry.id ? provider?.actionMessage ?? "" : ""
--    readonly property bool motion: !Theme.springMotionDisabled && Theme.notificationAnimationBaseDuration > 0
-+    readonly property bool motion: !Theme.reduceMotion
-     readonly property int inset: popup ? 18 : 14
-     radius: popup ? 15 : 12
 --- a/plugins/greywardSecure/SecurityLauncher.qml
 +++ b/plugins/greywardSecure/SecurityLauncher.qml
-@@ -21,3 +21,6 @@
+@@ -19,6 +19,9 @@
+     }
+     function executeItem(item) {
          const match = routes.find(route => route.action === item?.action);
 -        if (match) Quickshell.execDetached(["/usr/bin/greyward-security-center-route", match.action]);
 +        if (!match) return;
@@ -88,9 +89,12 @@
 +        if (typeof client?.openRoute === "function") client.openRoute(match.action);
 +        else Quickshell.execDetached(["/usr/bin/greyward-security-center-route", match.action]);
      }
+ }
 --- a/plugins/greywardSecure/StatusCard.qml
 +++ b/plugins/greywardSecure/StatusCard.qml
-@@ -49,3 +49,6 @@
+@@ -47,7 +47,10 @@
+     showFocusRing: true
+     color: Theme.surfaceContainer
      border.color: Qt.alpha(root.stateColor, root.confirmedSignal ? (hover.hovered ? 0.65 : 0.38) : 0.22)
 -    onClicked: Quickshell.execDetached(["/usr/bin/greyward-security-center-route", root.route])
 +    onClicked: {
@@ -98,3 +102,5 @@
 +        else Quickshell.execDetached(["/usr/bin/greyward-security-center-route", root.route]);
 +    }
      Accessible.role: Accessible.Button
+     Accessible.name: heading + ": " + value
+     Accessible.description: detail + ". " + rows.map(row => row.label + ": " + row.value).join(". ")

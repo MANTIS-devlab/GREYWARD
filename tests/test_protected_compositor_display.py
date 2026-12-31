@@ -56,8 +56,8 @@ class ProtectedCompositorDisplayTests(unittest.TestCase):
 
         application_security = (ROOT / 'security-center/packaging/application-security/greyward-application-security-experimental.spec').read_text()
         enrollment = (ROOT / 'packaging/greyward-enrollment/greyward-enrollment.spec').read_text()
-        revision = int(re.search(r'(?m)^Release:\s+(\d+)', application_security)[1])
-        self.assertGreaterEqual(revision, 64)
+        revision = re.search(r'(?m)^Release:\s+(\d+(?:\.\d+)*)%\{\?dist\}$', application_security)[1]
+        self.assertGreaterEqual(int(revision.split('.')[0]), 64)
         self.assertIn(f'greyward-application-security-experimental = 0.1.0-{revision}%{{?dist}}', enrollment)
 
     def test_existing_enrollments_have_a_quiescent_dms_shell_migration(self):

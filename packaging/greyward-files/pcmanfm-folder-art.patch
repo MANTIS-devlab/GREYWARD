@@ -1,0 +1,93 @@
+--- a/pcmanfm/desktopwindow.cpp
++++ b/pcmanfm/desktopwindow.cpp
+@@ -81,6 +81,72 @@
+ 
+ #define MIN_SLIDE_INTERVAL 5*60000 // 5 min
+ #define MAX_SLIDE_INTERVAL (24*60+55)*60000 // 24 h and 55 min
++
++#include <fcntl.h>
++#include <QDir>
++#include <QFileInfo>
++#include <sys/stat.h>
++#include <sys/sysmacros.h>
++#include <sys/xattr.h>
++#include <unistd.h>
++#include <QIcon>
++#include <QStandardPaths>
++
++// Local desktop directories only. Invalidate with libfm metadata, so hover,
++// selection and repaints never poll SELinux or contact the protection broker.
++class GreywardDesktopModel final : public Fm::FolderModel {
++    mutable QHash<QPersistentModelIndex, QIcon> art_;
++
++    static QIcon folderArt(const char* path) {
++        if (!path) return {};
++        struct statx st {};
++        if (statx(AT_FDCWD, path, AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT,
++                  STATX_BASIC_STATS | STATX_BTIME, &st) || !S_ISDIR(st.stx_mode)) return {};
++        const bool readable = ::access(path, R_OK | X_OK) == 0;
++        if (!readable) {
++            if (errno != EACCES && errno != EPERM) return {};
++            char buf[128];
++            auto n = lgetxattr(path, "security.selinux", buf, sizeof(buf));
++            if (n > 0 && !buf[n-1]) --n;
++            if (n <= 0 || QByteArrayView(buf, n) != "system_u:object_r:greyward_sealed_folder_t:s0")
++                return QIcon::fromTheme(QStringLiteral("folder-denied"));
++        }
++        // Same anonymous visual hint as Strata. It can only select the open
++        // artwork for an accessible directory. Only the label selects closed.
++        if (st.stx_uid == geteuid() && (st.stx_mask & STATX_BTIME)) {
++            const QString cache = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation);
++            if (!cache.isEmpty()) {
++                const auto mark = cache + QStringLiteral("/greyward/folder-icons-v1/%1-%2-%3-%4")
++                    .arg(makedev(st.stx_dev_major, st.stx_dev_minor)).arg(st.stx_ino)
++                    .arg(st.stx_btime.tv_sec).arg(st.stx_btime.tv_nsec);
++                if (!readable) QDir().mkpath(mark, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
++                else if (const QFileInfo hint(mark); !hint.isSymLink() && hint.isDir())
++                    return QIcon::fromTheme(QStringLiteral("folder-unlocked"));
++            }
++        }
++        return readable ? QIcon() : QIcon::fromTheme(QStringLiteral("folder-locked"));
++    }
++
++public:
++    GreywardDesktopModel() {
++        auto clear = [this] { art_.clear(); };
++        connect(this, &QAbstractItemModel::dataChanged, this, clear);
++        connect(this, &QAbstractItemModel::modelReset, this, clear);
++        connect(this, &QAbstractItemModel::rowsAboutToBeRemoved, this, clear);
++    }
++
++    QVariant data(const QModelIndex& idx, int role) const override {
++        if (role == Qt::DecorationRole && idx.column() == 0) {
++            const auto info = fileInfoFromIndex(idx);
++            if (info && info->isNative() && info->isDir() && !info->isSymlink()) {
++                auto it = art_.constFind(idx);
++                if (it == art_.cend()) it = art_.insert(idx, folderArt(info->path().localPath().get()));
++                if (!it.value().isNull()) return it.value();
++            }
++        }
++        return Fm::FolderModel::data(idx, role);
++    }
++};
+ 
+ namespace PCManFM {
+ 
+@@ -176,7 +242,7 @@
+         setShadowHidden(settings.shadowHidden());
+ 
+         auto desktopPath = Fm::FilePath::fromLocalPath(XdgDir::readDesktopDir().toStdString().c_str());
+-        model_ = new Fm::FolderModel();
++        model_ = new GreywardDesktopModel();
+         model_->setFolder(Fm::Folder::fromPath(desktopPath));
+         model_->setShowFullName(false); // always show display name on Desktop
+         folder_ = model_->folder();
+@@ -604,7 +670,7 @@
+     }
+ 
+     auto path = Fm::FilePath::fromLocalPath(XdgDir::readDesktopDir().toStdString().c_str());
+-    model_ = new Fm::FolderModel();
++    model_ = new GreywardDesktopModel();
+     model_->setFolder(Fm::Folder::fromPath(path));
+     model_->setShowFullName(false);
+     folder_ = model_->folder();

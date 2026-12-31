@@ -509,6 +509,25 @@ fn get_behavioral_intelligence(filters: Value) -> Result<Value, String> {
     )
 }
 #[tauri::command(async)]
+fn review_behavioral_incident(case_id: String, revision: String) -> Result<Value, String> {
+    let lowercase_hex = |s: &str, len: usize| {
+        s.len() == len
+            && s.bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    };
+    if !case_id
+        .strip_prefix("incident-")
+        .is_some_and(|s| lowercase_hex(s, 24))
+        || !lowercase_hex(&revision, 32)
+    {
+        return Err("Invalid incident reference.".into());
+    }
+    security_context_json_call(
+        "systems.mantis.greyward.SecurityContext1.ReviewBehavioralIncident",
+        (case_id.as_str(), revision.as_str()),
+    )
+}
+#[tauri::command(async)]
 fn get_network_activity(since_sequence: u64, limit: u32) -> Result<Value, String> {
     security_context_activity_method(
         "systems.mantis.greyward.SecurityContext1.GetNetworkActivity",
@@ -2010,6 +2029,11 @@ fn restart_apply_update() -> Result<serde_json::Value, String> {
 }
 
 #[tauri::command(async)]
+fn recheck_prepared_update(operation_id: String) -> Result<serde_json::Value, String> {
+    update_center_dbus_call("RecheckPreparedUpdate", (operation_id,))
+}
+
+#[tauri::command(async)]
 fn cancel_update() -> Result<serde_json::Value, String> {
     update_center_dbus_method("CancelUpdate")
 }
@@ -2626,6 +2650,25 @@ pub fn run() {
     };
     startup_trace("instance_lock_ready");
     startup_trace("tauri_builder_start");
+    // WebKitGTK's software painter can leave a newly mapped transparent
+    // window empty until resize. Preserve its opaque backing on those seats,
+    // on other displays and for the restricted file inspector.
+    let mut context = tauri::generate_context!();
+    if cfg!(target_os = "linux")
+        && !is_file_inspection()
+        && std::env::var_os("WAYLAND_DISPLAY").is_some()
+        && std::env::var_os("WEBKIT_DISABLE_COMPOSITING_MODE").is_none()
+        && std::env::var("LIBGL_ALWAYS_SOFTWARE").as_deref() != Ok("1")
+        && let Some(main) = context
+            .config_mut()
+            .app
+            .windows
+            .iter_mut()
+            .find(|w| w.label == "main")
+    {
+        main.background_color = None;
+        main.transparent = true;
+    }
     tauri::Builder::default()
         .setup(|app| {
             startup_trace("tauri_setup_start");
@@ -2688,6 +2731,7 @@ pub fn run() {
             prepare_system_update,
             restart_apply_update,
             cancel_update,
+            recheck_prepared_update,
             safe_open,
             get_file_context,
             start_file_security_scan,
@@ -2709,6 +2753,7 @@ pub fn run() {
             set_threat_protection_enabled,
             get_network_activity,
             get_behavioral_intelligence,
+            review_behavioral_incident,
             get_security_center_digest,
             get_network_history,
             query_telemetry,
@@ -2769,7 +2814,7 @@ pub fn run() {
             clear_history,
             set_privacy_profile
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running GREYWARD Security Center");
 }
 

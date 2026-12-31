@@ -2,6 +2,7 @@
 import importlib.util
 from pathlib import Path
 import struct
+import subprocess
 import tempfile
 import zlib
 import unittest
@@ -87,6 +88,47 @@ class ThemeTests(unittest.TestCase):
             dot.unlink()
             with self.assertRaises(FileNotFoundError):
                 theme.validate_sprites(root)
+
+    @unittest.skipUnless(Path('/bin/sh').is_file(), 'RPM scriptlet runs on Linux')
+    def test_artwork_update_preserves_matching_images_and_checks_changed_theme(self):
+        rpm = (ROOT / 'packaging/greyward-branding/SPECS/greyward-branding.spec').read_text()
+        # A shell with no executable search path, stub functions and an
+        # isolated image directory exercises the real packaged branch safely.
+        body = rpm.split('%posttrans\n', 1)[1].split('%files', 1)[0]
+        body = body.replace('%{_libexecdir}/greyward/verify-boot-theme', 'verify')
+        body = body.replace('/boot/', './boot/').replace('plymouth-set-default-theme','theme')
+        script = r'''
+theme() { echo "$THEME"; }
+verify() {
+    echo "verify $*"
+    if [ "$#" -gt 0 ]; then return "$STALE"; fi
+    return "$INVALID"
+}
+dracut() { echo "rebuild $*"; }
+''' + body
+        with tempfile.TemporaryDirectory() as tmp:
+            boot = Path(tmp) / 'boot'
+            boot.mkdir()
+            (boot / 'initramfs-0-rescue-other.img').touch()
+
+            def run(stale=0, invalid=0, theme='greyward'):
+                return subprocess.run(['/bin/sh', '-c', script], cwd=tmp, capture_output=True, text=True,
+                                      env={'PATH':'/nonexistent', 'STALE':str(stale),
+                                           'INVALID':str(invalid), 'THEME':theme})
+
+            self.assertEqual(run().stdout, '')
+            for name in ('7.2', '7.3'):
+                (boot / f'initramfs-{name}.img').touch()
+            self.assertEqual(run(theme='another').stdout, '')
+            current = run()
+            self.assertEqual(current.returncode, 0)
+            self.assertEqual(current.stdout, 'verify --initramfs ./boot/initramfs-7.2.img --initramfs ./boot/initramfs-7.3.img\n')
+            changed = run(stale=1)
+            self.assertEqual(changed.returncode, 0)
+            self.assertEqual(changed.stdout, current.stdout + 'verify \nrebuild --regenerate-all --force\n')
+            invalid = run(stale=1, invalid=1)
+            self.assertNotEqual(invalid.returncode, 0)
+            self.assertNotIn('rebuild', invalid.stdout)
 
     def test_build_and_kernel_refresh_are_guarded(self):
         rpm = (ROOT / 'packaging/greyward-branding/SPECS/greyward-branding.spec').read_text(encoding='utf-8')

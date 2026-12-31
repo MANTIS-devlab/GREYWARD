@@ -1,17 +1,15 @@
 # -*-Mode: rpm-spec -*-
 
 Name: swappy
-Version: 1.5.1
-Release: 8.greyward2%{?dist}
+Version: 1.9.0
+Release: 1.greyward1%{?dist}
 Summary: Wayland native snapshot editing tool, inspired by Snappy on macOS
 License: MIT
 URL:     https://github.com/jtheoof/swappy
 Source0: %{url}/releases/download/v%{version}/%{name}-%{version}.tar.gz
 Source1: %{url}/releases/download/v%{version}/%{name}-%{version}.tar.gz.sig
-# gpg was downloaded by:
-# gpg2 --recv-keys 0x6A6B35DBE9442683
-# gpg2 --export --export-options export-minimal 0x6A6B35DBE9442683 > 6A6B35DBE9442683.gpg
-Source2: 6A6B35DBE9442683.gpg
+# Upstream maintainer key, pinned after the December 2026 key rotation.
+Source2: CDB9D2788FEC3110.gpg
 Patch0: greyward-window.patch
 Source3: source.json
 Provides: swappy(greyward-window-controls) = 1
@@ -26,7 +24,7 @@ BuildRequires: pkgconfig(gtk+-3.0)
 BuildRequires: pkgconfig(cairo)
 BuildRequires: pkgconfig(pango)
 BuildRequires: pkgconfig(gio-2.0)
-BuildRequires: pkgconfig(libnotify)
+BuildRequires: pkgconfig(gio-unix-2.0)
 BuildRequires: desktop-file-utils
 
 # from the author re fontawesome: "Considering the icons that I
@@ -53,11 +51,7 @@ other screen copy tools that can output a final PNG image to stdout.
 
 %install
 %meson_install
-install -p -D -m 0644 -t %{buildroot}/%{_datadir}/icons/hicolor/scalable/apps res/icons/hicolor/scalable/apps/%{name}.svg
-
-desktop-file-install --dir %{buildroot}/%{_datadir}/applications \
-    %{buildroot}/%{_datadir}/applications/%{name}.desktop
-
+install -d %{buildroot}%{_datadir}/applications
 # Opening the launcher is informational; capture remains a physical-key grant.
 # The upstream shell/Grim desktop command cannot work on the protected desktop.
 cat > %{buildroot}%{_datadir}/applications/swappy.desktop <<'EOF'
@@ -92,6 +86,9 @@ install -Dm0644 %{SOURCE3} %{buildroot}%{_datadir}/greyward/screenshot/source.js
 %{_mandir}/man1/%{name}.1.*
 
 %changelog
+* Wed Dec 30 2026 MANTIS SYSTEMS - 1.9.0-1.greyward1
+- Use upstream resize, cropping and Save As with the opaque Redact tool.
+
 * Sat Oct 31 2026 MANTIS SYSTEMS - 1.5.1-8.greyward2
 - Save button and Ctrl+S open a local native file chooser, confirm success and report errors.
 - Write PNGs privately and atomically; retain the original and explicit user settings.

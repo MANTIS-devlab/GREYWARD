@@ -1,0 +1,862 @@
+--- a/quickshell/Modules/ControlCenter/Widgets/CcSliderRow.qml
++++ b/quickshell/Modules/ControlCenter/Widgets/CcSliderRow.qml
+@@ -32,6 +32,11 @@
+     property string inactiveHint: ""
+     property alias isDragging: slider.isDragging
+     readonly property bool tall: height >= CcMetrics.gridRowUnit * 2
++    property string readoutSuffix: ""
++    // Keep an exact readout on the standard strips without stealing the
++    // adjustment area from narrow widgets or custom slider variants.
++    readonly property bool readout: Theme.greywardGraphite && !tall && !expressive
++        && width - actionSize - valueLabel.width >= CcMetrics.touchTarget * 2 + Theme.spacingM * 3
+     readonly property bool expressive: widgetData?.sliderStyle === "expressive"
+     readonly property bool vertical: tall && width < height
+     readonly property bool showLabel: tall && !vertical && width >= CcMetrics.expandedTileMinWidth
+@@ -75,10 +80,15 @@
+             id: action
+             objectName: "sliderAction"
+             visible: !root.expressive
+-            x: root.vertical ? (parent.width - width) / 2 : root.LayoutMirroring.enabled ? parent.width - width : 0
++            readonly property real startInset: root.readout ? CcMetrics.tilePadding : 0
++            x: root.vertical ? (parent.width - width) / 2 : root.LayoutMirroring.enabled ? parent.width - width - startInset : startInset
+             y: root.vertical ? parent.height - height : root.tall ? 0 : (parent.height - height) / 2
+             buttonSize: root.actionSize
+-            backgroundColor: root.tall ? CcMetrics.iconBoxInactiveColor : CcMetrics.tileInactiveColor
++            Binding on radius {
++                when: Theme.greywardGraphite
++                value: Theme.spacingS
++            }
++            backgroundColor: Theme.greywardGraphite ? "transparent" : root.tall ? CcMetrics.iconBoxInactiveColor : CcMetrics.tileInactiveColor
+             border.width: Theme.layerOutlineWidth
+             border.color: Theme.outlineMedium
+             iconName: root.iconName
+@@ -119,13 +129,28 @@
+             }
+         }
+ 
++        StyledText {
++            id: valueLabel
++            anchors.right: parent.right
++            anchors.verticalCenter: parent.verticalCenter
++            visible: root.readout
++            anchors.rightMargin: Theme.spacingS
++            width: Math.ceil(Theme.fontSizeSmall * 3.3)
++            horizontalAlignment: Text.AlignRight
++            font.family: Theme.monoFontFamily
++            font.pixelSize: Theme.fontSizeSmall
++            text: root.sliderEnabled ? slider.formatValue(slider.isDragging || slider.valueOverride < 0 ? slider.value : slider.valueOverride) + (slider.unit ? "" : root.readoutSuffix) : "—"
++            color: root.sliderEnabled ? (slider.activeFocus || slider.isDragging ? Theme.primary : Theme.surfaceText) : Theme.onSurface_38
++            Accessible.ignored: true
++        }
++
+         Item {
+             id: trackArea
+             objectName: "sliderTrackArea"
+             anchors.left: parent.left
+-            anchors.leftMargin: root.tall ? 0 : root.expressive ? root.endInset : action.width + Theme.spacingS
++            anchors.leftMargin: root.tall ? 0 : root.expressive ? root.endInset : action.startInset + action.width + Theme.spacingS
+             anchors.right: parent.right
+-            anchors.rightMargin: root.endInset
++            anchors.rightMargin: root.readout ? valueLabel.width + Theme.spacingM : root.endInset
+             y: root.vertical ? (root.showNumber ? labels.height + Theme.spacingS : 0) : root.tall ? (root.expressive ? labels.height : action.height) + Theme.spacingM : 0
+             height: Math.max(0, (root.vertical && !root.expressive ? action.y - Theme.spacingS : parent.height) - y)
+ 
+@@ -150,7 +175,11 @@
+                     return "s";
+                 }
+                 Accessible.name: root.sliderLabel
+-                showValue: !root.vertical
++                Binding on trackColor {
++                    when: root.readout
++                    value: Theme.surfaceContainerHighest
++                }
++                showValue: !root.vertical && !root.readout
+                 insetIcon: root.expressive ? root.iconName : ""
+                 insetIconRotation: root.vertical ? 90 : 0
+                 insetIconClickable: root.expressive
+@@ -160,8 +189,9 @@
+                 onSliderValueChanged: newValue => root.sliderValueChanged(newValue)
+ 
+                 Binding on trackHeight {
+-                    when: !root.tall && !root.small
+-                    value: CcMetrics.stripTrackHeight
++                    when: !root.tall && (!root.small || (Theme.greywardGraphite && !root.expressive))
++                    value: Theme.greywardGraphite && !root.expressive
++                        ? Theme.spacingS : CcMetrics.stripTrackHeight
+                     restoreMode: Binding.RestoreBinding
+                 }
+ 
+--- a/quickshell/Modules/ControlCenter/Widgets/BrightnessSliderRow.qml
++++ b/quickshell/Modules/ControlCenter/Widgets/BrightnessSliderRow.qml
+@@ -33,6 +33,7 @@
+     }
+ 
+     iconName: BrightnessService.brightnessAvailable && targetDevice ? BrightnessService.brightnessIconName(targetDevice, targetBrightness) : "brightness_low"
++    readoutSuffix: BrightnessService.brightnessUnit(targetDevice)
+     sliderLabel: I18n.tr("Brightness")
+     iconLabel: I18n.tr("Configure")
+     iconTooltip: targetDevice ? BrightnessService.deviceTitle(targetDevice) : ""
+--- a/quickshell/Common/Theme.qml
++++ b/quickshell/Common/Theme.qml
+@@ -242,6 +242,11 @@
+             "success": "#4CAF50"
+         };
+     }
++
++    // Only the installed dark preset opts into the ordinary desktop styling.
++    readonly property bool greywardGraphite: currentTheme === "custom" && !isLightMode
++        && SettingsData.customThemeFile === "/usr/share/greyward/dms/greyward-obsidian.json"
++        && customThemeRawData?.dark?.name === "GREYWARD Obsidian"
+ 
+     readonly property var currentThemeData: {
+         if (currentTheme === "custom") {
+--- a/quickshell/Modals/DLauncherV2/LauncherContent.qml
++++ b/quickshell/Modals/DLauncherV2/LauncherContent.qml
+@@ -347,8 +347,40 @@
+                 border.color: Theme.outlineMedium
+                 radius: Theme.windowRadius
+             }
++            // Use DMS's native tab strip when every translated label fits.
++            // Compact or unusually tall text keeps the original chip flow.
++            FontMetrics {
++                id: tabText
++                font.family: Theme.fontFamily
++                font.pixelSize: Theme.fontSizeMedium
++                font.weight: Theme.fontWeightMedium
++            }
++            Loader {
++                id: modeStrip
++                anchors.left: parent.left
++                anchors.leftMargin: Theme.spacingS
++                anchors.verticalCenter: parent.verticalCenter
++                readonly property real cell: Math.max(Theme.tabMinWidth, ...footerBar.modes.map(entry => Math.ceil(tabText.advanceWidth(entry.label)) + Theme.spacingM))
++                width: cell * footerBar.modes.length
++                height: LauncherMetrics.footerHeight
++                active: Theme.greywardGraphite && height >= tabText.height + Theme.tabIndicatorHeight + Theme.spacingS
++                    && width + Theme.spacingL <= footerBar.width
++                sourceComponent: DTabBar {
++                    model: footerBar.modes.map(entry => ({text: entry.label}))
++                    currentIndex: modeChips.currentIndex
++                    tabHeight: modeStrip.height
++                    showDivider: false
++                    spacing: 0
++                    focusPolicy: Qt.NoFocus
++                    onTabClicked: index => modeChips.selectionChanged(index)
++                }
++            }
++
+             DFilterChips {
+                 id: modeChips
++                visible: !modeStrip.active
++                Binding on chipRadius { when: Theme.greywardGraphite; value: Theme.spacingXS }
++                Binding on spacing { when: Theme.greywardGraphite; value: Theme.spacingXS }
+                 anchors.left: parent.left
+                 anchors.leftMargin: Theme.spacingM
+                 anchors.verticalCenter: parent.verticalCenter
+@@ -372,6 +404,7 @@
+ 
+             Row {
+                 id: hintsRow
++                visible: !Theme.greywardGraphite || width + (modeStrip.active ? modeStrip.width : modeChips.width) + Theme.spacingM * 3 < footerBar.width
+                 anchors.right: parent.right
+                 anchors.rightMargin: Theme.spacingM
+                 anchors.verticalCenter: parent.verticalCenter
+@@ -406,13 +439,17 @@
+ 
+             LauncherSearchField {
+                 id: searchField
++                Binding on cornerRadius { when: Theme.greywardGraphite; value: Theme.spacingS }
++                Binding on focusedBorderWidth { when: Theme.greywardGraphite; value: Math.max(1, Theme.focusRingWidth / 2) }
++                Binding on focusedBorderColor { when: Theme.greywardGraphite; value: Theme.primary }
++                Binding on backgroundColor { when: Theme.greywardGraphite; value: Theme.surface }
+                 readonly property bool _isDmenu: controller.searchMode === "dmenu"
+                 pluginName: _isDmenu ? controller.dmenuPrompt : controller.activePluginName
+                 pluginIcon: _isDmenu ? controller.dmenuIcon : (controller.activePluginId ? controller.getPluginMetadata(controller.activePluginId).icon : "")
+                 pluginIconVisible: _isDmenu ? !!controller.dmenuIcon : true
+                 width: parent.width
+                 textColor: Theme.onSurface
+-                font.pixelSize: Theme.fontSizeLarge
++                font.pixelSize: Theme.greywardGraphite ? Theme.fontSizeMedium : Theme.fontSizeLarge
+                 enabled: root.parentModal ? (root.parentModal.spotlightOpen || root.parentModal.isClosing || !!root.parentModal.searchAlwaysEnabled) : true
+                 placeholderText: _isDmenu ? controller.dmenuPlaceholder : (I18n.tr("Search", "search field placeholder") + "…")
+                 echoMode: (_isDmenu && controller.dmenuPassword) ? TextInput.Password : TextInput.Normal
+@@ -708,6 +745,11 @@
+ 
+                 ResultsList {
+                     id: resultsList
++                    // The launcher drawer keeps its full hit area and a fixed footer.
++                    // Size the list viewport with the same offsets as keyboard reveal.
++                    wholeRows: Theme.greywardGraphite && root.viewModeContext === "appDrawer" && controller.searchMode !== "dmenu"
++                    availableHeight: wholeRows ? parent.height : 0
++                    anchors.bottomMargin: wholeRows ? Math.max(0, availableHeight - fittedHeight) : 0
+                     focusReturnTarget: searchField
+                     keyForwardTargets: [root]
+                     anchors.fill: parent
+--- a/quickshell/Modules/ControlCenter/Widgets/CcTile.qml
++++ b/quickshell/Modules/ControlCenter/Widgets/CcTile.qml
+@@ -20,6 +20,8 @@
+     // Dense pills drop the subtitle, so tiles whose title is a bare state name themselves here.
+     property string denseTitle: ""
+     property bool active: false
++    // A provider can distinguish an active toggle from a connected service.
++    property bool highlightActive: active
+     property real columns: 4
+     property real rows: 1
+     property bool compact: columns <= 2 && rows === 1
+@@ -46,7 +48,7 @@
+     readonly property bool narrow: width < CcMetrics.expandedTileMinWidth
+     readonly property bool denseText: narrow || small || CcMetrics.denseTileText
+     readonly property real labelHeight: titleLabel.implicitHeight + (showSubtitle ? Theme.spacingXXS + subtitleLabel.implicitHeight : 0)
+-    readonly property real textGap: CcMetrics.tileTextGap
++    readonly property real textGap: Theme.greywardGraphite ? Theme.spacingS : CcMetrics.tileTextGap
+     readonly property bool densePill: CcMetrics.dense && !tall && !expanded
+     readonly property bool showSubtitle: {
+         if (subtitle === "")
+@@ -78,8 +80,11 @@
+ 
+     readonly property bool tall: height >= CcMetrics.gridRowUnit * 2
+     readonly property bool hasIconBox: (showExpand || opensPage || expanded) && !compact
+-    readonly property bool showsActive: active && interactive
++    readonly property bool showsActive: (Theme.greywardGraphite ? highlightActive : active) && interactive
++    readonly property bool joined: Theme.greywardGraphite && !small && !compact && !tall && !bare
+     readonly property real restRadius: {
++        if (Theme.greywardGraphite)
++            return Theme.spacingS;
+         if (showsActive && Theme.shapeMorph)
+             return Math.min(CcMetrics.tileActiveRadius, width / 2, bodyHeight / 2);
+         return CcMetrics.tileRadius(width, height, bodyHeight);
+@@ -99,6 +104,14 @@
+     readonly property color bodyColor: {
+         if (bare)
+             return "transparent";
++        if (Theme.greywardGraphite) {
++            // The sheet is the surface. Keep configurable tall widgets distinct.
++            if (tall)
++                return showsActive ? Theme.surfaceContainerHighest : Theme.surfaceContainer;
++            if (showsActive && available)
++                return Qt.alpha(Theme.primary, 0.075);
++            return "transparent";
++        }
+         if (!available)
+             return Theme.onSurface_12;
+         return bodyActive ? CcMetrics.tileActiveColor : CcMetrics.tileInactiveColor;
+@@ -106,16 +119,18 @@
+     readonly property color contentColor: {
+         if (!available)
+             return Theme.onSurface_38;
+-        return bodyActive ? CcMetrics.tileActiveContent : CcMetrics.tileInactiveContent;
++        return bodyActive && !Theme.greywardGraphite ? CcMetrics.tileActiveContent : CcMetrics.tileInactiveContent;
+     }
+     readonly property color subtitleColor: {
+         if (!available)
+             return Theme.onSurface_38;
+-        return bodyActive ? CcMetrics.tileActiveContent : CcMetrics.tileInactiveSubtitle;
++        return bodyActive && !Theme.greywardGraphite ? CcMetrics.tileActiveContent : CcMetrics.tileInactiveSubtitle;
+     }
+     readonly property color iconColor: {
+         if (!available)
+             return Theme.onSurface_38;
++        if (Theme.greywardGraphite && !bare && (hasIconBox || showsActive))
++            return showsActive ? Theme.primary : Theme.surfaceVariantText;
+         if (hasIconBox)
+             return showsActive ? CcMetrics.tileActiveContent : CcMetrics.tileInactiveContent;
+         // Without a body, toggles show their state in the icon tint alone.
+@@ -126,13 +141,17 @@
+         return bodyActive ? CcMetrics.tileActiveContent : root.restIconColor;
+     }
+     readonly property color iconBoxColor: {
++        if (Theme.greywardGraphite)
++            return "transparent";
+         if (!available)
+             return Theme.onSurface_12;
+         return showsActive ? CcMetrics.tileActiveColor : CcMetrics.iconBoxInactiveColor;
+     }
+ 
+-    property real bodyRadius: bodyLayer.pressed && Theme.shapeMorph ? Math.min(Theme.cornerRadiusM, width / 2, bodyHeight / 2) : restRadius
++    property real bodyRadius: bodyLayer.pressed && Theme.shapeMorph && !Theme.greywardGraphite ? Math.min(Theme.cornerRadiusM, width / 2, bodyHeight / 2) : restRadius
+     property real iconBoxRadius: {
++        if (Theme.greywardGraphite)
++            return Theme.spacingS;
+         if (boxLayer.pressed && Theme.shapeMorph)
+             return Math.min(Theme.cornerRadiusS, CcMetrics.iconBoxSize / 2);
+         if (showsActive && Theme.shapeMorph)
+@@ -215,18 +234,42 @@
+     Rectangle {
+         id: body
+ 
++        Rectangle {
++            // One horizontal rule across a row. Do not extend the hit area.
++            visible: root.joined
++            anchors.left: parent.left
++            anchors.right: parent.right
++            anchors.leftMargin: -CcMetrics.gridGap / 2
++            anchors.rightMargin: -CcMetrics.gridGap / 2
++            y: parent.height + Math.floor(CcMetrics.gridGap / 2) - 1
++            height: 1
++            color: Qt.alpha(Theme.surfaceText, 0.1)
++        }
++
++        // A shape as well as tint distinguishes an enabled toggle.
++        Rectangle {
++            visible: Theme.greywardGraphite && root.showsActive && !root.bare
++            anchors.left: parent.left
++            anchors.verticalCenter: parent.verticalCenter
++            anchors.leftMargin: Theme.spacingXS
++            width: 3
++            height: Math.min(20, root.bodyHeight / 2)
++            radius: 1
++            color: Theme.primary
++        }
++
+         anchors.fill: parent
+         anchors.topMargin: root.bodyInset
+         anchors.bottomMargin: root.bodyInset
+         radius: root.bodyRadius
+         color: root.bodyColor
+-        border.width: root.bare ? 0 : Theme.layerOutlineWidth
++        border.width: root.bare || Theme.greywardGraphite ? 0 : Theme.layerOutlineWidth
+         border.color: Theme.outlineMedium
+ 
+         Behavior on color {
+             enabled: root.morphs
+             ColorAnimation {
+-                duration: Theme.expressiveDurations.expressiveEffects
++                duration: Theme.greywardGraphite ? Theme.motionMs(130) : Theme.expressiveDurations.expressiveEffects
+                 easing.type: Easing.BezierSpline
+                 easing.bezierCurve: Theme.expressiveCurves.expressiveEffects
+             }
+@@ -305,7 +348,7 @@
+                 height: width
+                 radius: root.hasIconBox ? root.iconBoxRadius : 0
+                 color: root.hasIconBox ? root.iconBoxColor : "transparent"
+-                border.width: root.hasIconBox ? Theme.layerOutlineWidth : 0
++                border.width: root.hasIconBox && !Theme.greywardGraphite ? Theme.layerOutlineWidth : 0
+                 border.color: Theme.outlineMedium
+                 activeFocusOnTab: root.showExpand && root.toggle && root.acceptsInput
+                 Accessible.role: root.toggle ? Accessible.CheckBox : Accessible.Button
+@@ -335,11 +378,20 @@
+                     }
+                 }
+ 
++                Rectangle {
++                    visible: Theme.greywardGraphite && root.showExpand && root.toggle && !root.stacked
++                    anchors.right: parent.right
++                    anchors.verticalCenter: parent.verticalCenter
++                    width: 1
++                    height: Math.round(parent.height * 0.6)
++                    color: Theme.outlineVariant
++                }
++
+                 DIcon {
+                     id: tileIcon
+                     anchors.centerIn: parent
+                     name: root.iconName
+-                    size: root.hasIconBox ? CcMetrics.iconBoxIconSize : CcMetrics.tileIconSize
++                    size: root.hasIconBox || Theme.greywardGraphite ? CcMetrics.iconBoxIconSize : CcMetrics.tileIconSize
+                     color: root.iconColor
+                     filled: root.showsActive
+                     rotation: root.iconRotation
+@@ -384,11 +436,23 @@
+                 sourceComponent: root.tallContent
+             }
+ 
++            DIcon {
++                visible: labels.detailLink
++                anchors.right: parent.right
++                anchors.verticalCenter: parent.verticalCenter
++                size: Theme.iconSizeSmall
++                name: "chevron_right"
++                rotation: I18n.isRtl ? 180 : 0
++                color: root.available && (bodyLayer.hovered || root.activeFocus) ? Theme.primary : root.subtitleColor
++                opacity: root.available && (bodyLayer.hovered || root.activeFocus) ? 1 : 0.70
++            }
+             Item {
+                 id: labels
+                 objectName: "tileLabels"
+-                x: root.stacked || root.LayoutMirroring.enabled ? 0 : root.baseIconExtent + root.textGap
+-                width: root.stacked ? parent.width : Math.max(0, parent.width - root.baseIconExtent - root.textGap)
++                readonly property bool detailLink: root.joined && (root.showExpand || root.opensPage) && parent.width > Theme.iconSize * 7
++                readonly property real trailing: detailLink ? Theme.iconSizeSmall + Theme.spacingXS : 0
++                x: root.stacked ? 0 : root.LayoutMirroring.enabled ? trailing : root.baseIconExtent + root.textGap
++                width: root.stacked ? parent.width : Math.max(0, parent.width - root.baseIconExtent - root.textGap - trailing)
+                 y: root.stacked ? iconBox.y + iconBox.height + Theme.spacingS : root.expanded ? (root.headerHeight - height) / 2 : (parent.height - height) / 2
+                 height: root.labelHeight
+ 
+@@ -398,7 +462,7 @@
+                     width: parent.width
+                     text: root.densePill && root.denseTitle !== "" ? root.denseTitle : root.title
+                     color: root.contentColor
+-                    font.pixelSize: root.denseText ? Theme.fontSizeMedium : Theme.fontSizeLarge
++                    font.pixelSize: root.denseText || Theme.greywardGraphite ? Theme.fontSizeMedium : Theme.fontSizeLarge
+                     font.weight: Theme.fontWeightMedium
+                     elide: Text.ElideRight
+                     wrapMode: root.stacked ? Text.Wrap : Text.NoWrap
+@@ -413,7 +477,7 @@
+                     width: parent.width
+                     text: root.subtitle
+                     color: root.subtitleColor
+-                    font.pixelSize: root.denseText ? Theme.fontSizeSmall : Theme.fontSizeMedium
++                    font.pixelSize: root.denseText || Theme.greywardGraphite ? Theme.fontSizeSmall : Theme.fontSizeMedium
+                     elide: Text.ElideRight
+                     wrapMode: Text.NoWrap
+                     horizontalAlignment: root.stacked && root.narrow ? Text.AlignHCenter : Text.AlignLeft
+--- a/quickshell/Modules/ControlCenter/Widgets/NetworkTile.qml
++++ b/quickshell/Modules/ControlCenter/Widgets/NetworkTile.qml
+@@ -94,6 +94,8 @@
+             return NetworkService.wifiEnabled;
+         }
+     }
++    // A powered Wi-Fi radio alone does not establish a connection.
++    highlightActive: active && (NetworkService.ethernetConnected || NetworkService.wifiConnected || NetworkService.cellularConnected)
+     showExpand: true
+     available: widgetDef?.enabled ?? true
+ 
+--- a/quickshell/Modals/DLauncherV2/ResultsList.qml
++++ b/quickshell/Modals/DLauncherV2/ResultsList.qml
+@@ -46,6 +46,7 @@
+     readonly property int _densityLevel: Theme.densityLevel
+     readonly property int pageRows: Math.max(1, Math.floor((height - LauncherMetrics.fadeLength) / (LauncherMetrics.rowHeight + LauncherMetrics.rowGap)))
+     property real availableHeight: 0
++    property bool wholeRows: false
+     // Set while the host animates height, so fitted cells settle once instead of every frame
+     required property bool resizing
+     // Content-sized hosts follow fittedHeight, so their cells fit the budget rather than the current height
+@@ -57,7 +58,8 @@
+         const viewport = availableHeight - inset;
+         if (rows.length === 0 || _visualModel.height <= viewport + 1)
+             return availableHeight;
+-        const limit = viewport - LauncherMetrics.fadeLength;
++        const fade = wholeRows ? 0 : LauncherMetrics.fadeLength;
++        const limit = viewport - fade;
+         let fitted = 0;
+         for (let i = 0; i < rows.length; i++) {
+             const bottom = starts[i] + rows[i].height;
+@@ -67,9 +69,10 @@
+                     return availableHeight;
+                 break;
+             }
+-            fitted = bottom;
+-        }
+-        return fitted > 0 ? Math.min(viewport, fitted + LauncherMetrics.fadeLength) + inset : availableHeight;
++            if (!wholeRows || rows[i].type !== "header")
++                fitted = bottom;
++        }
++        return fitted > 0 ? Math.min(viewport, fitted + fade) + inset : availableHeight;
+     }
+ 
+     signal itemRightClicked(int index, var item, real mouseX, real mouseY)
+@@ -804,6 +807,7 @@
+                 height: card ? card.surfaceHeight : Math.max(0, (mainListView.currentItem?.height ?? 0) - (tiled ? LauncherMetrics.tileGap : LauncherMetrics.rowGap))
+                 visible: row?.type === "list_item" || gridRow && column >= 0 || card !== null
+                 ring: card !== null
++                rail: Theme.greywardGraphite && !tiled
+ 
+                 // Cards move while the row resizes, so the ring sits on its card and only the way from the last one is animated
+                 property Item lastCard
+@@ -861,16 +865,27 @@
+                         x: delegateRoot.x
+                         y: delegateRoot.y
+                         width: delegateRoot.width
+-                        height: delegateRoot.height - LauncherMetrics.rowGap
++                        height: Theme.greywardGraphite ? delegateRoot.height : delegateRoot.height - LauncherMetrics.rowGap
+                         z: -1
+                         visible: delegateRoot.visible
+                         color: Theme.foregroundColor(Theme.cardSurface, Theme.isFloatingWindow(root))
+                         border.width: Theme.layerOutlineWidth
+                         border.color: Theme.outlineMedium
+-                        radius: Theme.groupedListInnerRadius
+-                        topLeftRadius: delegateRoot.rowData?.firstInGroup ? Theme.groupedListOuterRadius : radius
++                        radius: Theme.greywardGraphite ? 0 : Theme.groupedListInnerRadius
++                        readonly property real outerRadius: Theme.greywardGraphite ? Theme.spacingS : Theme.groupedListOuterRadius
++                        topLeftRadius: delegateRoot.rowData?.firstInGroup ? outerRadius : radius
+                         topRightRadius: topLeftRadius
+-                        bottomLeftRadius: delegateRoot.rowData?.lastInGroup ? Theme.groupedListOuterRadius : radius
++                        bottomLeftRadius: delegateRoot.rowData?.lastInGroup ? outerRadius : radius
++                        Rectangle {
++                            anchors.bottom: parent.bottom
++                            anchors.left: parent.left
++                            anchors.leftMargin: LauncherMetrics.rowPadding * 2 + LauncherMetrics.iconSize
++                            anchors.right: parent.right
++                            anchors.rightMargin: LauncherMetrics.rowPadding
++                            visible: Theme.greywardGraphite && !delegateRoot.rowData?.lastInGroup
++                            height: 1
++                            color: Qt.alpha(Theme.surfaceText, 0.07)
++                        }
+                         bottomRightRadius: bottomLeftRadius
+                     }
+                 }
+--- a/quickshell/Modals/DLauncherV2/Components/LauncherRow.qml
++++ b/quickshell/Modals/DLauncherV2/Components/LauncherRow.qml
+@@ -70,8 +70,16 @@
+     readonly property bool showLeadingIcon: isFolder || ((SettingsData.dankLauncherV2ShowAppIcons || item?.type !== "app") && !(item?.type === "dmenu" && item?.data?.nonSelectable && !item?.icon))
+     readonly property int folderMemberCount: item?.data?.members?.length ?? 0
+     readonly property string subtitleText: {
+-        if (!isFolder)
+-            return item?.subtitle ?? "";
++        if (!isFolder) {
++            const description = item?.subtitle ?? "";
++            if (Theme.greywardGraphite && item?.type === "app") {
++                const label = String(item.name ?? "").trim().toLowerCase();
++                const plain = String(description).trim().toLowerCase();
++                if (plain === label || plain === "greyward " + label || plain === "dms")
++                    return "";
++            }
++            return description;
++        }
+         if (folderMemberCount === 1)
+             return I18n.tr("%1 app", "launcher folder member count, singular, %1 is 1").arg(folderMemberCount);
+         return I18n.tr("%1 apps", "launcher folder member count, plural, %1 is a number").arg(folderMemberCount);
+@@ -141,7 +149,7 @@
+             text: root.item?._hName ?? root.item?.name ?? ""
+             // RichText ignores elide and maximumLineCount, so only dmenu markup rows get it.
+             textFormat: !root.item?._hRich ? Text.PlainText : root.item.data?.markup ? Text.RichText : Text.StyledText
+-            font.pixelSize: Theme.fontSizeLarge
++            font.pixelSize: Theme.greywardGraphite ? Theme.fontSizeMedium : Theme.fontSizeLarge
+             font.weight: (root.item?.type === "dmenu" && root.item?.data?.urgent) ? Theme.fontWeightBold : Theme.fontWeightMedium
+             font.family: Theme.fontFamily
+             color: (root.item?.type === "dmenu" && root.item?.data?.urgent) ? Theme.error : root.item?.data?.active ? Theme.primary : root.contentColor
+@@ -276,6 +284,7 @@
+         Rectangle {
+             visible: !!root.item?.type && root.item.type !== "app" && root.item.type !== "folder" && root.item.type !== "plugin_browse" && root.item.type !== "dmenu" && !Live.isLive(root.item.section)
+                 && (!root.controller?.activePluginName || (root.item.badgeLabel ?? "").length > 0)
++                && !(Theme.greywardGraphite && root.controller?.searchMode === "all" && root.item.type === "setting" && root.item.section === "settings" && root.item.pluginId === "dms_settings_search")
+             width: typeBadge.implicitWidth + Theme.spacingS * 2
+             height: Theme.iconSizeMedium
+             radius: Theme.fullRadius(width, height)
+--- a/quickshell/Modals/DLauncherV2/Components/LauncherHighlight.qml
++++ b/quickshell/Modals/DLauncherV2/Components/LauncherHighlight.qml
+@@ -1,3 +1,4 @@
++import QtQuick
+ import qs.Common
+ import qs.DCommon.Common
+ import qs.DCommon.Widgets
+@@ -5,8 +6,19 @@
+ DListHighlight {
+     // Cards keep their translucent surface: selection is a tint and a thin ring, not an opaque fill
+     property bool ring: false
+-    color: ring ? Theme.primaryHoverLight : Style.selectedContainer
+-    radius: ring ? Theme.cornerRadiusXL : Style.groupedListInnerRadius
++    property bool rail: false
++    color: ring ? Theme.primaryHoverLight : rail ? Theme.surfaceContainerHighest : Style.selectedContainer
++    Rectangle {
++        anchors.left: parent.left
++        anchors.leftMargin: Theme.spacingXS
++        anchors.verticalCenter: parent.verticalCenter
++        visible: parent.rail
++        radius: 1
++        color: Theme.primary
++        width: 3
++        height: Math.min(parent.height / 2, Theme.iconSize)
++    }
++    radius: ring ? Theme.cornerRadiusXL : rail ? Theme.spacingS : Style.groupedListInnerRadius
+     border.width: ring ? Theme.outlineWidth : 0
+     border.color: Theme.primary
+ }
+--- a/quickshell/Modules/Settings/WallpaperColorsTab.qml
++++ b/quickshell/Modules/Settings/WallpaperColorsTab.qml
+@@ -260,6 +260,7 @@
+ 
+                     DButton {
+                         id: profilesLink
++                        shape: Theme.greywardGraphite ? "square" : "round"
+                         maximumWidth: parent.width
+                         wrapText: true
+                         iconName: "style"
+@@ -272,6 +273,7 @@
+ 
+                     DButton {
+                         id: wallpapersLink
++                        shape: Theme.greywardGraphite ? "square" : "round"
+                         maximumWidth: parent.width
+                         wrapText: true
+                         iconName: "wallpaper"
+@@ -284,6 +286,7 @@
+ 
+                     DButton {
+                         id: lockLink
++                        shape: Theme.greywardGraphite ? "square" : "round"
+                         maximumWidth: parent.width
+                         wrapText: true
+                         iconName: "settings"
+--- a/quickshell/DCommon/Settings/SettingsTokens.qml
++++ b/quickshell/DCommon/Settings/SettingsTokens.qml
+@@ -2,6 +2,7 @@
+ import qs.DCommon.Common
+ 
+ QtObject {
++    readonly property bool graphite: Style.theme?.greywardGraphite ?? false
+     readonly property real densityStepS: Style.densityLevel * Style.spacingXS
+     readonly property real densityStepM: Style.densityLevel * Style.spacingS
+ 
+@@ -14,9 +15,9 @@
+     readonly property real cardGap: Style.spacingL + densityStepS
+ 
+     readonly property real rowPaddingH: Style.spacingL + Style.spacingXS + densityStepS
+-    readonly property real rowPaddingV: Style.spacingL + densityStepS
++    readonly property real rowPaddingV: (graphite ? Style.spacingM : Style.spacingL) + densityStepS
+     readonly property real rowMinHeight: Math.max(Style.listItemHeight + densityStepM, Style.buttonHeightS + Style.spacingXS)
+-    readonly property real rowMinHeightTwoLine: Style.listItemTwoLineHeight + densityStepM
++    readonly property real rowMinHeightTwoLine: Style.listItemTwoLineHeight + densityStepM - (graphite ? Style.spacingS : 0)
+     readonly property real rowContentSpacing: Style.spacingL
+     readonly property real rowTextMinWidth: 140
+     readonly property real sliderButtonBleed: (Style.iconButtonSize - Style.iconSizeMedium) / 2
+@@ -30,17 +31,17 @@
+     readonly property real layoutPreviewRatio: 0.4
+     readonly property real layoutPreviewSplit: 0.3
+ 
+-    readonly property real sidebarWidth: 336
++    readonly property real sidebarWidth: graphite ? 292 : 336
+     readonly property real paneMargin: Style.windowInset
+-    readonly property real navIconSize: Style.avatarSize
+-    readonly property bool navIconBadges: !Style.classicStyle
+-    readonly property real navItemMinHeight: rowMinHeight
++    readonly property real navIconSize: graphite ? Style.iconSizeMedium : Style.avatarSize
++    readonly property bool navIconBadges: !graphite && !Style.classicStyle
++    readonly property real navItemMinHeight: graphite ? Math.max(Style.theme.minimumTouchTargetSize, rowMinHeight - Style.spacingM) : rowMinHeight
+     readonly property real sidebarGroupGap: Style.spacingM
+     readonly property real searchBarGap: Style.spacingM
+ 
+     readonly property bool continuousGroups: Style.classicStyle
+-    readonly property real groupGap: continuousGroups ? 0 : Style.groupedListGap
+-    readonly property real groupInnerRadius: continuousGroups ? 0 : Style.groupedListInnerRadius
++    readonly property real groupGap: continuousGroups ? 0 : graphite ? 1 : Style.groupedListGap
++    readonly property real groupInnerRadius: continuousGroups || graphite ? 0 : Style.groupedListInnerRadius
+     // Rows share one frame in a continuous group so Layer outline never doubles up between them
+     readonly property real groupEdgeWidth: continuousGroups ? 0 : Style.layerOutlineWidth
+     readonly property real groupFrameWidth: continuousGroups ? Style.layerOutlineWidth : 0
+@@ -48,7 +49,7 @@
+ 
+     readonly property real disabledOpacity: 0.38
+     readonly property real highlightBlend: 0.2
+-    readonly property color rowColor: Style.foregroundColor(Style.hostChipSurface, true)
++    readonly property color rowColor: graphite ? Style.blend(Style.surface, Style.surfaceText, 0.037) : Style.foregroundColor(Style.hostChipSurface, true)
+     readonly property color controlSurface: Style.lightSurfaces ? Style.chipSurface : Style.chipSurfaceNested
+     readonly property color controlColor: Style.foregroundColor(controlSurface, true)
+     readonly property color rowHighlightColor: Style.withAlpha(Style.primary, highlightBlend)
+--- a/quickshell/DCommon/Settings/SettingsSectionLabel.qml
++++ b/quickshell/DCommon/Settings/SettingsSectionLabel.qml
+@@ -53,14 +53,14 @@
+     StyledText {
+         id: label
+         anchors.left: parent.left
+-        anchors.leftMargin: Style.spacingS
++        anchors.leftMargin: SettingsMetrics.graphite ? 0 : Style.spacingS
+         anchors.right: actionsRow.left
+         anchors.rightMargin: Style.spacingS
+         anchors.verticalCenter: parent.verticalCenter
+         anchors.verticalCenterOffset: (root.topGap - root.bottomGap) / 2
+         text: root.text
+-        font.pixelSize: Style.fontSizeMedium
+-        font.weight: Style.fontWeightMedium
++        font.pixelSize: SettingsMetrics.graphite ? Style.fontSizeLarge : Style.fontSizeMedium
++        font.weight: SettingsMetrics.graphite ? Style.shiftedFontWeight(Font.DemiBold) : Style.fontWeightMedium
+         color: Style.primary
+         wrapMode: Text.WordWrap
+         horizontalAlignment: Text.AlignLeft
+--- a/quickshell/Modules/Settings/Widgets/SettingsMetrics.qml
++++ b/quickshell/Modules/Settings/Widgets/SettingsMetrics.qml
+@@ -20,6 +20,7 @@
+     // Centers the page title on the sidebar search field
+     readonly property real pageHeaderHeight: Theme.fieldHeightLarge + paneMargin * 2
+     readonly property real heroPadding: rowPaddingV
++    readonly property real searchBarGap: Theme.spacingM
+     readonly property real avatarSize: 64
+     readonly property real splitDividerHeight: Theme.iconSize
+     readonly property real choiceCardPreviewRatio: 10 / 16
+@@ -29,7 +30,7 @@
+     readonly property real wallpaperThumbRatio: 10 / 16
+     readonly property int wallpaperThumbCache: 1024
+     readonly property int wallpaperGridColumns: 5
+-    readonly property real wallpaperHeroLockShare: 0.3
++    readonly property real wallpaperHeroLockShare: Theme.greywardGraphite ? 0.4 : 0.3
+     readonly property int wallpaperCarouselItems: 5
+     readonly property int wallpaperPoolRows: 2
+     readonly property real bannerTextMinWidth: 100
+@@ -39,20 +40,21 @@
+     readonly property real emptyStateHeight: 100
+     readonly property real noteMaxHeight: 160
+     // On light surfaces the rows are the white cards, so the pane stays at the host tone, the sidebar recesses under it and controls step down to chips
+-    readonly property color sidebarColor: Theme.lightSurfaces ? Theme.foregroundColor(Theme.hostRecessSurface, true) : "transparent"
++    readonly property color sidebarColor: Theme.greywardGraphite ? Theme.surfaceVariant : Theme.lightSurfaces ? Theme.foregroundColor(Theme.hostRecessSurface, true) : "transparent"
+     // Pure black keeps the window itself on the black host
+-    readonly property color paneColor: Theme.lightSurfaces || Theme.pureBlackSurfaces ? "transparent" : Theme.floatingWindowNestedSurface
++    readonly property color paneColor: Theme.greywardGraphite ? Theme.surface : Theme.lightSurfaces || Theme.pureBlackSurfaces ? "transparent" : Theme.floatingWindowNestedSurface
+     readonly property bool sidebarTwoTone: SettingsData.settingsWindowSidebarTone === "two"
+     // One tone runs the pane surface under the sidebar too
+-    readonly property color windowSidebarColor: sidebarTwoTone ? sidebarColor : paneColor
+-    readonly property color windowPaneColor: paneColor
+-    readonly property int transitionDuration: Theme.expressiveDurations.expressiveFastSpatial
++    readonly property color windowSidebarColor: sidebarTwoTone ? sidebarColor : windowPaneColor
++    readonly property color windowPaneColor: Theme.greywardGraphite ? Theme.blend(paneColor, Qt.rgba(0, 0, 0, 1), 0.28) : paneColor
++    readonly property color selectedRowColor: Theme.greywardGraphite ? Theme.surfaceContainerHighest : Theme.selectedContainer
++    readonly property int transitionDuration: Theme.greywardGraphite ? (Theme.reduceMotion ? 0 : Theme.motionMs(140)) : Theme.expressiveDurations.expressiveFastSpatial
+     // M3 transitions stay on the legacy emphasized easing: MaterialFadeThrough and MaterialSharedAxis in material-components-android
+-    readonly property int pageTransitionDuration: Theme.motionMs(450)
++    readonly property int pageTransitionDuration: Theme.greywardGraphite && Theme.reduceMotion ? 0 : Theme.motionMs(Theme.greywardGraphite ? 185 : 450)
+     readonly property var pageTransitionCurve: [0.05, 0, 0.133333, 0.06, 0.166666, 0.4, 0.208333, 0.82, 0.25, 1, 1, 1]
+     readonly property real pageFadeThreshold: 0.35
+-    readonly property real pageEnterScale: 0.92
+-    readonly property real pageSlideDistance: 30
++    readonly property real pageEnterScale: Theme.greywardGraphite ? 0.995 : 0.92
++    readonly property real pageSlideDistance: Theme.greywardGraphite ? Theme.spacingS : 30
+     readonly property int pageCacheLimit: 6
+     // A hub's header cards sit in a loader and a column below the page's own column
+     readonly property int deferredCardSearchDepth: 3
+--- a/quickshell/Modules/Settings/Widgets/SettingsSidebarItem.qml
++++ b/quickshell/Modules/Settings/Widgets/SettingsSidebarItem.qml
+@@ -1,3 +1,78 @@
++import QtQuick
++import QtQuick.Shapes
++import qs.Common
+ import qs.DCommon.Settings as DSettings
+ 
+-DSettings.SettingsSidebarItem {}
++DSettings.SettingsSidebarItem {
++    id: root
++    iconName: linework === "" ? categoryIcon : ""
++    property string categoryIcon: ""
++    readonly property bool graphiteCategory: Theme.greywardGraphite && categoryIcon !== ""
++    // Original category outlines share a 24-unit optical grid. Unknown and
++    // third-party entries retain the provider's own symbolic icon.
++    readonly property string linework: {
++        if (!graphiteCategory)
++            return "";
++        switch (categoryIcon) {
++        case "wallpaper": return "M5 4H19Q21 4 21 6V18Q21 20 19 20H5Q3 20 3 18V6Q3 4 5 4Z M3 16L8.5 10.5L14 16 M12 14L15 11L21 17 M16 7.6H16.3";
++        case "layers": return "M2 8L12 3L22 8L12 13Z M2 12L12 17L22 12 M2 16L12 21L22 16";
++        case "animation": return "M13 5A7 7 0 1 1 13 19A7 7 0 1 1 13 5Z M6 6Q.5 12 6 18 M10 9L15 12L10 15Z";
++        case "accessibility_new": return "M10 5A2 2 0 1 0 14 5A2 2 0 1 0 10 5Z M3 8L12 10L21 8 M12 10V14 M7 21L12 14L17 21";
++        case "toolbar": return "M5 4H19Q21 4 21 6V18Q21 20 19 20H5Q3 20 3 18V6Q3 4 5 4Z M3 14H21 M6.2 17H6.5 M9.6 17H10";
++        case "dock_to_bottom": return "M3 16H21V20H3Z M6 11V6 M12 11V3 M18 11V7";
++        case "grid_view": return "M4 4H10V10H4Z M14 4H20V10H14Z M4 14H10V20H4Z M14 17H20 M17 14V20";
++        case "widgets": return "M4 4H11V20H4Z M15 4H20V9H15Z M15 13H20V20H15Z";
++        case "notifications": return "M4 17L6 14V10A6 6 0 0 1 18 10V14L20 17Z M12 2V4 M10 20Q12 22 14 20";
++        case "picture_in_picture": return "M20 9V5H3V18H8 M11 12H21V20H11Z";
++        case "digital_wellbeing": return "M12 19L5 12C-1 6 7 1 12 7C17 1 25 6 19 12Z M6 12H10L12 10L14 14L16 12H19";
++        case "volume_up": return "M3 9H7L12 5V19L7 15H3Z M16 9Q18.6 12 16 15 M19 6Q24 12 19 18";
++        case "monitor": return "M5 4H19Q21 4 21 6V14Q21 16 19 16H5Q3 16 3 14V6Q3 4 5 4Z M12 16V20 M8 20H16";
++        case "keyboard": return "M3 6H21V18H3Z M6 10H6.3 M10 10H10.3 M14 10H14.3 M18 10H18.3 M8 14H16";
++        case "power_settings_new": return "M12 3V11.5 M7.4 5.6A8.3 8.3 0 1 0 16.6 5.6";
++        case "wifi": return "M2 8Q12 -.5 22 8 M5 12Q12 5.5 19 12 M8 15.5Q12 12 16 15.5 M11.5 19H12.5";
++        case "account_circle": return "M8 8A4 4 0 1 0 16 8A4 4 0 1 0 8 8Z M4 20Q4 14 12 14Q20 14 20 20Z";
++        case "lock": return "M5 10H19V20H5Z M8 10V7A4 4 0 0 1 16 7V10 M12 14V16";
++        case "apps": return "M3 5H21V19H3Z M3 9H21 M9 9V19";
++        case "schedule": return "M3 12A9 9 0 1 0 21 12A9 9 0 1 0 3 12Z M12 7V12L16 14";
++        case "memory": return "M5 5H19V19H5Z M9 9H15V15H9Z M9 2V5 M15 2V5 M9 19V22 M15 19V22 M2 9H5 M2 15H5 M19 9H22 M19 15H22";
++        case "extension": return "M4 7H9V5A3 3 0 0 1 15 5V7H20V11H18A2 2 0 0 0 18 15H20V20H4Z";
++        case "info": return "M3 12A9 9 0 1 0 21 12A9 9 0 1 0 3 12Z M11.8 7.5H12.2 M11 11H12.5V16 M10 16H15";
++        default: return "";
++        }
++    }
++
++    Binding on color { when: Theme.greywardGraphite; value: root.active ? SettingsMetrics.selectedRowColor : "transparent" }
++    Binding on topRadius { when: Theme.greywardGraphite; value: Theme.spacingS }
++    Binding on bottomRadius { when: Theme.greywardGraphite; value: Theme.spacingS }
++    Rectangle {
++        anchors.left: parent.left
++        anchors.leftMargin: Theme.spacingXS
++        anchors.verticalCenter: parent.verticalCenter
++        width: 3
++        height: Theme.iconSize
++        radius: 1.5
++        color: Theme.primary
++        visible: Theme.greywardGraphite && root.active
++    }
++    Loader {
++        active: root.linework !== ""
++        anchors.verticalCenter: parent.verticalCenter
++        anchors.left: parent.left
++        anchors.leftMargin: Theme.spacingL
++        width: Theme.iconSizeMedium
++        height: width
++        sourceComponent: Shape {
++            preferredRendererType: Shape.CurveRenderer
++            transform: Scale { xScale: Theme.iconSizeMedium / 24; yScale: xScale }
++            ShapePath {
++                strokeColor: root.active ? Theme.primary : Theme.surfaceVariantText
++                strokeWidth: 1.8
++                capStyle: ShapePath.RoundCap
++                joinStyle: ShapePath.RoundJoin
++                fillColor: "transparent"
++                PathSvg { path: root.linework }
++            }
++        }
++    }
++
++}
+--- a/quickshell/Modals/Settings/SettingsSidebar.qml
++++ b/quickshell/Modals/Settings/SettingsSidebar.qml
+@@ -248,6 +248,10 @@
+ 
+     DSearchField {
+         id: searchField
++        Binding on cornerRadius { when: Theme.greywardGraphite; value: Theme.spacingS }
++        Binding on focusedBorderWidth { when: Theme.greywardGraphite; value: Math.max(1, Theme.focusRingWidth / 2) }
++        Binding on focusedBorderColor { when: Theme.greywardGraphite; value: Theme.primary }
++        Binding on backgroundColor { when: Theme.greywardGraphite; value: Theme.surface }
+ 
+         anchors.left: parent.left
+         anchors.right: parent.right
+@@ -255,7 +259,8 @@
+         anchors.topMargin: root.topInset
+         anchors.leftMargin: SettingsMetrics.paneMargin
+         anchors.rightMargin: SettingsMetrics.paneMargin
+-        placeholderText: I18n.tr("Search settings", "settings search field placeholder")
++        Accessible.name: I18n.tr("Search settings", "settings search field placeholder")
++        placeholderText: Theme.greywardGraphite ? I18n.tr("Search") : Accessible.name
+         rightAccessoryWidth: avatarButton.visible ? avatarButton.width + Theme.spacingXS : 0
+         onFocusStateChanged: hasFocus => {
+             root.searchFocused = hasFocus;
+@@ -463,6 +468,17 @@
+                         width: parent.width
+                         height: groupColumn.height
+ 
++                        Rectangle {
++                            anchors.left: parent.left
++                            anchors.right: parent.right
++                            anchors.leftMargin: Theme.spacingM
++                            anchors.rightMargin: Theme.spacingM
++                            y: -Math.floor(SettingsMetrics.sidebarGroupGap / 2)
++                            height: 1
++                            color: Qt.alpha(Theme.surfaceText, 0.1)
++                            visible: Theme.greywardGraphite && parent.y > 0 && parent.height > 0
++                        }
++
+                         Column {
+                             id: groupColumn
+                             width: parent.width
+@@ -504,7 +520,7 @@
+                                     visible: SettingsTabs.isVisible(SettingsTabs.page(modelData.id))
+                                     isFirstInGroup: groupColumn.visibleIds[0] === modelData.id
+                                     isLastInGroup: groupColumn.visibleIds[groupColumn.visibleIds.length - 1] === modelData.id
+-                                    iconName: modelData.icon || ""
++                                    categoryIcon: modelData.icon || ""
+                                     title: modelData.text || ""
+                                     hint: SettingsTabs.hubHint(modelData)
+                                     accent: SettingsTabs.accentFor(modelData.id)
+--- a/quickshell/Modals/Settings/SettingsModal.qml
++++ b/quickshell/Modals/Settings/SettingsModal.qml
+@@ -391,10 +391,10 @@
+ 
+             Rectangle {
+                 anchors.left: parent.left
+-                width: Theme.layerOutlineWidth
++                width: Theme.greywardGraphite ? 1 : Theme.layerOutlineWidth
+                 height: parent.height
+-                color: Theme.outlineMedium
+-                visible: width > 0 && !settingsModal.isCompactMode && SettingsMetrics.sidebarTwoTone
++                color: Theme.greywardGraphite ? Qt.alpha(Theme.surfaceText, 0.10) : Theme.outlineMedium
++                visible: width > 0 && !settingsModal.isCompactMode && (Theme.greywardGraphite || SettingsMetrics.sidebarTwoTone)
+             }
+         }
+ 
+--- a/quickshell/Modules/ControlCenter/Widgets/AudioSliderRow.qml
++++ b/quickshell/Modules/ControlCenter/Widgets/AudioSliderRow.qml
+@@ -19,6 +19,7 @@
+             return AudioService.volumeIconName(node);
+         return audible ? "mic" : "mic_off";
+     }
++    readoutSuffix: "%"
+     sliderLabel: isInput ? I18n.tr("Input Volume") : I18n.tr("Volume")
+     iconLabel: audio?.muted ? I18n.tr("Unmute") : I18n.tr("Mute")
+     sliderEnabled: audio !== null

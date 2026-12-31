@@ -31,7 +31,7 @@ def main():
         if local is not None:
             data = local.read_bytes()
         else:
-            url = 'https://github.com/jtheoof/swappy/releases/download/v1.5.1/' + name
+            url = 'https://github.com/jtheoof/swappy/releases/download/v' + manifest['version'] + '/' + name
             with urllib.request.urlopen(url, timeout=60) as response:
                 data = response.read(4 * 1024 * 1024)
         if hashlib.sha256(data).hexdigest() != expected:

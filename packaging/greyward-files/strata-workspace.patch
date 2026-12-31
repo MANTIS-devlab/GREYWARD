@@ -1,0 +1,2153 @@
+--- a/crates/strata-app/src/open_failed/greyward.rs
++++ b/crates/strata-app/src/open_failed/greyward.rs
+@@ -196,7 +196,7 @@
+                         label("Unlocking restores normal access for apps until you lock this folder again.",
+                               "Les applications retrouveront leur accès habituel jusqu’au prochain verrouillage."))
+                         .for_tab(target.tab)
+-                        .offering(Offer::new(label("Unlock", "Déverrouiller"), IconName::Lock,
++                        .offering(Offer::new(label("Unlock", "Déverrouiller"), IconName::UnlockProtectedFolder,
+                             move |app| target.authorize(app, &release)).explicit_choice());
+                     error_dialog::show(app, prompt);
+                 }
+--- a/crates/strata-core/src/model/mod.rs
++++ b/crates/strata-core/src/model/mod.rs
+@@ -848,7 +848,15 @@
+ }
+ 
+ #[derive(Clone, Debug, Eq, PartialEq)]
++pub struct Launcher {
++    pub label: String,
++    pub icon: String,
++}
++
++#[derive(Clone, Debug, Eq, PartialEq)]
+ pub struct FileEntry {
++    /// Display only. Never changes the target, file operations or launch policy.
++    pub launcher: Option<std::sync::Arc<Launcher>>,
+     pub location: Location,
+     /// Physical source for virtual entries; `location` remains their operational identity.
+     pub thumbnail_path: Option<PathBuf>,
+@@ -871,6 +879,11 @@
+ }
+ 
+ impl FileEntry {
++    /// The visible label for Name collation. Never use as a filesystem path.
++    pub fn listing_label(&self) -> &str {
++        self.launcher.as_deref().map_or(self.display_name.as_str(), |app| app.label.as_str())
++    }
++
+     pub fn local_thumbnail_path(&self) -> Option<&Path> {
+         self.location
+             .native_path()
+--- a/crates/strata-fs/src/adapters/local_files.rs
++++ b/crates/strata-fs/src/adapters/local_files.rs
+@@ -49,6 +49,8 @@
+ mod icon_cache;
+ mod monitor_changes;
+ mod monitors;
++mod launcher;
++pub(crate) use launcher::verified as desktop_launcher;
+ mod native;
+ mod recent;
+ mod remote;
+@@ -186,7 +188,11 @@
+     gio::spawn_blocking(move || {
+         let info = file.query_info(attributes, flags, Some(&cancellable))?;
+         cancellable.set_error_if_cancelled()?;
+-        Ok(entry_from_info(location, info))
++        let mut entry = entry_from_info(location, info);
++        if entry.kind == EntryKind::File {
++            entry.launcher = entry.location.native_path().and_then(launcher::verified);
++        }
++        Ok(entry)
+     })
+     .await
+     .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+@@ -290,6 +296,7 @@
+         MetadataValue::Unknown
+     };
+     FileEntry {
++        launcher: None,
+         thumbnail_path: trash_thumbnail_path(&location, &info),
+         location,
+         native_name,
+--- a/crates/strata-app/src/listing.rs
++++ b/crates/strata-app/src/listing.rs
+@@ -62,11 +62,13 @@
+     LockedFolder,
+     LockedFolderLink,
+     ProtectedFolder,
++    Application,
++    Shortcut,
+ }
+ 
+ impl Described {
+     /// The catalog's English for each, in the order they are declared.
+-    const WORDS: [&'static str; 9] = [
++    const WORDS: [&'static str; 11] = [
+         "Folder",
+         "Folder link",
+         "File",
+@@ -75,7 +77,9 @@
+         "Other",
+         "Folder that requires administrator access",
+         "Folder link that requires administrator access",
+-        "Protected folder",
++        "Protected folder · Locked",
++        "Application shortcut",
++        "Launcher file · Check before running",
+     ];
+ 
+     /// A folder the user may not enter is described as one.
+@@ -104,6 +108,12 @@
+         ),
+         Kind::Other => (EntryKind::Special, Described::Other),
+     };
++    if entry.launcher.is_some() {
++        return (kind, Described::Application);
++    }
++    if !entry.is_directory() && entry.display_name.ends_with(".desktop") {
++        return (kind, Described::Shortcut);
++    }
+     if entry.greyward_sealed() {
+         return (kind, Described::ProtectedFolder);
+     }
+@@ -119,13 +129,15 @@
+     ListEntry::new(id, entry.display_name.clone(), kinds(entry).0, icon)
+ }
+ 
+-pub(crate) struct Words([String; 9]);
++pub(crate) struct Words([String; 11]);
+ 
+ impl Words {
+     pub(crate) fn translated() -> Self {
+         let mut words = Described::WORDS.map(tr);
+         if &*rust_i18n::locale() == "fr" {
+-            words[Described::ProtectedFolder as usize] = "Dossier protégé".to_owned();
++            words[Described::ProtectedFolder as usize] = "Dossier protégé · Verrouillé".to_owned();
++            words[Described::Application as usize] = "Raccourci d’application".to_owned();
++            words[Described::Shortcut as usize] = "Lanceur · Vérifier avant exécution".to_owned();
+         }
+         Self(words)
+     }
+@@ -210,6 +222,7 @@
+     pub(crate) native_name: Box<str>,
+     kind: EntryKind,
+     icon: &'static str,
++    launcher: Option<std::sync::Arc<strata_core::model::Launcher>>,
+     described: Described,
+     hidden: bool,
+     thumbnail: Option<ThumbKey>,
+@@ -261,6 +274,7 @@
+             native_name,
+             kind,
+             icon: crate::entry_icon::entry_icon(entry),
++            launcher: entry.launcher.clone(),
+             described,
+             hidden: entry.is_hidden,
+             thumbnail,
+@@ -269,6 +283,17 @@
+             group: None,
+             keyed: KeyedFacts::of(&facts),
+             facts,
++        }
++    }
++
++    pub(crate) fn state_label(&self) -> Option<&'static str> {
++        let french = &*rust_i18n::locale() == "fr";
++        match self.described {
++            Described::LockedFolder | Described::LockedFolderLink => Some(if french { "Accès refusé" } else { "Access denied" }),
++            Described::ProtectedFolder => Some(if french { "Verrouillé" } else { "Locked" }),
++            Described::Shortcut => Some(if french { "Lanceur .desktop" } else { "Launcher file" }),
++            Described::Application => Some("Application"),
++            _ => None,
+         }
+     }
+ 
+@@ -399,7 +424,9 @@
+ }
+ 
+ fn row_matches(show_hidden: bool, filter: Option<&RowFilter>, row: &Row) -> bool {
+-    (show_hidden || !row.hidden) && filter.is_none_or(|filter| filter.matches(&row.name))
++    (show_hidden || !row.hidden) && filter.is_none_or(|filter| {
++        filter.matches(&row.name) || row.launcher.as_ref().is_some_and(|app| filter.matches(&app.label))
++    })
+ }
+ 
+ /// Optimistic display name for an entry whose plain inline rename was committed.
+@@ -767,7 +794,7 @@
+         let has_plugin_sort = self.plugin_sort.is_some();
+         let current = self.rows.get_mut(position)?;
+         // A row that changed its name or its kind may have changed its type, filter, or sort order.
+-        let name_changed = current.name != row.name || current.native_name != row.native_name;
++        let name_changed = current.name != row.name || current.native_name != row.native_name || current.launcher != row.launcher;
+         let retyped = name_changed || current.entry_kind != row.entry_kind;
+         let regroup = is_grouped && retyped;
+         let refilter = has_filter && name_changed;
+@@ -993,12 +1020,16 @@
+             .map(|pending| pending.name.as_ref());
+         let (color, glyph) = self.worn.get(row.id).unwrap_or((None, None));
+         let has_glyph = glyph.is_some();
+-        let entry = Entry::new(row.id, &row.name, row.kind, row.icon)
++        // Preserve the actual filename for keyboard actions, rename and transfers.
++        // An optimistic rename never inherits an older shortcut's identity.
++        let shortcut = row.launcher.as_deref().filter(|_| display_name.is_none());
++        let mut entry = Entry::new(row.id, &row.name, row.kind, row.icon)
+             .hidden(row.hidden)
+-            .maybe_display_name(display_name)
++            .maybe_display_name(display_name.or_else(|| shortcut.map(|s| s.label.as_str())))
+             .maybe_color(color)
+             .maybe_glyph(glyph);
+-        let allow_thumbnail = !has_glyph && (!row.rendered_model || self.worn.stl_thumbnails());
++        entry.application_icon = shortcut.map(|s| s.icon.as_str());
++        let allow_thumbnail = shortcut.is_none() && !has_glyph && (!row.rendered_model || self.worn.stl_thumbnails());
+         match row.thumbnail.filter(|_| allow_thumbnail) {
+             Some(key) => entry.thumbnail(key),
+             None => entry,
+--- a/crates/strata-app/src/entry_icon/mod.rs
++++ b/crates/strata-app/src/entry_icon/mod.rs
+@@ -20,7 +20,7 @@
+ pub(crate) const FILE_TERMINAL: &str = "strata-file-terminal";
+ pub(crate) const FILE_TYPE: &str = "strata-file-type";
+ pub(crate) const FOLDER: &str = "strata-folder";
+-pub(crate) const FOLDER_LOCK: &str = "strata-folder-lock";
++pub(crate) const FOLDER_LOCK: &str = "strata-folder-denied";
+ pub(crate) const KEY_ROUND: &str = "strata-key-round";
+ pub(crate) const PICTURES: &str = "strata-image";
+ pub(crate) const PRESENTATION: &str = "strata-presentation";
+@@ -339,8 +339,37 @@
+     icon_for_lowercased_name(name, &lowered)
+ }
+ 
++// Only choose the artwork. Opening and trust always follow the real entry.
++// Match the final suffix, including in archives, without sniffing file contents
++// on the UI thread or interpreting a launcher's self-supplied icon.
++fn desktop_document_icon(extension: &str) -> Option<&'static str> {
++    Some(match extension {
++        // Shared MIME named icons from the four GREYWARD Office packages
++        // take precedence over generic categories. No user-controlled icons.
++        "pdf" => "strata-greyward-pdf-document",
++        "docx" | "dotx" | "docm" | "dotm" | "doc" | "dot" | "odt" | "rtf" =>
++            "strata-greyward-writer-document",
++        "xlsx" | "xlsm" | "xlsb" | "ods" | "csv" | "tsv" | "xla" | "xlc" | "xld" |
++        "xll" | "xlm" | "xls" | "xlt" | "xlw" => "strata-greyward-sheets-document",
++        "pptx" | "ppsx" | "potx" | "deckcraft" => "strata-greyward-slides-document",
++        "ott" | "epub" => "strata-mime-x-office-document",
++        "xltm" | "xltx" | "ots" => FILE_SPREADSHEET,
++        "pptm" | "pot" | "potm" | "ppsm" | "otp" => PRESENTATION,
++        "desktop" => "strata-mime-application-x-desktop",
++        "rpm" => "strata-mime-application-x-rpm",
++        "exe" | "appimage" | "elf" => "strata-mime-application-x-executable",
++        "bin" | "dat" => "strata-mime-application-octet-stream",
++        "pgp" | "gpg" => "strata-mime-application-pgp-keys",
++        "odg" | "svgz" => PICTURES,
++        _ => return None,
++    })
++}
++
+ fn icon_for_lowercased_name(original: &str, lowered: &str) -> &'static str {
+     if let Some(icon) = exact_filename_icon(lowered) {
++        return icon;
++    }
++    if let Some(icon) = lowered.rsplit_once('.').and_then(|(_, ext)| desktop_document_icon(ext)) {
+         return icon;
+     }
+     if let Some(icon) = affix_pattern_icon(original) {
+--- a/crates/strata-app/src/fills/tests.rs
++++ b/crates/strata-app/src/fills/tests.rs
+@@ -14,6 +14,7 @@
+     let name = format!("p{i}.png");
+     FileEntry {
+         location: Location::local(Path::new("/photos").join(&name)),
++        launcher: None,
+         thumbnail_path: None,
+         native_name: name.clone().into(),
+         display_name: name,
+--- a/crates/strata-app/src/listing/type_group/tests.rs
++++ b/crates/strata-app/src/listing/type_group/tests.rs
+@@ -22,6 +22,7 @@
+     ] {
+         let whole = FileEntry {
+             location: Location::local(Path::new("/folder").join(name)),
++            launcher: None,
+             thumbnail_path: Some(Path::new("/thumbnails/one.png").into()),
+             native_name: name.into(),
+             display_name: name.to_owned(),
+--- a/crates/strata-app/src/listing/tests.rs
++++ b/crates/strata-app/src/listing/tests.rs
+@@ -22,6 +22,7 @@
+     let name = name.trim_end_matches('/');
+     FileEntry {
+         location: Location::local(Path::new(FOLDER).join(name)),
++        launcher: None,
+         thumbnail_path: None,
+         native_name: name.into(),
+         display_name: name.to_owned(),
+--- a/crates/strata-app/src/sidebar/drops/tests.rs
++++ b/crates/strata-app/src/sidebar/drops/tests.rs
+@@ -42,6 +42,7 @@
+ fn dir_entry(name: &str, location: Location) -> FileEntry {
+     FileEntry {
+         location,
++        launcher: None,
+         thumbnail_path: None,
+         display_name: name.into(),
+         native_name: name.into(),
+--- a/crates/strata-app/src/dnd/icon/tests.rs
++++ b/crates/strata-app/src/dnd/icon/tests.rs
+@@ -11,6 +11,7 @@
+ fn entry(name: &str) -> FileEntry {
+     FileEntry {
+         location: Location::local(PathBuf::from("/tmp").join(name)),
++        launcher: None,
+         thumbnail_path: None,
+         display_name: name.to_owned(),
+         native_name: name.into(),
+--- a/crates/strata-app/src/entry_icon/tests.rs
++++ b/crates/strata-app/src/entry_icon/tests.rs
+@@ -17,6 +17,7 @@
+ fn entry(name: &str, kind: EntryKind, listable: MV<strata_core::model::FolderAccess>) -> FileEntry {
+     FileEntry {
+         location: Location::local(PathBuf::from("/tmp").join(name)),
++        launcher: None,
+         thumbnail_path: None,
+         display_name: name.to_owned(),
+         native_name: name.into(),
+@@ -45,6 +46,19 @@
+         ("types.d.ts", catppuccin::TYPESCRIPT_DEF),
+         ("Dockerfile.dev", catppuccin::DOCKER),
+         (".env.local", catppuccin::ENV),
++        ("The Open Studio Handbook.pdf", "strata-greyward-pdf-document"),
++        ("Épreuve.PdF", "strata-greyward-pdf-document"),
++        ("brief.docx", "strata-greyward-writer-document"),
++        ("brief.ODT", "strata-greyward-writer-document"),
++        ("budget.XLSX", "strata-greyward-sheets-document"),
++        ("budget.csv", "strata-greyward-sheets-document"),
++        ("slides.pptx", "strata-greyward-slides-document"),
++        ("slides.deckcraft", "strata-greyward-slides-document"),
++        ("slides.odp", super::PRESENTATION),
++        ("invoice.pdf.desktop", "strata-mime-application-x-desktop"),
++        ("invoice.pdf.EXE", "strata-mime-application-x-executable"),
++        ("invoice.pdf.sh", catppuccin::BASH),
++        ("book.epub", "strata-mime-x-office-document"),
+         ("photo.png", PICTURES),
+         ("layered.psd", PICTURES),
+         ("archive.tar.gz", FILE_ARCHIVE),
+@@ -87,6 +101,9 @@
+         VIDEOS,
+         X,
+     ];
++    for suffix in ["pdf", "docx", "xlsx", "pptx", "epub", "desktop", "exe", "rpm", "bin", "pgp"] {
++        keys.push(super::desktop_document_icon(suffix).unwrap());
++    }
+     keys.extend(FILENAME_ICONS.iter().map(|(_, i)| *i));
+     keys.extend(FILENAME_AFFIX_PATTERNS.iter().map(|(_, _, i)| *i));
+     keys.extend(EXTENSION_GROUPS.iter().map(|(_, i)| *i));
+@@ -103,23 +120,15 @@
+     );
+     for look in [&dark, &light, &themed] {
+         assert!(keys.iter().all(|k| look.icon_named(k).is_some()));
+-        assert!(
+-            look.icon_named(FOLDER)
+-                .unwrap()
+-                .body
+-                .contains("currentColor")
+-        );
++        for name in [FOLDER, FOLDER_LOCK, "strata-folder-protected", "strata-folder-unlocked",
++                     icon_for_name("AGENTS.md"), icon_for_name("The Open Studio Handbook.pdf")] {
++            let body = look.icon_named(name).unwrap().body;
++            assert!(!body.is_empty() && !body.contains("currentColor"), "{name}");
++            assert_eq!(body, themed.icon_named(name).unwrap().body, "{name}");
++        }
+     }
+-    let md = icon_for_name("AGENTS.md");
+-    let (d, l, t) = (
+-        dark.icon_named(md).unwrap().body,
+-        light.icon_named(md).unwrap().body,
+-        themed.icon_named(md).unwrap().body,
+-    );
+-    assert!(
+-        !d.contains("currentColor")
+-            && !l.contains("currentColor")
+-            && d != l
+-            && t.contains("currentColor")
+-    );
++    assert_ne!(themed.icon_named(icon_for_name("paper.pdf")).unwrap().body,
++               themed.icon_named(icon_for_name("notes.txt")).unwrap().body);
++    assert_ne!(themed.icon_named(FOLDER_LOCK).unwrap().body,
++               themed.icon_named("strata-folder-protected").unwrap().body);
+ }
+--- a/crates/strata-app/src/menus.rs
++++ b/crates/strata-app/src/menus.rs
+@@ -348,7 +348,9 @@
+ /// Puts the custom actions that match into the menu's slot for them, when it has one.
+ fn fill_custom_slot(app: &mut App, opening: &mut Opening, depth: usize, entry: Option<EntryId>) {
+     if let Some(slot) = opening.custom_slot {
+-        opening.model.sections[slot] = crate::custom_actions::begin_menu(app, depth, entry);
++        // Preserve the built-in folder action, even with no configured commands.
++        let actions = crate::custom_actions::begin_menu(app, depth, entry);
++        opening.model.sections[slot].items.extend(actions.items);
+     }
+ }
+ 
+@@ -1185,6 +1187,7 @@
+         ],
+         typing,
+     );
++    let mut actions = Section::default();
+     if folder {
+         open.items.push(open_in(typing));
+         use crate::open_failed::greyward::lock;
+@@ -1192,7 +1195,7 @@
+             && target.folder.is_some_and(|p| p.native_path().is_some())
+             && lock::candidate(entry).is_some()
+         {
+-            open.items.push(Item::new(lock::ACTION, lock::title()).icon(IconName::Lock));
++            actions.items.push(Item::new(lock::ACTION, lock::title()).icon(IconName::Lock));
+         }
+     }
+     if can_restore(target.entries) || target.restorable_leftover {
+@@ -1209,7 +1212,7 @@
+         .section(creation(target))
+         .section(section(&[(GROUP, target.can_create && removable)], typing))
+         .section(open)
+-        .section(Section::default())
++        .section(actions)
+         .section(section(
+             &[
+                 (CUT, removable),
+--- a/crates/strata-fs/src/adapters/mod.rs
++++ b/crates/strata-fs/src/adapters/mod.rs
+@@ -10,6 +10,7 @@
+ mod gio_location;
+ mod local_actions;
+ mod local_files;
++pub(crate) use local_files::desktop_launcher;
+ mod local_jobs;
+ mod local_operations;
+ mod local_preview;
+--- a/crates/strata-app/src/archive/tests.rs
++++ b/crates/strata-app/src/archive/tests.rs
+@@ -75,6 +75,7 @@
+ fn dummy_archive(path: &Path, name: &str) -> FileEntry {
+     FileEntry {
+         location: Location::local(path),
++        launcher: None,
+         thumbnail_path: None,
+         native_name: name.into(),
+         display_name: name.to_owned(),
+--- a/crates/strata-app/src/chooser/download.rs
++++ b/crates/strata-app/src/chooser/download.rs
+@@ -281,6 +281,7 @@
+         .unwrap_or_default();
+     let entry = FileEntry {
+         location: Location::local(&path),
++        launcher: None,
+         thumbnail_path: None,
+         native_name: name.clone(),
+         display_name: name.to_string_lossy().into_owned(),
+--- a/crates/strata-app/src/columns/listings/tests.rs
++++ b/crates/strata-app/src/columns/listings/tests.rs
+@@ -16,6 +16,7 @@
+     let entry = FileEntry {
+         location: Location::local(path),
+         native_name: name.into(),
++        launcher: None,
+         thumbnail_path: None,
+         display_name: name.into(),
+         kind: EntryKind::File,
+--- a/crates/strata-app/src/filter/hits.rs
++++ b/crates/strata-app/src/filter/hits.rs
+@@ -41,6 +41,7 @@
+     FileEntry {
+         native_name: location.file_name().unwrap_or_default(),
+         location,
++        launcher: item.launcher.clone(),
+         thumbnail_path: None,
+         display_name: item.name.clone(),
+         kind: item.kind,
+--- a/crates/strata-app/src/footer/tests.rs
++++ b/crates/strata-app/src/footer/tests.rs
+@@ -234,6 +234,7 @@
+ fn selection_modes_filter_blur_empty_sole_item_and_status_a11y() {
+     let make = |modified: MetadataValue<i64>| FileEntry {
+         location: Location::local(Path::new("/tmp/remote.txt")),
++        launcher: None,
+         thumbnail_path: None,
+         native_name: "remote.txt".into(),
+         display_name: "remote.txt".into(),
+--- a/crates/strata-app/src/handover/tests.rs
++++ b/crates/strata-app/src/handover/tests.rs
+@@ -40,6 +40,7 @@
+     let name = p.file_name().unwrap().to_str().unwrap().to_owned();
+     FileEntry {
+         location: Location::local(p),
++        launcher: None,
+         thumbnail_path: None,
+         native_name: name.clone().into(),
+         display_name: name,
+--- a/crates/strata-app/src/host/windowed.rs
++++ b/crates/strata-app/src/host/windowed.rs
+@@ -408,6 +408,9 @@
+         .set_image_cache(std::sync::Arc::new(rune::ImageCache::new(
+             std::sync::Arc::new(move || wake.wake()),
+         )));
++    if let Some(cache) = app.window.image_cache() {
++        app.look.shortcut_cache = std::sync::Arc::downgrade(cache);
++    }
+     super::queues::follow(&app, registered.clone());
+     opened(shell::window_id(&app), registered);
+     app.start(launch.initial);
+--- a/crates/strata-app/src/icons/view.rs
++++ b/crates/strata-app/src/icons/view.rs
+@@ -57,11 +57,20 @@
+ fn details_version(app: &App, rcx: &RowCx<'_>) -> u64 {
+     let mut hasher = DefaultHasher::new();
+     row(app, rcx).map(Row::facts).hash(&mut hasher);
++    row(app, rcx).and_then(Row::state_label).hash(&mut hasher);
+     hasher.finish()
+ }
+ 
+ fn details_text(app: &App, rcx: &RowCx<'_>) -> Option<Arc<str>> {
+     let row = row(app, rcx)?;
++    // Verified package launchers already have a trusted name and dedicated artwork.
++    // Unknown .desktop files retain both their true filename and a launcher label.
++    if rcx.entry.application_icon.is_some() {
++        return None;
++    }
++    if let Some(state) = row.state_label() {
++        return Some(Arc::from(state));
++    }
+     details::icons_line(row.is_folder(), row.facts()).map(Arc::from)
+ }
+ 
+--- a/crates/strata-app/src/list/columns.rs
++++ b/crates/strata-app/src/list/columns.rs
+@@ -102,18 +102,22 @@
+ 
+ fn mode(app: &App, rcx: &RowCx<'_>) -> Cell {
+     let text = row(app, rcx).map(|row| details::mode_cell(row.facts()));
+-    Cell::text(text.unwrap_or_default())
++    Cell::text(text.unwrap_or_default()).mono().muted()
+ }
+ 
+ fn size(app: &App, rcx: &RowCx<'_>) -> Cell {
+     let text = row(app, rcx).map(|row| details::size_cell(row.is_folder(), row.facts()));
+-    Cell::text(text.unwrap_or_default())
++    let cell = Cell::text(text.unwrap_or_default()).muted();
++    if rcx.entry.kind.is_folder_like() { cell } else { cell.mono() }
+ }
+ 
+ fn kind(app: &App, rcx: &RowCx<'_>) -> Cell {
+     let listing = app.list.single.pane.listing();
+     let text = listing.and_then(|listing| {
+         let row = listing.row_at(rcx.index)?;
++        if let Some(state) = row.state_label() {
++            return Some(state.to_owned());
++        }
+         Some(details::type_cell(
+             listing.location(),
+             row.entry_kind(),
+@@ -125,12 +129,12 @@
+ 
+ fn modified(app: &App, rcx: &RowCx<'_>) -> Cell {
+     let text = row(app, rcx).map(|row| details::modified_cell(row.facts()));
+-    Cell::text(text.unwrap_or_default())
++    Cell::text(text.unwrap_or_default()).muted()
+ }
+ 
+ fn duration(app: &App, rcx: &RowCx<'_>) -> Cell {
+     let text = row(app, rcx).map(|row| details::duration_cell(row.is_folder(), row.facts()));
+-    Cell::text(text.unwrap_or_default())
++    Cell::text(text.unwrap_or_default()).mono()
+ }
+ 
+ fn dimensions(app: &App, rcx: &RowCx<'_>) -> Cell {
+@@ -306,7 +310,21 @@
+     cell
+ }
+ 
++// A custom font or theme alone is not a custom table. Never rewrite a
++// profile on open. Treat an existing column order, visibility or widths as
++// an explicit layout from the previous release.
++fn unconfigured(settings: &Preferences) -> bool {
++    settings.list_hidden_columns.is_empty()
++        && settings.list_shown_columns.is_empty()
++        && settings.list_column_order == default_list_column_order()
++        && settings.browser_list_columns.is_none()
++        && settings.chooser_list_columns.is_none()
++}
++
+ pub(super) fn layout(settings: &Preferences) -> ColumnLayout {
++    if unconfigured(settings) {
++        return layout_of(&settings.list_column_order, &[ListColumnId::Mode], &[]);
++    }
+     layout_of(
+         &settings.list_column_order,
+         &settings.list_hidden_columns,
+@@ -552,7 +570,7 @@
+         app.plugins
+             .service()
+             .clear_column_overrides_for(&active_plugins);
+-        (default_list_column_order(), Vec::new(), Vec::new())
++        (default_list_column_order(), vec![ListColumnId::Mode], Vec::new())
+     } else {
+         save_plugin_layout_overrides(app, &change);
+         let settings = shell::preferences(app);
+@@ -571,7 +589,9 @@
+                     && !change.layout.is_visible(&id(column))
+             }));
+         let shown = updated_set(&settings.list_shown_columns, |column| {
+-            column.definition().optional && change.layout.is_visible(&id(column))
++            // Remember an explicit opt-in even when every other field equals the default.
++            (column.definition().optional || column == ListColumnId::Mode)
++                && change.layout.is_visible(&id(column))
+         });
+         (order, hidden, shown)
+     };
+@@ -627,6 +647,10 @@
+     let plugins_config = app.plugins.service().plugins_config_snapshot();
+     app.list.widths = merge_widths(builtin, &app.list.plugin_columns, &plugins_config);
+     shell::saved(app).change(|settings| {
++        // Resizing one column must not expose another one on the next launch.
++        if unconfigured(settings) {
++            settings.list_hidden_columns.push(ListColumnId::Mode);
++        }
+         if chooser {
+             settings.chooser_list_columns = saved;
+         } else {
+--- a/crates/strata-app/src/list/tests/menu.rs
++++ b/crates/strata-app/src/list/tests/menu.rs
+@@ -131,7 +131,7 @@
+             }
+             press(&mut host, Key::Enter);
+             assert!(
+-                host.run_until(PATIENCE, |_| saved_pref("list_hidden_columns").is_none()
++                host.run_until(PATIENCE, |_| saved_pref("list_hidden_columns").is_some_and(|v| v.to_string().contains("mode") && !v.to_string().contains("size"))
+                     && saved_pref("list_shown_columns").is_none())
+             );
+             press(&mut host, Key::Escape);
+--- a/crates/strata-app/src/list/tests/saved.rs
++++ b/crates/strata-app/src/list/tests/saved.rs
+@@ -29,6 +29,20 @@
+ 
+ fn saved_text() -> String {
+     std::fs::read_to_string(cfg_path()).expect("settings")
++}
++
++#[test]
++fn graphite_preserves_visibility_choices_and_custom_order() {
++    let mode = ColumnId::new("mode");
++    let mut settings = Preferences::default();
++    assert!(!columns::layout(&settings).is_visible(&mode));
++    settings.list_shown_columns = vec![ListColumnId::Mode];
++    assert!(columns::layout(&settings).is_visible(&mode));
++    settings.list_shown_columns.clear();
++    settings.list_column_order.swap(1, 2);
++    assert!(columns::layout(&settings).is_visible(&mode));
++    settings.list_hidden_columns = vec![ListColumnId::Mode];
++    assert!(!columns::layout(&settings).is_visible(&mode));
+ }
+ 
+ #[test]
+@@ -156,13 +170,13 @@
+             });
+             assert!(host.run_until(PATIENCE, |_| {
+                 let t = saved_text();
+-                !t.contains("list_hidden_columns")
++                t.contains("list_hidden_columns")
+                     && !t.contains("list_shown_columns")
+                     && !t.contains("list_column_order")
+             }));
+             let l = &host.app().list;
+             assert!(
+-                l.layout.is_visible(&id("mode"))
++                !l.layout.is_visible(&id("mode"))
+                     && !l.layout.is_visible(&id("duration"))
+                     && !l.layout.is_visible(&id("dimensions"))
+                     && !l.layout.is_visible(&id("created"))
+--- a/crates/strata-app/src/location/trail/tests.rs
++++ b/crates/strata-app/src/location/trail/tests.rs
+@@ -19,7 +19,7 @@
+     assert_eq!(
+         labels("/home/ada/Documents/drafts"),
+         [
+-            ("~".into(), false),
++            (strata_core::i18n::tr("Home"), false),
+             ("Documents".into(), false),
+             ("drafts".into(), false)
+         ]
+@@ -53,3 +53,15 @@
+     assert_eq!(badges("admin:///etc"), [true, false]);
+     assert_eq!(badges("admin:///"), [false]);
+ }
++
++#[test]
++fn graphite_localizes_only_the_matching_xdg_path() {
++    let path = std::path::Path::new("/test/Desktop");
++    assert_eq!(
++        super::standard_label(path, |_| Some("/test/Desktop".into())),
++        Some(strata_core::i18n::tr("Desktop"))
++    );
++    assert!(super::standard_label(path, |_| Some("/other/Desktop".into())).is_none());
++    assert!(super::standard_label(path, |_| None).is_none());
++    assert!(super::standard_label(std::path::Path::new("/test/Studio"), |_| Some("/test/Studio".into())).is_none());
++}
+--- a/crates/strata-app/src/location/trail.rs
++++ b/crates/strata-app/src/location/trail.rs
+@@ -26,11 +26,30 @@
+     folders
+ }
+ 
++// Only alias an actual, standard XDG directory. Preserve arbitrary directory
++// names (including custom XDG names), typed locations, tooltips and drag targets.
++fn standard_label(path: &Path, special: fn(glib::UserDirectory) -> Option<std::path::PathBuf>) -> Option<String> {
++    use glib::UserDirectory;
++    let (key, kind) = match path.file_name()?.to_str()? {
++        "Desktop" => ("Desktop", UserDirectory::Desktop),
++        "Documents" => ("Documents", UserDirectory::Documents),
++        "Downloads" => ("Downloads", UserDirectory::Downloads),
++        "Music" => ("Music", UserDirectory::Music),
++        "Pictures" => ("Pictures", UserDirectory::Pictures),
++        "Videos" => ("Videos", UserDirectory::Videos),
++        _ => return None,
++    };
++    (special(kind)?.as_path() == path).then(|| strata_core::i18n::tr(key))
++}
++
+ fn crumb(index: usize, folder: &Location, home: &Location, ancestor: bool) -> Crumb {
+     let label = if folder == home {
+-        "~".to_owned()
++        strata_core::i18n::tr("Home")
+     } else {
+-        folder.display_name()
++        folder.native_path()
++            .filter(|path| path.parent().is_some_and(|parent| Some(parent) == home.native_path()))
++            .and_then(|path| standard_label(path, glib::user_special_dir))
++            .unwrap_or_else(|| folder.display_name())
+     };
+     // The root's crumb is followed by no separator: `/` reads as one.
+     let joins = is_filesystem_root(folder);
+--- a/crates/strata-app/src/motion/tests.rs
++++ b/crates/strata-app/src/motion/tests.rs
+@@ -426,6 +426,7 @@
+     )
+     .expect("info");
+     FileEntry {
++        launcher: None,
+         thumbnail_path: Some(physical),
+         ..crate::test_support::remote::remote_file_entry(
+             Location::uri(format!("trash:///{name}")),
+--- a/crates/strata-app/src/pane/tests.rs
++++ b/crates/strata-app/src/pane/tests.rs
+@@ -19,6 +19,7 @@
+ fn entry(folder: &Location, name: &str, kind: EntryKind) -> FileEntry {
+     FileEntry {
+         location: Location::local(folder.native_path().unwrap().join(name)),
++        launcher: None,
+         thumbnail_path: None,
+         native_name: name.into(),
+         display_name: name.into(),
+--- a/crates/strata-app/src/pane_header/mod.rs
++++ b/crates/strata-app/src/pane_header/mod.rs
+@@ -149,7 +149,7 @@
+     row()
+         .key(format!("{view}-header"))
+         .w_full()
+-        .h(look.frame.bar + 2.0 * look.frame.inset)
++        .h((look.frame.bar + 2.0 * look.frame.inset).max(38.0))
+         .pl(look.space.sm)
+         .pr(header::trailing_inset(look))
+         .gap(look.space.md)
+@@ -170,12 +170,12 @@
+ fn heading_row(app: &App, spec: &PaneHeaderSpec<'_>) -> El {
+     let look = &app.look;
+     let heading_font = rune::TextStyle {
+-        weight: 700.0,
++        weight: 500.0,
+         ..look.kit.ty.ui_medium
+     };
+     let heading = text(spec.title.to_owned())
+         .font(heading_font)
+-        .color(look.kit.c.text_accent)
++        .color(look.kit.c.text_muted)
+         .truncate_middle()
+         .shrink()
+         .min_w(0.0)
+--- a/crates/strata-app/src/pane_header/tests.rs
++++ b/crates/strata-app/src/pane_header/tests.rs
+@@ -378,6 +378,7 @@
+     fn enumerate(&self, req: DirectoryRequest, emit: Rc<dyn Fn(DirectoryEvent)>) -> LoadHandle {
+         let entry = |name: &str, kind| FileEntry {
+             location: req.location.child(std::ffi::OsStr::new(name)).unwrap(),
++            launcher: None,
+             thumbnail_path: None,
+             native_name: OsString::from(name),
+             display_name: name.into(),
+--- a/crates/strata-app/src/preview/mod.rs
++++ b/crates/strata-app/src/preview/mod.rs
+@@ -1383,6 +1383,7 @@
+     let entry = FileEntry {
+         location,
+         native_name,
++        launcher: None,
+         thumbnail_path: None,
+         display_name: name,
+         kind: EntryKind::File,
+--- a/crates/strata-app/src/preview/tests.rs
++++ b/crates/strata-app/src/preview/tests.rs
+@@ -312,6 +312,7 @@
+         .to_owned();
+     FileEntry {
+         location: Location::local(path),
++        launcher: None,
+         thumbnail_path: None,
+         native_name: name.clone().into(),
+         display_name: name,
+--- a/crates/strata-app/src/qa/invariants.rs
++++ b/crates/strata-app/src/qa/invariants.rs
+@@ -294,7 +294,8 @@
+                 browsed
+                     .entries
+                     .get(position)
+-                    .is_some_and(|entry| filter.matches(&entry.display_name))
++                    .is_some_and(|entry| filter.matches(&entry.display_name)
++                        || entry.launcher.as_ref().is_some_and(|app| filter.matches(&app.label)))
+             })
+         })
+         .collect();
+@@ -354,7 +355,8 @@
+                     (browsed.show_hidden || !entry.is_hidden)
+                         && column
+                             .filter()
+-                            .is_none_or(|filter| filter.matches(&entry.display_name))
++                            .is_none_or(|filter| filter.matches(&entry.display_name)
++                                || entry.launcher.as_ref().is_some_and(|app| filter.matches(&app.label)))
+                 })
+         };
+         let cursor = browsed.cursor.filter(listed);
+--- a/crates/strata-app/src/single/mod.rs
++++ b/crates/strata-app/src/single/mod.rs
+@@ -421,6 +421,13 @@
+         .grow(1.0)
+         .min_h(0.0);
+     if !tenxer {
++        // The breadcrumb already names the current folder. Supply the visible
++        // count only for complete listings, and preserve the pane's a11y label.
++        let summary = pane::<V>(app).listing().filter(|listing| {
++            !filter::is_open(app)
++                && matches!(listing.load(), Load::Listed) && !listing.is_truncated()
++                && !listing.is_empty() && listing.filter().is_none()
++        }).map(|listing| strata_core::i18n::count_u64("items", listing.len() as u64));
+         let filter_band = filter::pane::band(app)
+             .map(|band| col().w_full().fill(app.look.kit.c.bg_base).child(band));
+         group = group
+@@ -428,7 +435,7 @@
+                 app,
+                 pane_header::PaneHeaderSpec {
+                     view: V::KEY,
+-                    title: &title,
++                    title: summary.as_deref().unwrap_or(&title),
+                     truncated: pane::<V>(app).listing().is_some_and(Column::is_truncated),
+                     own: actions,
+                 },
+--- a/crates/strata-app/src/surface.rs
++++ b/crates/strata-app/src/surface.rs
+@@ -174,6 +174,7 @@
+         (None, false) => c.text_base,
+     };
+     let justify = if column { Align::Center } else { Align::Start };
++    let mark = if failed.is_some() { IconName::Warning } else { IconName::Folder };
+     let message = text(said.to_owned())
+         .font(form::font(look, MESSAGE_EM))
+         .color(colour)
+@@ -182,10 +183,11 @@
+     let page = col()
+         .w_full()
+         .h_full()
+-        .padding(if column { COLUMN_PAD } else { 0.0 })
++        .padding(if column { COLUMN_PAD } else { 16.0 })
+         .gap(PAGE_GAP)
+         .items_center()
+         .justify_center()
++        .child(icon(look.icon(mark), look.icon_size.lg).color(c.icon_muted).a11y_hidden())
+         .child(message);
+     let Some(depth) = failed else {
+         return page;
+--- a/crates/strata-app/src/tenxer/prompts/tests.rs
++++ b/crates/strata-app/src/tenxer/prompts/tests.rs
+@@ -242,6 +242,7 @@
+     .unwrap();
+ 
+     let entry = |uri: &str, name: &str, thumb| FileEntry {
++        launcher: None,
+         thumbnail_path: thumb,
+         ..remote_file_entry(Location::uri(uri), name)
+     };
+--- a/crates/strata-app/src/test_support/remote.rs
++++ b/crates/strata-app/src/test_support/remote.rs
+@@ -115,6 +115,7 @@
+ fn remote_entry(location: Location, name: &str, kind: EntryKind) -> FileEntry {
+     FileEntry {
+         location,
++        launcher: None,
+         thumbnail_path: None,
+         native_name: OsString::from(name),
+         display_name: name.to_owned(),
+--- a/crates/strata-app/src/theme.rs
++++ b/crates/strata-app/src/theme.rs
+@@ -468,7 +468,9 @@
+     }
+ 
+     pub(crate) fn apply(&self, look: &mut Look, saved: &Preferences, ctx: LookContext<'_>) {
+-        *look = self.build_look(saved, ctx);
++        let mut next = self.build_look(saved, ctx);
++        next.shortcut_cache = look.shortcut_cache.clone();
++        *look = next;
+     }
+ 
+     pub(crate) fn apply_tx(&self, look: &mut Look, next: Look, tx: &mut Tx) {
+@@ -478,6 +480,8 @@
+                 None => tx.set_font_families(FAMILIES.0, FAMILIES.1),
+             }
+         }
++        let mut next = next;
++        next.shortcut_cache = look.shortcut_cache.clone();
+         switch(look, next, tx);
+     }
+ 
+--- a/crates/strata-app/src/thumbnails/tests/non_native.rs
++++ b/crates/strata-app/src/thumbnails/tests/non_native.rs
+@@ -20,6 +20,7 @@
+ 
+ fn entry_at(loc: Location, name: &str, phys: Option<&str>, dir: bool) -> FileEntry {
+     FileEntry {
++        launcher: None,
+         thumbnail_path: phys.map(PathBuf::from),
+         kind: if dir {
+             ModelKind::Directory
+--- a/crates/strata-app/src/trash/tests.rs
++++ b/crates/strata-app/src/trash/tests.rs
+@@ -153,6 +153,7 @@
+     thumb: Option<std::path::PathBuf>,
+ ) -> FileEntry {
+     FileEntry {
++        launcher: None,
+         thumbnail_path: thumb,
+         ..remote_file_entry(location, name)
+     }
+--- a/crates/strata-components/src/collection/element/row.rs
++++ b/crates/strata-components/src/collection/element/row.rs
+@@ -87,6 +87,26 @@
+     pub hover_live: bool,
+ }
+ 
++impl RowCx<'_> {
++    /// Secondary contrast for conventional extensions. Keep the final suffix
++    /// at full contrast for app shortcuts, multiple extensions and hidden files.
++    pub fn extension_spans(&self, displayed: &str) -> Vec<rune::Span> {
++        if self.entry.kind == crate::contract::EntryKind::File
++            && self.entry.application_icon.is_none()
++            && let Some((base, ext)) = self.entry.name.split_once('.')
++            && !base.is_empty()
++            && (1..=10).contains(&ext.len())
++            && ext.bytes().all(|b| b.is_ascii_alphanumeric())
++            && !ext.eq_ignore_ascii_case("desktop")
++            && displayed.strip_suffix(ext).is_some_and(|stem| stem.ends_with('.'))
++        {
++            let from = displayed.len() - ext.len() - 1;
++            return vec![rune::Span::new(from, displayed.len()).color(self.look.kit.c.text_muted)];
++        }
++        Vec::new()
++    }
++}
++
+ type BuildFn<S> = Rc<dyn Fn(&S, &RowCx<'_>) -> El>;
+ type ContentFn<S> = Rc<dyn Fn(&S, &RowCx<'_>, El, El) -> El>;
+ type VersionFn<S> = Rc<dyn Fn(&S, &RowCx<'_>) -> u64>;
+@@ -537,6 +557,8 @@
+             .map(|f| f(s, &rcx)),
+     ];
+     let place = (frame.per_line > 1 || frame.grouped).then_some((index, frame.len));
++    // Include parity, not the whole index, in the retained row cache.
++    let alternate = cfg.roles == super::Roles::LIST && index % 2 == 1;
+     // Only rows that draw them read the rest hook and the slot-token mark fill.
+     let rest = cfg
+         .rest
+@@ -549,7 +571,7 @@
+             entry.name,
+             entry.display_name,
+             entry.kind,
+-            entry.icon,
++            (entry.icon, entry.application_icon),
+             entry.thumbnail,
+             entry.glyph,
+             entry.color.map(color_key),
+@@ -563,7 +585,7 @@
+         frame.hover_live,
+         versions,
+         place,
+-        (rest, mark_fill, unfocused_open_path),
++        (rest, mark_fill, unfocused_open_path, alternate),
+     );
+     memo(row_key(id), version, || item(cfg, frame, s, &rcx))
+ }
+@@ -683,7 +705,7 @@
+         let mut item = content
+             .key(row_key(id))
+             .role(cfg.roles.item)
+-            .label(entry.name)
++            .label(if entry.application_icon.is_some() { entry.shown_name() } else { entry.name })
+             .focus_selected(state.selected)
+             .h(frame.row_height);
+         if opacity < 1.0 {
+@@ -701,6 +723,8 @@
+         .clip_soft(0.0);
+     if let Some(fill) = row_fill(frame, look, state) {
+         inner = inner.fill(fill);
++    } else if cfg.roles == super::Roles::LIST && rcx.index % 2 == 1 {
++        inner = inner.fill(kit.alpha(kit.c.text_base, 0.023));
+     }
+     // Keep ancestor open-folder fills steady without stacking a hover overlay on top;
+     // unfocused-selected older open-path rows drop their 17% fill under pointer hover.
+@@ -738,7 +762,7 @@
+     let outer = row()
+         .key(row_key(id))
+         .role(cfg.roles.item)
+-        .label(entry.name)
++        .label(if entry.application_icon.is_some() { entry.shown_name() } else { entry.name })
+         .focus_selected(state.selected)
+         .h(frame.row_height)
+         .pl(lead)
+@@ -766,8 +790,15 @@
+     if frame.per_line > 1 || frame.grouped {
+         outer = outer.position_in_set(rcx.index + 1, frame.len);
+     }
+-    if let Some(description) = cfg.describe.as_ref().and_then(|d| (d.build)(s, rcx)) {
+-        outer = outer.description(description);
++    let description = cfg.describe.as_ref().and_then(|d| (d.build)(s, rcx));
++    if rcx.entry.application_icon.is_some() {
++        // Announce the same name as the screen, then the actual file.
++        outer = outer.description(match description {
++            Some(more) => format!("{} · {}", rcx.entry.name, more),
++            None => rcx.entry.name.to_owned(),
++        });
++    } else if let Some(more) = description {
++        outer = outer.description(more);
+     }
+     if let Some(rest) = &cfg.rest {
+         outer = rest_row(cfg, frame, rest, s, rcx, outer);
+@@ -906,7 +937,12 @@
+ /// The entry's name, middle-ellipsized so the extension stays visible.
+ fn default_label(rcx: &RowCx<'_>, color_override: Option<rune::Color>) -> El {
+     let kit = &rcx.look.kit;
+-    let spans = rcx.state.marks.name_matches.spans(rcx.look);
++    let matches = rcx.state.marks.name_matches;
++    let spans = if matches.is_empty() {
++        rcx.extension_spans(rcx.entry.shown_name())
++    } else {
++        matches.spans(rcx.look)
++    };
+     let label = text(rcx.entry.shown_name().to_owned())
+         .spans(spans)
+         .key(LABEL)
+--- a/crates/strata-components/src/context_menu/view.rs
++++ b/crates/strata-components/src/context_menu/view.rs
+@@ -33,9 +33,9 @@
+ const ROW_PL: f32 = 8.0;
+ const ROW_PR: f32 = 8.0;
+ /// Gap between a row's leading icon, label, shortcut, indicator, and chevron.
+-const ROW_GAP: f32 = 8.0;
++const ROW_GAP: f32 = 10.0;
+ /// Space above and below a separator, in points.
+-const SEPARATOR_GAP: f32 = 5.0;
++const SEPARATOR_GAP: f32 = 4.0;
+ /// List padding inside the menu frame (`.item-context-menu`, `.folder-context-menu`).
+ const LIST_PAD: f32 = 8.0;
+ /// The menu frame's border width.
+@@ -1028,7 +1028,7 @@
+         .h(1.0)
+         .my(SEPARATOR_GAP)
+         .mx(bleed)
+-        .fill(look.kit.c.border_muted)
++        .fill(look.kit.alpha(look.kit.c.text_base, 0.13))
+         .a11y_hidden()
+ }
+ 
+--- a/crates/strata-components/src/contract/entry.rs
++++ b/crates/strata-components/src/contract/entry.rs
+@@ -126,6 +126,8 @@
+     pub kind: EntryKind,
+     /// The icon's catalog name: the output of the host's file-name-to-icon mapping.
+     pub icon: &'a str,
++    /// Installed application art for a byte-matched desktop shortcut.
++    pub application_icon: Option<&'a str>,
+     /// The thumbnail key, if the entry can have a thumbnail.
+     pub thumbnail: Option<ThumbKey>,
+     /// A custom icon or emoji worn over `Entry::icon`.
+@@ -143,6 +145,7 @@
+             id,
+             name,
+             display_name: None,
++            application_icon: None,
+             kind,
+             icon,
+             thumbnail: None,
+--- a/crates/strata-components/src/icons_grid/caption.rs
++++ b/crates/strata-components/src/icons_grid/caption.rs
+@@ -464,11 +464,17 @@
+ 
+     fn fill(&mut self, keep: usize) {
+         self.buf.clear();
+-        let mut head = keep.div_ceil(2);
++        // Preserve the real final extension, even for narrow two-line captions.
++        // Match grapheme boundaries rather than splitting a combining character.
++        let suffix = self.name.rfind('.').filter(|&p| p > 0)
++            .and_then(|p| self.starts.binary_search(&p).ok())
++            .map_or(0, |i| self.starts.len() - i);
++        let tail_len = (keep / 2).max(suffix.min(10).min(keep.saturating_sub(1)));
++        let mut head = keep - tail_len;
+         while head > 0 && is_whitespace_grapheme(self.grapheme(head - 1)) {
+             head -= 1;
+         }
+-        let mut tail = keep / 2;
++        let mut tail = tail_len;
+         let total = self.starts.len();
+         while tail > 0 && is_whitespace_grapheme(self.grapheme(total - tail)) {
+             tail -= 1;
+--- a/crates/strata-components/src/icons_grid/tests.rs
++++ b/crates/strata-components/src/icons_grid/tests.rs
+@@ -160,8 +160,15 @@
+         assert!(super::tile::frame_look(&rcx(true, selected)).2.is_some());
+         assert!(super::tile::frame_look(&rcx(false, selected)).2.is_none());
+     }
+-    assert!(super::tile::name_look(&rcx(true, false)).2.is_some());
+-    assert!(super::tile::name_look(&rcx(false, false)).2.is_none());
++    assert_eq!(rcx(true, false).extension_spans("a.txt").len(), 1);
++    assert!(rcx(true, false).extension_spans("a…").is_empty());
++    let mut renamed = rcx(true, false);
++    for name in [".txt", "foo.txt.desktop", "foo.desktop", "foo.txt.sh"] {
++        renamed.entry = Entry::new(EntryId::new(1), name, EntryKind::File, "");
++        assert!(renamed.extension_spans(name).is_empty());
++    }
++    renamed.entry = Entry::new(EntryId::new(1), "folder.png", EntryKind::Folder, "");
++    assert!(renamed.extension_spans("folder.png").is_empty());
+ 
+     let m = TileMetrics::new(&look, 64.0, 2, true);
+     let c = Cut {
+--- a/crates/strata-components/src/icons_grid/tile.rs
++++ b/crates/strata-components/src/icons_grid/tile.rs
+@@ -69,7 +69,7 @@
+         );
+     }
+     let ring = if st.cursor_shown {
+-        Some((2.0, tokens::frame_focus_ring(look)))
++        Some((1.0, tokens::frame_focus_ring(look)))
+     } else if st.marks.enter_target {
+         Some((1.0, k.c.text_accent))
+     } else if st.selected {
+@@ -87,26 +87,9 @@
+     (None, ring, hover.then(|| tokens::frame_hover_fill(look)))
+ }
+ 
+-pub(super) fn name_look(rcx: &RowCx<'_>) -> (Option<Color>, Color, Option<Color>) {
+-    let (look, st) = (rcx.look, rcx.state);
+-    if st.selected || st.drop_target {
+-        (
+-            Some(tokens::caption_selected_fill(look)),
+-            tokens::caption_selected_text(look),
+-            None,
+-        )
+-    } else {
+-        (
+-            None,
+-            look.kit.c.text_base,
+-            rcx.hover_live.then(|| tokens::caption_hover_fill(look)),
+-        )
+-    }
+-}
+-
+ fn placeholder_opacity(rcx: &RowCx<'_>) -> f32 {
+     let marked = crate::thumbnails::mark_icon(rcx.state.marks).is_some();
+-    let base = file_icon_opacity(rcx.look, rcx.entry.kind, marked, true);
++    let base = file_icon_opacity(rcx.look, rcx.entry.kind, marked, rcx.entry.application_icon.is_none());
+     base.min(entry_dim_opacity(rcx))
+ }
+ 
+@@ -260,6 +243,9 @@
+                     .absolute(m.frame_pad, m.frame_pad)
+                     .w(m.slot)
+                     .h(m.slot)
++                    .radius(rcx.look.round(4.0))
++                    .clip_soft(0.0)
++                    .outline(1.0, -1.0, rcx.look.kit.alpha(rcx.look.kit.c.text_base, 0.13))
+                     .pixels_fit(thumb.pixels(), SurfaceFit::Fit),
+                 rcx,
+             )),
+@@ -295,7 +281,6 @@
+         move |s: &S, rcx: &RowCx<'_>| {
+             let m = &b.m;
+             let look = rcx.look;
+-            let (fill, ring, hover) = frame_look(rcx);
+             let frame = row()
+                 .key(ICON)
+                 .w(m.frame)
+@@ -303,18 +288,7 @@
+                 .center()
+                 .radius(tokens::frame_radius(look))
+                 .a11y_hidden();
+-            let mut frame =
+-                attach_tile_media(&build_shared, (s, rcx), TileFrameCtx { m, fill }, frame);
+-            if let Some(fill) = fill {
+-                frame = frame.fill(fill);
+-            }
+-            if let Some((w, c)) = ring {
+-                frame = frame.outline(w, -w, c);
+-            }
+-            if let Some(c) = hover {
+-                frame = frame.hover(c);
+-            }
+-            frame
++            attach_tile_media(&build_shared, (s, rcx), TileFrameCtx { m, fill: None }, frame)
+         },
+     )
+ }
+@@ -330,10 +304,18 @@
+             let shown_name = rcx.entry.shown_name();
+             let drawn = b.drawn_cut(&build_shared, s, shown_name);
+             let cut = &drawn.cut;
+-            let (fill, color, hover) = name_look(rcx);
++            let color = if rcx.state.selected || rcx.state.drop_target {
++                tokens::caption_selected_text(look)
++            } else {
++                look.kit.c.text_base
++            };
+             let matches = rcx.state.marks.name_matches;
+-            let spans = drawn.spans(shown_name, matches, look);
+-            let mut name = text(drawn.display.to_string())
++            let spans = if matches.is_empty() {
++                rcx.extension_spans(&drawn.display)
++            } else {
++                drawn.spans(shown_name, matches, look)
++            };
++            let name = text(drawn.display.to_string())
+                 .spans(spans)
+                 .key(LABEL)
+                 .a11y_hidden()
+@@ -347,12 +329,6 @@
+                 .radius(tokens::caption_radius(look))
+                 .w(cut.size.0 + 2.0 * m.caption_pad)
+                 .h(cut.size.1 + m.caption_pad);
+-            if let Some(fill) = fill {
+-                name = name.fill(fill);
+-            }
+-            if let Some(hover) = hover {
+-                name = name.hover(hover);
+-            }
+             dim_hidden(name, rcx)
+         },
+     )
+@@ -417,7 +393,20 @@
+                 .w_full()
+                 .h_full()
+                 .items_center()
++                .radius(look.round(8.0))
+                 .child(frame.mt(m.margin + m.card_y));
++            // Paint the row itself. Its named icon and caption must remain direct
++            // children for motion capture, drag origins and tooltip hit testing.
++            let (fill, ring, hover) = frame_look(rcx);
++            if let Some(fill) = fill {
++                card = card.fill(fill);
++            }
++            if let Some((width, color)) = ring {
++                card = card.outline(width, -width, color);
++            }
++            if let Some(hover) = hover {
++                card = card.hover(hover);
++            }
+             if m.name_lines > 0 {
+                 let label = if rcx.state.renaming {
+                     col().w(inner).h(m.caption_height()).child(label.w_full())
+--- a/crates/strata-components/src/location_bar/crumbs.rs
++++ b/crates/strata-components/src/location_bar/crumbs.rs
+@@ -22,7 +22,7 @@
+ /// The current crumb is a label, without a button's border.
+ const CURRENT_PAD_X: f32 = 5.0;
+ /// The trail box's spacing between its children.
+-const TRAIL_GAP: f32 = 2.0;
++const TRAIL_GAP: f32 = 3.0;
+ /// `.breadcrumb-separator`'s side margins.
+ const SEP_MARGIN: f32 = 2.0;
+ 
+@@ -89,8 +89,8 @@
+                     .items_center()
+                     .a11y_hidden()
+                     .child(
+-                        text("/")
+-                            .font(crumb_font(look, 1.15, look.kit.ty.ui.weight))
++                        text("›")
++                            .font(crumb_font(look, 1.12, 500.0))
+                             .color(look.kit.c.text_weak),
+                     ),
+             );
+@@ -383,10 +383,10 @@
+     } else {
+         0.0
+     };
+-    let current_font = crumb_font(look, 1.0, 700.0);
++    let current_font = crumb_font(look, 1.0, 600.0);
+     let mut label = text(elide_middle(&crumb.label, CRUMB_CHARS).into_owned())
+         .font(current_font)
+-        .color(k.c.text_accent)
++        .color(k.c.text_base)
+         .truncate_middle()
+         .shrink()
+         .min_w(0.0)
+--- a/crates/strata-components/src/preview_drawer/header.rs
++++ b/crates/strata-components/src/preview_drawer/header.rs
+@@ -313,7 +313,8 @@
+                 .w_full()
+                 .font(title_style(look))
+                 .color(k.c.text_base)
+-                .truncate(),
++                .help(info.title.clone())
++                .truncate_middle(),
+         );
+     }
+     let visible = visible_detail_count(&info.details, heading_width, look);
+@@ -338,7 +339,7 @@
+ /// A step below the UI text on a compact line, so the details sit close under it.
+ fn title_style(look: &Look) -> TextStyle {
+     let ty = &look.kit.ty;
+-    ty.text_xsmall_medium
++    ty.text_small_medium
+         .lh(strata_kit::typography::line_of(ty.ui_compact))
+ }
+ 
+--- a/crates/strata-components/src/search_palette/view.rs
++++ b/crates/strata-components/src/search_palette/view.rs
+@@ -536,8 +536,8 @@
+     let name = MatchedText::new(item.label.clone(), item.matched.iter().cloned())
+         .font(name_font)
+         .color(k.c.text_base)
+-        .truncate(true)
+-        .build(k);
++        .build(k)
++        .truncate_middle();
+     let path_color = if active {
+         k.c.text_muted
+     } else {
+--- a/crates/strata-components/src/sidebar/rows.rs
++++ b/crates/strata-components/src/sidebar/rows.rs
+@@ -134,9 +134,9 @@
+ fn full_row_line(look: &Look, spec: FullRow<'_>) -> El {
+     let mut label = text(spec.label)
+         .key("label")
+-        .font(look.kit.ty.ui_compact)
++        .font(if spec.selected { look.kit.ty.ui_medium } else { look.kit.ty.ui_compact })
+         .color(look.kit.c.text_base)
+-        .truncate()
++        .truncate_middle()
+         .grow(1.0)
+         .shrink()
+         .a11y_hidden();
+--- a/crates/strata-components/src/thumbnails/part.rs
++++ b/crates/strata-components/src/thumbnails/part.rs
+@@ -498,7 +498,7 @@
+ /// The opacity of an entry's placeholder icon (before any hidden/dimmed opacity on the slot).
+ pub fn icon_opacity(rcx: &RowCx<'_>, dim_files: bool) -> f32 {
+     let marked = mark_icon(rcx.state.marks).is_some();
+-    let base = file_icon_opacity(rcx.look, rcx.entry.kind, marked, dim_files);
++    let base = file_icon_opacity(rcx.look, rcx.entry.kind, marked, dim_files && rcx.entry.application_icon.is_none());
+     let dim = entry_dim_opacity(rcx);
+     if dim >= 1.0 {
+         return base;
+@@ -647,6 +647,18 @@
+     default_color: rune::Color,
+     context: IconStrokeContext,
+ ) -> El {
++    if entry.glyph.is_none()
++        && let Some(path) = entry.application_icon
++        && let Some(cache) = look.shortcut_cache.upgrade()
++    {
++        // Original unmodified app art. Keep a single high-DPI source; Rune
++        // selects the appropriate mip for list, column and grid layouts.
++        let image = cache.file(path, 128.0, 2.0);
++        if image.error().is_none() {
++            return el().key(GLYPH).size(points, points)
++                .pixels_fit(image.pixels(), SurfaceFit::Fit).a11y_hidden();
++        }
++    }
+     if let Some(badge) = entry.glyph
+         && wears_folder_badge(look, entry)
+     {
+--- a/crates/strata-components/src/viewers/image.rs
++++ b/crates/strata-components/src/viewers/image.rs
+@@ -164,7 +164,7 @@
+                     .grow(1.0)
+                     .min_h(0.0)
+                     .padding(look.space.lg)
+-                    .child(picture),
++                    .child(picture.radius(look.round(6.0)).clip_soft(0.0).outline(1.0, -1.0, look.kit.alpha(look.kit.c.text_base, 0.13))),
+             );
+         if let Some(d) = dimensions.filter(|_| self.size_caption) {
+             view = view.child(
+--- a/crates/strata-desktop/build.rs
++++ b/crates/strata-desktop/build.rs
+@@ -67,7 +67,9 @@
+ }
+ 
+ fn workspace_root() -> PathBuf {
+-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
++    // A cached helper can run under a different RPM staging root.
++    PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("Cargo manifest directory"))
++        .join("../..")
+ }
+ 
+ fn application_version() -> String {
+--- a/crates/strata-desktop/src/settings/list_columns.rs
++++ b/crates/strata-desktop/src/settings/list_columns.rs
+@@ -61,7 +61,7 @@
+                 "Size",
+                 "list-col-size",
+                 Some(SortKey::Size),
+-                90,
++                116,
+                 70,
+                 false,
+             ),
+--- /dev/null
++++ b/crates/strata-fs/src/adapters/local_files/launcher.rs
+@@ -0,0 +1,166 @@
++// An application shortcut is a visual alias only. Keep the actual .desktop
++// filename, URI, activation and trust decisions untouched. No launch, icon
++// parsing, DNS or subprocess on this path. Called from native listing workers.
++use std::{
++    fs::{self, File, OpenOptions},
++    io::Read,
++    os::unix::fs::{MetadataExt, OpenOptionsExt},
++    path::{Path, PathBuf},
++    sync::Arc,
++};
++use strata_core::model::Launcher;
++
++const LIMIT: u64 = 256 * 1024;
++const GROUP: &str = "Desktop Entry";
++
++fn open(path: &Path) -> Option<File> {
++    let file = OpenOptions::new()
++        .read(true)
++        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
++        .open(path).ok()?;
++    let meta = file.metadata().ok()?;
++    (meta.is_file() && meta.len() <= LIMIT && meta.mode() & 0o022 == 0).then_some(file)
++}
++
++fn system_asset(path: &Path, max_size: u64) -> Option<PathBuf> {
++    let target = path.canonicalize().ok()?;
++    if !target.starts_with("/usr") && !target.starts_with("/var/lib/flatpak") {
++        return None;
++    }
++    // Flatpak exports may be symlinks. Pin the resolved location and require
++    // exclusive system ownership for every parent and the final regular file.
++    for (i, part) in target.ancestors().enumerate() {
++        let meta = fs::symlink_metadata(part).ok()?;
++        if meta.uid() != 0 || meta.mode() & 0o022 != 0 { return None; }
++        if i == 0 {
++            if !meta.is_file() || meta.len() > max_size { return None; }
++        } else if !meta.is_dir() {
++            return None;
++        }
++    }
++    Some(target)
++}
++
++fn installed(name: &str) -> Option<File> {
++    for base in ["/usr/local/share/applications", "/usr/share/applications",
++                 "/var/lib/flatpak/exports/share/applications"] {
++        let path = Path::new(base).join(name);
++        if !path.try_exists().ok()? { continue; }
++        let file = open(&system_asset(&path, LIMIT)?)?;
++        return (file.metadata().ok()?.uid() == 0).then_some(file);
++    }
++    None
++}
++
++fn read(file: File) -> Option<Vec<u8>> {
++    let mut bytes = Vec::new();
++    file.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
++    (bytes.len() as u64 <= LIMIT).then_some(bytes)
++}
++
++fn icon_path(id: &str, icon: &str) -> Option<PathBuf> {
++    const APPS: &str = "/usr/share/icons/Greyward/scalable/apps";
++    let name = match id {
++        "systems.mantis.greyward.Writer" | "systems.mantis.greyward.Sheets"
++        | "systems.mantis.greyward.Slides" | "systems.mantis.greyward.PDF"
++        | "com.raggesilver.BlackBox" | "io.github.billsecond.mailcraft"
++        | "io.github.kolunmi.Bazaar" | "io.github.lgse.Strata" => {
++            return system_asset(&Path::new(APPS).join(format!("{id}.svg")), 1024 * 1024);
++        }
++        _ => icon,
++    };
++    if !name.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)) {
++        return None;
++    }
++    for dir in [APPS, "/usr/share/icons/hicolor/scalable/apps",
++                "/var/lib/flatpak/exports/share/icons/hicolor/scalable/apps",
++                "/usr/share/icons/hicolor/256x256/apps", "/var/lib/flatpak/exports/share/icons/hicolor/256x256/apps"] {
++        let suffix = if dir.contains("/256x256/") { "png" } else { "svg" };
++        let path = Path::new(dir).join(format!("{name}.{suffix}"));
++        if let Some(asset) = system_asset(&path, 1024 * 1024) {
++            if suffix == "png" {
++                let mut header = [0; 24];
++                File::open(&asset).ok()?.read_exact(&mut header).ok()?;
++                if !header.starts_with(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR")
++                    || header[16..].chunks_exact(4).any(|n| {
++                        !(1..=1024).contains(&u32::from_be_bytes([n[0], n[1], n[2], n[3]]))
++                    })
++                { return None; }
++            }
++            return Some(asset);
++        }
++    }
++    None
++}
++
++pub(crate) fn verified(path: &Path) -> Option<Arc<Launcher>> {
++    if path.extension()? != "desktop" { return None; }
++    let desktop = glib::user_special_dir(glib::UserDirectory::Desktop)
++        .unwrap_or_else(|| glib::home_dir().join("Desktop"));
++    if path.parent()? != desktop { return None; }
++    let name = path.file_name()?.to_str()?;
++    if name.len() > 255 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) {
++        return None;
++    }
++    let original = installed(name)?;
++    let bytes = checked_copy(path, original)?;
++    render(name, &bytes)
++}
++
++fn checked_copy(path: &Path, original: File) -> Option<Vec<u8>> {
++    let local = open(path)?;
++    let meta = local.metadata().ok()?;
++    if meta.uid() != rustix::process::geteuid().as_raw() || meta.mode() & 0o100 == 0
++        || meta.len() != original.metadata().ok()?.len() {
++        return None;
++    }
++    let bytes = read(original)?;
++    if bytes != read(local)? { return None; }
++    Some(bytes)
++}
++
++fn render(name: &str, bytes: &[u8]) -> Option<Arc<Launcher>> {
++    // Parse only the trusted installation, never a downloaded launcher.
++    let key = glib::KeyFile::new();
++    key.load_from_data(std::str::from_utf8(bytes).ok()?, glib::KeyFileFlags::NONE).ok()?;
++    if key.string(GROUP, "Type").ok()?.as_str() != "Application"
++        || key.boolean(GROUP, "Hidden").unwrap_or(false)
++        || key.string(GROUP, "Exec").ok()?.trim().is_empty()
++    { return None; }
++    let label = key.locale_string(GROUP, "Name", None).ok()?.to_string();
++    if label.trim().is_empty() || label.chars().any(char::is_control) { return None; }
++    let icon = key.string(GROUP, "Icon").ok()?;
++    let path = icon_path(name.strip_suffix(".desktop")?, icon.as_str())?;
++    Some(Arc::new(Launcher { label, icon: path.to_str()?.to_owned() }))
++}
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::os::unix::fs::PermissionsExt;
++
++    #[test]
++    fn only_a_matching_executable_copy_can_have_an_alias() {
++        let dir = tempfile::tempdir().unwrap();
++        let original = dir.path().join("original");
++        let copy = dir.path().join("app.desktop");
++        let bytes = b"[Desktop Entry]\nName=Writer\nExec=example\n";
++        fs::write(&original, bytes).unwrap();
++        fs::write(&copy, bytes).unwrap();
++        let matches = |p: &Path| checked_copy(p, File::open(&original).unwrap()).is_some();
++        let chmod = |bits| fs::set_permissions(&copy, fs::Permissions::from_mode(bits)).unwrap();
++        chmod(0o600);
++        assert!(!matches(&copy));
++        chmod(0o700);
++        assert!(matches(&copy));
++        chmod(0o722);
++        assert!(!matches(&copy));
++        chmod(0o700);
++        fs::write(&copy, b"[Desktop Entry]\nName=Writer\nExec=changed\n").unwrap();
++        assert!(!matches(&copy));
++        fs::remove_file(&copy).unwrap();
++        fs::set_permissions(&original, fs::Permissions::from_mode(0o700)).unwrap();
++        std::os::unix::fs::symlink(&original, &copy).unwrap();
++        assert!(!matches(&copy));
++    }
++}
++
+--- a/crates/strata-fs/src/adapters/local_files/native.rs
++++ b/crates/strata-fs/src/adapters/local_files/native.rs
+@@ -37,6 +37,7 @@
+     FileEntry {
+         location: Location::local(path),
+         display_name: native_name.to_string_lossy().into_owned(),
++        launcher: None,
+         thumbnail_path: None,
+         native_name,
+         kind,
+@@ -100,7 +101,13 @@
+         false => listed_kind(file_type, &path),
+     };
+     let cached_details = listed_icon_details(&path, leads_elsewhere, revisit, target.as_ref());
++    let launcher = if kind == EntryKind::File && !leads_elsewhere {
++        launcher::verified(&path)
++    } else {
++        None
++    };
+     let mut entry = bare_entry(path, native_name, kind, is_hidden);
++    entry.launcher = launcher;
+     if let Some(details) = cached_details {
+         details.apply_to_entry(&mut entry);
+     }
+--- a/crates/strata-fs/src/adapters/local_operations/archive/fixtures.rs
++++ b/crates/strata-fs/src/adapters/local_operations/archive/fixtures.rs
+@@ -94,6 +94,7 @@
+     let name = path.file_name().unwrap_or_default().to_os_string();
+     FileEntry {
+         location: Location::local(path),
++        launcher: None,
+         thumbnail_path: None,
+         native_name: name.clone(),
+         display_name: name.to_string_lossy().into_owned(),
+--- a/crates/strata-fs/src/adapters/local_operations/tests.rs
++++ b/crates/strata-fs/src/adapters/local_operations/tests.rs
+@@ -654,6 +654,7 @@
+ fn file_entry(path: &std::path::Path) -> FileEntry {
+     FileEntry {
+         location: Location::local(path),
++        launcher: None,
+         thumbnail_path: None,
+         native_name: path.file_name().unwrap_or_default().to_owned(),
+         display_name: path
+--- a/crates/strata-fs/src/adapters/local_preview/tests.rs
++++ b/crates/strata-fs/src/adapters/local_preview/tests.rs
+@@ -18,6 +18,7 @@
+     use crate::model::{EntryKind, FileEntry, MetadataValue};
+     FileEntry {
+         location,
++        launcher: None,
+         thumbnail_path: None,
+         native_name: name.into(),
+         display_name: name.into(),
+--- a/crates/strata-fs/src/app/browser/tests/support.rs
++++ b/crates/strata-fs/src/app/browser/tests/support.rs
+@@ -329,6 +329,7 @@
+     let name = location.display_name();
+     FileEntry {
+         location,
++        launcher: None,
+         thumbnail_path: None,
+         native_name: OsString::from(name.clone()),
+         display_name: name,
+--- a/crates/strata-fs/src/app/navigation/ordering.rs
++++ b/crates/strata-fs/src/app/navigation/ordering.rs
+@@ -115,7 +115,7 @@
+     };
+     let folded: Vec<FoldedName> = entries
+         .iter()
+-        .map(|entry| FoldedName::new(&entry.display_name))
++        .map(|entry| FoldedName::new(entry.listing_label()))
+         .collect();
+     let mut proxies: Vec<SortProxy> = entries
+         .iter()
+@@ -123,7 +123,7 @@
+         .map(|(index, entry)| SortProxy {
+             index,
+             is_dir: entry.is_directory(),
+-            prefix: NamePrefix::new(&entry.display_name, preferences.name_comparison),
++            prefix: NamePrefix::new(entry.listing_label(), preferences.name_comparison),
+         })
+         .collect();
+ 
+@@ -334,11 +334,11 @@
+         compare_names(
+             (
+                 &self.folded[left.index],
+-                &self.entries[left.index].display_name,
++                self.entries[left.index].listing_label(),
+             ),
+             (
+                 &self.folded[right.index],
+-                &self.entries[right.index].display_name,
++                self.entries[right.index].listing_label(),
+             ),
+             self.preferences.name_comparison,
+         )
+@@ -388,7 +388,7 @@
+ 
+ impl SortItem {
+     fn new(entry: FileEntry, precompute_type: bool) -> Self {
+-        let folded_name = FoldedName::new(&entry.display_name);
++        let folded_name = FoldedName::new(entry.listing_label());
+         let entry_type = precompute_type
+             .then(|| entry_type_description_for_name(entry.kind, &entry.display_name));
+         Self {
+@@ -417,8 +417,8 @@
+         return order
+             .then_with(|| {
+                 compare_names(
+-                    (&left.folded_name, &left.entry.display_name),
+-                    (&right.folded_name, &right.entry.display_name),
++                    (&left.folded_name, left.entry.listing_label()),
++                    (&right.folded_name, right.entry.listing_label()),
+                     preferences.name_comparison,
+                 )
+             })
+@@ -436,8 +436,8 @@
+             &right.entry.recent_unix_seconds,
+         ),
+         SortKey::Name => compare_names(
+-            (&left.folded_name, &left.entry.display_name),
+-            (&right.folded_name, &right.entry.display_name),
++            (&left.folded_name, left.entry.listing_label()),
++            (&right.folded_name, right.entry.listing_label()),
+             preferences.name_comparison,
+         ),
+         SortKey::Extension => compare_extensions(
+@@ -469,8 +469,8 @@
+     ordering
+         .then_with(|| {
+             compare_names(
+-                (&left.folded_name, &left.entry.display_name),
+-                (&right.folded_name, &right.entry.display_name),
++                (&left.folded_name, left.entry.listing_label()),
++                (&right.folded_name, right.entry.listing_label()),
+                 preferences.name_comparison,
+             )
+         })
+@@ -499,16 +499,16 @@
+         return order
+             .then_with(|| {
+                 compare_configured_names(
+-                    &left.display_name,
+-                    &right.display_name,
++                    left.listing_label(),
++                    right.listing_label(),
+                     preferences.name_comparison,
+                 )
+             })
+             .then_with(|| left.location.compare(&right.location));
+     }
+ 
+-    let left_folded = FoldedName::new(&left.display_name);
+-    let right_folded = FoldedName::new(&right.display_name);
++    let left_folded = FoldedName::new(left.listing_label());
++    let right_folded = FoldedName::new(right.listing_label());
+ 
+     let ordering = match preferences.sort_key {
+         SortKey::DeviceOrder
+@@ -518,8 +518,8 @@
+         | SortKey::Dimensions => Ordering::Equal,
+         SortKey::Recency => compare_metadata(&left.recent_unix_seconds, &right.recent_unix_seconds),
+         SortKey::Name => compare_names(
+-            (&left_folded, &left.display_name),
+-            (&right_folded, &right.display_name),
++            (&left_folded, left.listing_label()),
++            (&right_folded, right.listing_label()),
+             preferences.name_comparison,
+         ),
+         SortKey::Extension => compare_extensions(
+@@ -540,8 +540,8 @@
+     ordering
+         .then_with(|| {
+             compare_names(
+-                (&left_folded, &left.display_name),
+-                (&right_folded, &right.display_name),
++                (&left_folded, left.listing_label()),
++                (&right_folded, right.listing_label()),
+                 preferences.name_comparison,
+             )
+         })
+--- a/crates/strata-fs/src/app/navigation/tests/sorting.rs
++++ b/crates/strata-fs/src/app/navigation/tests/sorting.rs
+@@ -4,6 +4,17 @@
+ use crate::model::NameComparison;
+ use MetadataValue::{Known, Unavailable, Unknown};
+ use SortKey::*;
++
++#[test]
++fn launcher_name_order_uses_the_visible_label() {
++    let mut item = f("com.example.Console.desktop");
++    item.launcher = Some(std::sync::Arc::new(strata_core::model::Launcher {
++        label: "Terminal".into(), icon: "/fixture/terminal.svg".into(),
++    }));
++    let ordered = super::super::sort_entries(vec![item, f("invoice.pdf")], vp(Name, false, false));
++    assert_eq!(ordered[0].display_name, "invoice.pdf");
++    assert_eq!(ordered[1].display_name, "com.example.Console.desktop");
++}
+ 
+ fn f(n: &str) -> FileEntry {
+     file(&format!("/fixture/{n}"), n)
+--- a/crates/strata-fs/src/app/navigation/tests.rs
++++ b/crates/strata-fs/src/app/navigation/tests.rs
+@@ -22,6 +22,7 @@
+ 
+ fn named(path: &str, name: &str) -> FileEntry {
+     FileEntry {
++        launcher: None,
+         thumbnail_path: None,
+         location: loc(path),
+         native_name: OsString::from(name),
+--- a/crates/strata-fs/src/app/peek/tests.rs
++++ b/crates/strata-fs/src/app/peek/tests.rs
+@@ -12,6 +12,7 @@
+     populated.append(&[FileEntry {
+         location: Location::local("/home/project/child"),
+         native_name: OsString::from("child"),
++        launcher: None,
+         thumbnail_path: None,
+         display_name: "child".into(),
+         kind: EntryKind::Directory,
+--- a/crates/strata-fs/src/services/mime_type/tests.rs
++++ b/crates/strata-fs/src/services/mime_type/tests.rs
+@@ -8,6 +8,7 @@
+ fn test_entry(name: &str, kind: EntryKind) -> FileEntry {
+     FileEntry {
+         location: Location::local(format!("/tmp/{name}")),
++        launcher: None,
+         thumbnail_path: None,
+         native_name: OsString::from(name),
+         display_name: name.to_owned(),
+--- a/crates/strata-fs/src/services/search/scoring.rs
++++ b/crates/strata-fs/src/services/search/scoring.rs
+@@ -261,7 +261,10 @@
+ 
+ pub(super) fn filter_score_normalized(item: &SearchItem, query: &str) -> Option<i64> {
+     if !filter_name_matches(item.search_name(), query) {
+-        return None;
++        let app = item.launcher.as_deref()?;
++        let label = super::fold_for_search(&app.label);
++        return filter_name_matches(&label, query)
++            .then_some(if query == label { 6_000 } else { 4_000 });
+     }
+     if !query.contains('*') && item.search_name().contains(query) {
+         return fuzzy_score_normalized(item, query);
+--- a/crates/strata-fs/src/services/search/tests.rs
++++ b/crates/strata-fs/src/services/search/tests.rs
+@@ -1,6 +1,23 @@
+ // SPDX-License-Identifier: MIT
+ 
+ mod mount_lanes;
++
++#[test]
++fn launcher_filter_matches_the_display_alias_and_real_path() {
++    let path = PathBuf::from("/fixture/com.example.Console.desktop");
++    let mut item = SearchItem::for_test(path.clone(), false);
++    let score = super::scoring::filter_score_normalized;
++    assert!(score(&item, "term").is_none());
++    item.launcher = Some(std::sync::Arc::new(strata_core::model::Launcher {
++        label: "Terminal".into(), icon: "/fixture/terminal.svg".into(),
++    }));
++    assert!(score(&item, "term").is_some());
++    assert!(score(&item, "console").is_some());
++    assert_eq!(item.path, path);
++    let renamed = item.renamed(PathBuf::from("/fixture/file.desktop"));
++    assert!(score(&renamed, "term").is_none());
++}
++
+ mod multi_root_and_scope;
+ mod performance;
+ mod refresh;
+--- a/crates/strata-fs/src/services/search.rs
++++ b/crates/strata-fs/src/services/search.rs
+@@ -128,6 +128,7 @@
+ 
+ #[derive(Clone, Debug, Eq, PartialEq)]
+ pub struct SearchItem {
++    pub launcher: Option<Arc<strata_core::model::Launcher>>,
+     pub path: PathBuf,
+     pub name: String,
+     pub is_directory: bool,
+@@ -163,6 +164,7 @@
+         Self {
+             path,
+             name,
++            launcher: None,
+             is_directory: true,
+             kind: EntryKind::Directory,
+             mode: MetadataValue::Unknown,
+@@ -204,6 +206,7 @@
+             .map_or(0, |position| position + '/'.len_utf8());
+         let depth = display.matches('/').count().min(MAX_INDEX_DEPTH) as u8;
+         Self {
++            launcher: None,
+             path,
+             name,
+             is_directory: kind == EntryKind::Directory,
+@@ -239,7 +242,15 @@
+             .map_or(0, |position| {
+                 position + std::path::MAIN_SEPARATOR.len_utf8()
+             });
++        // The helper first rejects non-desktop extensions and then paths
++        // outside the exact XDG Desktop. No launcher I/O in other folders.
++        let launcher = if kind == EntryKind::File && !is_directory {
++            crate::adapters::desktop_launcher(&path)
++        } else {
++            None
++        };
+         Self {
++            launcher,
+             name,
+             path,
+             is_directory,
+@@ -271,6 +282,7 @@
+             name,
+             path,
+             search_path,
++            launcher: None,
+             ..self.clone()
+         }
+     }
+--- a/crates/strata-fs/src/test_support/operations.rs
++++ b/crates/strata-fs/src/test_support/operations.rs
+@@ -16,6 +16,7 @@
+     FileEntry {
+         location,
+         native_name: name.clone().into(),
++        launcher: None,
+         thumbnail_path: None,
+         display_name: name,
+         kind: EntryKind::File,
+--- a/crates/strata-kit/src/fonts/tests.rs
++++ b/crates/strata-kit/src/fonts/tests.rs
+@@ -9,16 +9,17 @@
+ fn bundled_jetbrains_mono_shapes_monospace_and_scales_wght_axis() {
+     let mut text = TextSystem::new(FONTS, FAMILIES);
+     let style = TextStyle::new(100.0, 400.0);
+-    for s in [style, style.mono(), style.family(Family::Named(FAMILY))] {
++    assert!(text.measure("iiii", style, 4.0).0 < text.measure("MMMM", style, 4.0).0);
++    for s in [style.mono(), style.family(Family::Named(FAMILY))] {
+         for run in ["iiiiiiiiii", "MMMMMMMMMM"] {
+             assert_eq!(text.measure(run, s, 4.0).0, 600.0);
+         }
+     }
+ 
+     let _fonts = rune::text::with_fonts(FONTS, FAMILIES);
+-    assert!((rune::text::advance("iiiiiiiiii", style) - 600.0).abs() < 0.01);
++    assert!((rune::text::advance("iiiiiiiiii", style.mono()) - 600.0).abs() < 0.01);
+     let ink = |w| {
+-        rune::text::ink("l", TextStyle::new(100.0, w))
++        rune::text::ink("l", TextStyle::new(100.0, w).mono())
+             .unwrap()
+             .bounds[2]
+     };
+--- a/crates/strata-kit/src/fonts.rs
++++ b/crates/strata-kit/src/fonts.rs
+@@ -10,11 +10,16 @@
+ /// The family name inside the face: what Rune matches in a family list or `Family::Named`.
+ pub const FAMILY: &str = "JetBrains Mono";
+ 
+-/// For `AppSpec::fonts`. They replace Rune's built-in Inter.
+-pub const FONTS: &[&[u8]] = &[JETBRAINS_MONO];
++/// The same Inter files used by the pinned Rune distribution.
++pub const FONTS: &[&[u8]] = &[
++    include_bytes!("../../../vendor/rune/assets/Inter-Regular.ttf"),
++    include_bytes!("../../../vendor/rune/assets/Inter-Medium.ttf"),
++    include_bytes!("../../../vendor/rune/assets/Inter-SemiBold.ttf"),
++    JETBRAINS_MONO,
++];
+ 
+ /// For `AppSpec::families`, as (sans, mono): Strata's default families, for both slots.
+-pub const FAMILIES: (&str, &str) = (FAMILY, FAMILY);
++pub const FAMILIES: (&str, &str) = ("Inter", FAMILY);
+ 
+ pub fn families() -> Families {
+     Families::new(FAMILIES.0, FAMILIES.1)
+--- a/crates/strata-kit/src/icons/lucide/semantic.rs
++++ b/crates/strata-kit/src/icons/lucide/semantic.rs
+@@ -16,6 +16,7 @@
+         IconName::FileImage => i::STRATA_IMAGE,
+         IconName::Symlink => i::STRATA_KIT_ARROW_UP_RIGHT,
+         IconName::Lock => i::STRATA_LOCK,
++        IconName::UnlockProtectedFolder => i::STRATA_FOLDER_UNLOCKED,
+         IconName::Archive => i::STRATA_FILE_ARCHIVE,
+         IconName::Unlock => i::STRATA_LOCK_OPEN,
+ 
+--- a/crates/strata-kit/src/icons.rs
++++ b/crates/strata-kit/src/icons.rs
+@@ -162,6 +162,7 @@
+     /// The symlink badge on an entry.
+     Symlink = "symlink" => line!(r#"<path d="M4 12.5V9.5a3 3 0 0 1 3-3h5.5"/><path d="M10 4l2.5 2.5L10 9"/>"#),
+     Lock = "lock" => kit!(LOCK),
++    UnlockProtectedFolder = "unlock_protected_folder" => kit!(FOLDER),
+     /// An archive: zip, tar and the like (C14b archive preview).
+     Archive = "archive" => line!(r#"<rect x="2.5" y="3" width="11" height="3" rx="0.5"/><path d="M3.5 6v7h9V6M6.5 8.5h3"/>"#),
+     Unlock = "unlock" => line!(r#"<rect x="3.5" y="7.5" width="9" height="6" rx="1"/><path d="M5.5 7.5V5a2.5 2.5 0 0 1 4.8-1"/>"#),
+--- a/crates/strata-kit/src/look.rs
++++ b/crates/strata-kit/src/look.rs
+@@ -50,6 +50,8 @@
+     pub syntax_extra: SyntaxExtra,
+     /// The icon catalog behind [`IconName`].
+     pub icons: IconSet,
++    /// Reuse the active window's asynchronous image decoder for installed artwork.
++    pub shortcut_cache: std::sync::Weak<rune::ImageCache>,
+     pub font: Option<Families>,
+     pub animations: bool,
+     /// Resolved surface transparency and frosted glass parameters for this look.
+@@ -116,6 +118,7 @@
+             },
+             syntax,
+             icons: icons::lucide::SET,
++            shortcut_cache: std::sync::Weak::new(),
+             font: None,
+             animations: true,
+             transparency: Transparency::disabled(),
+--- a/crates/strata-kit/src/slots/collection.rs
++++ b/crates/strata-kit/src/slots/collection.rs
+@@ -57,7 +57,7 @@
+ }
+ 
+ pub fn file_icon_opacity(look: &Look) -> f32 {
+-    look.slots.collection.file_icon_opacity.unwrap_or(0.72)
++    look.slots.collection.file_icon_opacity.unwrap_or(0.96)
+ }
+ 
+ pub fn peek_fill(look: &Look) -> Color {
+--- a/crates/strata-kit/src/slots/columns.rs
++++ b/crates/strata-kit/src/slots/columns.rs
+@@ -29,7 +29,7 @@
+     look.slots
+         .columns
+         .header_height
+-        .unwrap_or(look.frame.bar + 2.0 * look.frame.inset)
++        .unwrap_or((look.frame.bar + 2.0 * look.frame.inset).max(42.0))
+ }
+ 
+ /// The title's inset from the header's leading edge: `columns.header.inset`, else 12.
+@@ -38,7 +38,7 @@
+ }
+ 
+ pub fn header_indicator(look: &Look) -> f32 {
+-    look.slots.columns.header_indicator.unwrap_or(3.0)
++    look.slots.columns.header_indicator.unwrap_or(2.0)
+ }
+ 
+ pub fn header_title_opacity(look: &Look) -> f32 {
+--- a/crates/strata-kit/src/slots/icons.rs
++++ b/crates/strata-kit/src/slots/icons.rs
+@@ -71,7 +71,7 @@
+ }
+ 
+ pub fn frame_pad(look: &Look) -> f32 {
+-    look.slots.icons.frame_pad.unwrap_or(6.0)
++    look.slots.icons.frame_pad.unwrap_or(5.0)
+ }
+ 
+ pub fn frame_radius(look: &Look) -> f32 {
+@@ -143,7 +143,7 @@
+ 
+ /// The space between the frame and the caption: `icons.caption.gap`, else Strata's 4.
+ pub fn caption_gap(look: &Look) -> f32 {
+-    look.slots.icons.caption_gap.unwrap_or(4.0)
++    look.slots.icons.caption_gap.unwrap_or(6.0)
+ }
+ 
+ pub fn caption_pad(look: &Look) -> f32 {
+@@ -158,7 +158,7 @@
+ }
+ 
+ pub fn caption_chars(look: &Look) -> f32 {
+-    look.slots.icons.caption_chars.unwrap_or(12.0)
++    look.slots.icons.caption_chars.unwrap_or(16.0)
+ }
+ 
+ /// A hovered tile's name fill: `icons.caption.hover_fill`, else the accent at 10 %.
+@@ -175,14 +175,14 @@
+     look.slots
+         .icons
+         .caption_selected_fill
+-        .unwrap_or(look.kit.c.bg_accent)
++        .unwrap_or_else(|| look.kit.alpha(look.kit.c.bg_accent, 0.19))
+ }
+ 
+ pub fn caption_selected_text(look: &Look) -> Color {
+     look.slots
+         .icons
+         .caption_selected_text
+-        .unwrap_or(look.kit.c.bg_base)
++        .unwrap_or(look.kit.c.text_base)
+ }
+ 
+ pub const TOKENS: &[Token] = &[
+--- a/crates/strata-kit/src/slots/list.rs
++++ b/crates/strata-kit/src/slots/list.rs
+@@ -28,7 +28,7 @@
+ 
+ /// A ListTable row's height: `list.row.height`, else `row.list`.
+ pub fn row_height(look: &Look) -> f32 {
+-    look.slots.list.row_height.unwrap_or(look.row.list)
++    look.slots.list.row_height.unwrap_or(look.row.list.max(30.0))
+ }
+ 
+ /// The heading strip's height with its bottom border.
+@@ -50,7 +50,7 @@
+ 
+ /// GTK's 1.384615 rem list file icon: 18 points at 13 point text.
+ pub fn icon_size(look: &Look) -> f32 {
+-    (look.kit.ty.ui.size * 18.0 / 13.0).round()
++    (look.kit.ty.ui.size * 20.0 / 14.0).round()
+ }
+ 
+ pub fn reorder_width(look: &Look) -> f32 {
+--- a/crates/strata-kit/src/slots/sidebar.rs
++++ b/crates/strata-kit/src/slots/sidebar.rs
+@@ -34,12 +34,12 @@
+ 
+ /// A sidebar row's height: `sidebar.row.height`, else `row.sidebar`.
+ pub fn row_height(look: &Look) -> f32 {
+-    look.slots.sidebar.row_height.unwrap_or(look.row.sidebar)
++    look.slots.sidebar.row_height.unwrap_or(look.row.sidebar.max(32.0))
+ }
+ 
+ /// The space between two rows, which a pin gap fills: `sidebar.row.gap`, else `space.xxs`.
+ pub fn row_gap(look: &Look) -> f32 {
+-    look.slots.sidebar.row_gap.unwrap_or(look.space.xxs)
++    look.slots.sidebar.row_gap.unwrap_or(2.0)
+ }
+ 
+ /// The current row's fill: `sidebar.selected.fill`, else the accent at 18 %.
+--- a/crates/strata-app/src/trash/delete_error.rs
++++ b/crates/strata-app/src/trash/delete_error.rs
+@@ -207,6 +207,7 @@
+ fn administrator_entry(location: &Location) -> FileEntry {
+     let name = location.display_name();
+     FileEntry {
++        launcher: None,
+         location: location.clone(),
+         thumbnail_path: None,
+         native_name: name.clone().into(),
+--- a/crates/strata-app/src/settings_dialog/extras/mod.rs
++++ b/crates/strata-app/src/settings_dialog/extras/mod.rs
+@@ -280,7 +280,9 @@
+ /// Whether a page downloads the list when it opens: the user left checking for updates on,
+ /// which is what tells Strata it may ask GitHub unasked.
+ fn loads_unasked(app: &App) -> bool {
+-    app.settings_dialog.extras.loads_unasked
++    // A package-owned build must not fetch the community index on page entry.
++    strata_desktop::build_info::updater_enabled()
++        && app.settings_dialog.extras.loads_unasked
+         && shell::preferences(app).check_for_updates
+         && !super::updates::qa_mode_active()
+ }
+--- a/crates/strata-app/src/settings_dialog/extras/updates.rs
++++ b/crates/strata-app/src/settings_dialog/extras/updates.rs
+@@ -131,6 +131,9 @@
+ /// Asks the repository for updates if something is installed from it, and installs those the
+ /// user allowed Strata to install unasked.
+ pub(in crate::settings_dialog) fn check(app: &App) {
++    if !strata_desktop::build_info::updater_enabled() {
++        return;
++    }
+     if FOUND.with_borrow_mut(|found| std::mem::replace(&mut found.checking, true)) {
+         return;
+     }

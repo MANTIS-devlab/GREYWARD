@@ -1,5 +1,7 @@
 # File manager and desktop integration
 
+Auberon ships Strata 1.5.1 in greyward-files release 10 and uses PCManFM-Qt 2.5.0 for desktop icons. See the [package sources](../../packaging/greyward-files/source.json) for exact inputs. The earlier bring-up records below describe their respective builds.
+
 ## Lock a folder in Strata
 
 Close files in the folder. In Strata, right-click a single personal

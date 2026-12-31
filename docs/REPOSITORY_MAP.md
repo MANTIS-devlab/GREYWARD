@@ -2,7 +2,7 @@
 
 [Documentation](INDEX.md) · [System architecture](architecture/ARCHITECTURE.md) · [Version sources](STATUS.md#where-the-version-comes-from) · [Running tests](contributing/TESTING.md)
 
-[0.6.3 installation and verification](patch-notes/0.6.3-cicada.md) · [Offline package inventory](patch-notes/0.6.3-cicada-packages.tsv)
+[0.7.0 installation and verification](patch-notes/0.7.0-auberon.md) · [Offline package inventory](patch-notes/0.7.0-auberon-packages.tsv)
 
 The [manual Office check](../.github/workflows/office-upstream.yml) compares stable upstream releases with the ISO pins. Only the [separate signed distribution workflow](https://github.com/MANTIS-devlab/GREYWARD-office-updates/actions/workflows/office.yml) promotes updates.
 
@@ -16,7 +16,7 @@ The [manual Office check](../.github/workflows/office-upstream.yml) compares sta
 | Installer and offline packages | [Image builder](../environment/image/), [keyboard selection](../environment/image/installer_keyboard.py), [Kickstart](../environment/image/installer.ks.tmpl) | [Installer contract](../tests/test_image_installer_contract.py), [offline closure](../tests/test_image_offline.py) |
 | Installed system | [Production inputs](../environment/production/), [provisioning](../environment/production/provision.sh), [first boot](../environment/production/provision-firstboot.sh) | [Installed acceptance](../tests/production-acceptance.sh) |
 | Enrollment and sign-in | [Enrollment](../packaging/greyward-enrollment/), [Application Security](../security-center/crates/greyward-application-security/), [session RPM](../packaging/greyward-session/) | [Enrollment](../tests/test_installer_enrollment.py), [admission](../tests/test_session_admission_route.py), [successful boot](../tests/test_protected_boot_success.py) |
-| DMS 2.2.1 | [Dux and protected authentication](../packaging/greyward-dms/evolution/), [installer launcher settings](../environment/session/dankmaterialshell/settings.json) | [Account migration](../tests/test_dms22_evolution.py), [first login](../tests/test_dms20_state.py), [display checks](../tests/dms22/desktop.sh) |
+| DMS 2.2.2 | [Dux and protected authentication](../packaging/greyward-dms/evolution/), [installer launcher settings](../environment/session/dankmaterialshell/settings.json) | [Account migration](../tests/test_dms22_evolution.py), [first login](../tests/test_dms20_state.py), [display checks](../tests/dms22/desktop.sh) |
 | Desktop and displays | [Session defaults](../environment/session/dms-2.0-defaults/), [plugins](../environment/session/dms-2.0-plugins/), [Fedora 45 overrides](../environment/session/dms-fedora45-plugins/), [DMS packaging](../packaging/greyward-dms/) | [Shell](../tests/test_dms20_shell.py), [display recovery](../tests/test_protected_compositor_display.py) |
 | Icons and appearance | [Artwork](../branding/source/), [generators](../tools/), [branding package](../packaging/greyward-branding/) | [Branding checks](../tools/validate-branding.ps1) |
 | Files, Office and mail | [Strata](../packaging/greyward-files/), [Office](../packaging/greyward-office/), [MailCraft](../packaging/greyward-mailcraft/) | [Application defaults](../tests/test_desktop_application_defaults.py), [MailCraft build](../tests/test_build_host_mailcraft.py) |

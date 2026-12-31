@@ -8,7 +8,7 @@ import subprocess
 import sys
 import build
 
-REVISION = 'v2.2.1-4'
+REVISION = build.ID
 BASE = Path('/usr/lib/greyward/dms') / REVISION
 SELECTOR = '/usr/share/greyward/dms-cards/release'
 VERIFY = '/usr/libexec/greyward-dms-cards-verify'
@@ -55,27 +55,24 @@ def prepare(candidate, dest):
     adapt(build.HERE.parent/'verify.py', files/Path(VERIFY).name, paths)
     verifier = {'/usr/libexec/greyward-dms-verify':VERIFY}
     adapt(SESSION/'greyward-dms-state-migrate', files/'greyward-dms-cards-state', paths | verifier)
+    build.patch(dest, build.HERE/'layout.patch')
     adapt(SESSION/'greyward-dms-session-migrate', files/'greyward-dms-cards-migrate',
           {'/usr/local/libexec/greyward-dms-state-migrate':'/usr/libexec/greyward-dms-cards-state'})
     adapt(SESSION/'greyward-dms', files/'greyward-dms-cards',verifier)
     adapt(SESSION/'greyward-dms-runtime-check', files/'greyward-dms-cards-check',
           verifier | {'/usr/local/bin/greyward-dms':'/usr/libexec/greyward-dms-cards'})
-    # Import unchanged modules from the installed provider. Leave the system
-    # bus, authorization agent and protected session executables intact.
-    context = root/'context/greyward_security_context'
-    context.mkdir(parents=True)
-    (context/'__init__.py').write_text("__path__.append('/usr/lib/greyward-security-context/greyward_security_context')\n")
-    for module in ('shell_runtime','notification_router','intelligence_notices','shell_experience'):
-        src = build.PROJECT/'security-center/security-context/greyward_security_context'/(module+'.py')
-        shutil.copyfile(src,context/src.name)
+    # Security Context owns all collection and notification routing. A second
+    # Python import root would silently shadow updates to the installed provider.
+    if (root/'context').exists():
+        raise ValueError('Unexpected embedded Security Context')
     templates = selector.parent
+    # 0.6.5 installations link this drop-in. Leave service ownership with
+    # Security Context and never import a second copy of its Python modules.
+    (templates/'greyward-security-context-user.conf').write_text(
+        '# The packaged Security Context service owns ExecStart.\n')
     (templates/'greyward-desktop-icons.conf').write_text("""[Service]
 ExecStartPre=
 ExecStartPre=/usr/libexec/greyward-dms-cards-check --desktop-only --wait 30
-""")
-    (templates/'greyward-security-context-user.conf').write_text(f"""[Service]
-ExecStart=
-ExecStart=/usr/bin/python3 -IB -c "import sys; sys.path.insert(0,'{BASE}/context'); from greyward_security_context.session10_bus import main; main()"
 """)
     (templates/'greyward-dms.conf').write_text("""[Service]
 ExecStartPre=

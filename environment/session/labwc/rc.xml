@@ -61,6 +61,11 @@
     <topMaximize>yes</topMaximize>
     <notifyClient>always</notifyClient>
   </snapping>
+  <regions dropIndicator="no">
+    <region name="I" x="0%" y="0%" width="33%" height="100%" />
+    <region name="II" x="33%" y="0%" width="34%" height="100%" />
+    <region name="III" x="67%" y="0%" width="33%" height="100%" />
+  </regions>
   <!-- GREYWARD-OWNED: snapping:end -->
 
   <!-- GREYWARD-OWNED: desktops:start -->
@@ -117,6 +122,15 @@
     <keybind key="W-2"><action name="GoToDesktop" to="2" /></keybind>
     <keybind key="W-3"><action name="GoToDesktop" to="3" /></keybind>
     <keybind key="W-4"><action name="GoToDesktop" to="4" /></keybind>
+    <keybind key="W-Left"><action name="SnapToEdge" direction="left" combine="yes" /></keybind>
+    <keybind key="W-Right"><action name="SnapToEdge" direction="right" combine="yes" /></keybind>
+    <keybind key="W-Up"><action name="SnapToEdge" direction="up" combine="yes" /></keybind>
+    <keybind key="W-Down"><action name="SnapToEdge" direction="down" combine="yes" /></keybind>
+    <keybind key="W-C-1"><action name="ToggleSnapToRegion" region="I" /></keybind>
+    <keybind key="W-C-2"><action name="ToggleSnapToRegion" region="II" /></keybind>
+    <keybind key="W-C-3"><action name="ToggleSnapToRegion" region="III" /></keybind>
+    <keybind key="W-S-Left"><action name="MoveToOutput" direction="left" wrap="no" /></keybind>
+    <keybind key="W-S-Right"><action name="MoveToOutput" direction="right" wrap="no" /></keybind>
   </keyboard>
 
 </labwc_config>

@@ -79,7 +79,7 @@ class IntelligenceTests(unittest.TestCase):
         self.assertEqual(self.engine.snapshot(1000)['incidents'],[])
         self.assertNotIn('secret-password',json.dumps(self.engine.snapshot(1000)))
     def test_brief_is_scoped_recent_minimal_and_only_links_to_retained_evidence(self):
-        from greyward_security_context.intelligence import stamp, WINDOW
+        from greyward_security_context.intelligence import stamp, WINDOW, BRIEF_WINDOW, review_revision
         from unittest.mock import patch
         self.engine.set_health('ACTIVE')
         for uid in (1000, 1001):
@@ -96,18 +96,28 @@ class IntelligenceTests(unittest.TestCase):
         self.assertNotIn('/tmp/', json.dumps(result))
         self.assertNotIn('private-', json.dumps(result))
         for row in result['incidents']:
-            self.assertEqual(set(row), {'id','application','last_seen','classification','reason'})
+            self.assertEqual(set(row), {'id','application','last_seen','classification','reason','review_revision'})
             self.assertEqual(row['reason'], 'PERSISTENCE_ATTEMPT')
-            self.assertTrue(self.engine.snapshot(1000, {'incident_id':row['id']})['events'])
+            focused=self.engine.snapshot(1000, {'incident_id':row['id']})
+            self.assertTrue(focused['events'])
+            self.assertEqual(row['review_revision'],focused['incidents'][0]['review_revision'])
             self.assertFalse(self.engine.snapshot(1001, {'incident_id':row['id']})['events'])
         self.engine.health_checked_at -= 60
         self.assertEqual(brief()['sensor']['state'], 'UNAVAILABLE')
         self.engine.db.execute('DELETE FROM evidence WHERE incident=?', (row['id'],))
         self.assertEqual(len(brief()['incidents']), 3)
+        self.assertEqual(result['window_seconds'], 86400)
         with patch('time.time', return_value=time.time()+WINDOW+1):
-            self.assertFalse(brief()['incidents'])
+            self.assertEqual(len(brief()['incidents']), 3)
+            self.assertTrue(all(i['state']=='QUIET' for i in self.engine.snapshot(1000)['incidents']))
         self.engine.boot='new'
-        self.assertFalse(brief()['incidents'])
+        self.assertEqual(len(brief()['incidents']), 3)
+        self.assertTrue(all(i['state']=='QUIET' for i in self.engine.snapshot(1000)['incidents']))
+        with patch('time.time', return_value=time.time()+BRIEF_WINDOW+1):
+            self.assertFalse(brief()['incidents'])
+        # At a saturated score, a new reason still changes the review target.
+        a = [{'code':'first','points':100}]
+        self.assertNotEqual(review_revision('id',100,a),review_revision('id',100,a+[{'code':'second','points':1}]))
 
     def test_conflict_withdraws_process_only_metadata(self):
         from unittest.mock import patch

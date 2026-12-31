@@ -1,0 +1,11 @@
+package.arch	0.6.6 r3 Private	0.7.0 Private
+greyward-application-enrollment.x86_64	0.1.0-140.4.fc45	0.1.0-140.4.1.fc45
+greyward-dms-cards.x86_64	2.2.2-1.3.fc45	2.2.2-1.7.fc45
+greyward-files.x86_64	1.5.1-6.fc45	1.5.1-10.fc45
+greyward-pdf.x86_64	0.23.2-57.fc44	0.23.2-63.fc44
+greyward-security-center.x86_64	0.1.0-197.2.fc45	0.1.0-197.2.2.fc45
+greyward-security-context.noarch	0.1.0-212.2.fc45	0.1.0-212.3.fc45
+greyward-session.noarch	0.1.0-55.5.fc45	0.1.0-55.5.2.fc45
+greyward-sheets.x86_64	0.20.0-57.fc44	0.20.0-63.fc44
+greyward-slides.x86_64	0.20.0-57.fc44	0.21.0-63.fc44
+greyward-writer.x86_64	0.22.0-57.fc44	0.22.0-63.fc44

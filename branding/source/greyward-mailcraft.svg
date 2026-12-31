@@ -1,14 +1,20 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 128 128">
-  <title>GREYWARD Mailcraft</title>
+  <title>GREYWARD Mail</title>
   <defs>
-    <linearGradient id="paper" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="0.5" stop-color="#e6eaed"/><stop offset="1" stop-color="#bcc9d0"/></linearGradient>
-    <linearGradient id="edge" x2="0" y2="1"><stop offset="0" stop-color="#718797"/><stop offset="1" stop-color="#334857"/></linearGradient>
-    <linearGradient id="sides" x2="0" y2="1"><stop offset="0" stop-color="#40596e"/><stop offset="0.5" stop-color="#65849c"/><stop offset="1" stop-color="#8faac0"/></linearGradient>
-    <linearGradient id="top" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="0.5" stop-color="#e4ecef"/><stop offset="1" stop-color="#c4d2da"/></linearGradient>
+    <linearGradient id="folio" x2=".25" y2="1">
+      <stop stop-color="#FFFFFF"/><stop offset="1" stop-color="#C9D6DB"/>
+    </linearGradient>
+    <linearGradient id="gusset" x2=".7" y2=".8">
+      <stop stop-color="#6EA8B5"/><stop offset=".52" stop-color="#305D6B"/><stop offset="1" stop-color="#193647"/>
+    </linearGradient>
+    <linearGradient id="face" x2=".25" y2="1">
+      <stop stop-color="#A2D4D5"/><stop offset="1" stop-color="#538494"/>
+    </linearGradient>
   </defs>
-  <rect x="8" y="24" width="112" height="82" rx="10" fill="url(#sides)" stroke="url(#edge)" stroke-width="2"/>
-  <path d="M11 96L55 57Q64 51 73 57L117 96Q116 104 108 104H20Q12 104 11 96Z" fill="url(#paper)" stroke="#8495a0" stroke-width="1.6"/>
-  <path d="M9 39L55 80Q64 88 73 80L119 39V34H9Z" fill="#132c3b" opacity=".32"/>
-  <path d="M9 34Q9 25 19 25H109Q119 25 119 34L72 74Q64 81 56 74Z" fill="url(#top)" stroke="#718592" stroke-width="1.5" stroke-linejoin="round"/>
-  <path d="M13 30Q15 27 21 27H107Q114 27 115 30" fill="none" stroke="#fff" stroke-width="2"/>
+  <path d="M7 49 58 13Q64 9 70 13L121 49V103Q121 113 111 113H17Q7 113 7 103Z" fill="#274855" stroke="#7CABB6" stroke-width="2"/>
+  <path d="M20 21Q20 17 24 17H104Q108 17 108 21V95H20Z" fill="url(#folio)" stroke="#7996A3" stroke-width="1.8"/>
+  <path d="M32 36H75M32 49H92" fill="none" stroke="#7994A1" stroke-width="5"/>
+  <path d="M7 50 64 84 121 50V104Q121 113 111 113H17Q7 113 7 104Z" fill="url(#gusset)" stroke="#92BFC5" stroke-width="1.5"/>
+  <path d="M9 108 57 74Q64 69 71 74L119 108Q117 113 111 113H17Q11 113 9 108Z" fill="url(#face)"/>
+  <path d="M10 108 57 74Q64 69 71 74L118 108" fill="none" stroke="#C2E8E8" stroke-width="1.8"/>
 </svg>

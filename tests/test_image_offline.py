@@ -278,25 +278,44 @@ rpm_query() {
         script = ROOT / "environment/production/production-acceptance.sh"
         with tempfile.TemporaryDirectory() as tmp:
             ctl = Path(tmp) / 'systemctl'
-            ctl.write_text('#!/bin/sh\ncase "$1" in is-enabled) exit "$ENABLED";; show) echo "$STATE";; *) exit 1;; esac\n')
+            started = Path(tmp) / 'started'
+            ctl.write_text("""#!/bin/sh
+case "$1" in
+  is-enabled) exit "$ENABLED" ;;
+  show) if test -f "$STARTED"; then echo "$AFTER"; else echo "$STATE"; fi ;;
+  start) test "$2" = clamav-freshclam.service || exit 3
+         echo start >>"$STARTED"; exit "$RC" ;;
+  is-active) test "$AFTER" = 'SubState=running' ;;
+  *) exit 1 ;;
+esac
+""")
             ctl.chmod(0o755)
-            def run(state, enabled=0):
-                return subprocess.run(['bash', str(script), '--freshclam-dns-retry'],
+            def run(state, enabled=0, after='', rc=1, starts=0):
+                started.unlink(missing_ok=True)
+                result = subprocess.run(['bash', str(script), '--freshclam-dns-retry'],
                     env=dict(os.environ, PATH=tmp + os.pathsep + os.environ['PATH'],
-                             STATE=state, ENABLED=str(enabled)), capture_output=True).returncode
+                             STATE=state, ENABLED=str(enabled), STARTED=str(started),
+                             AFTER=after, RC=str(rc)), capture_output=True, timeout=15)
+                self.assertEqual(started.read_text().splitlines() if started.exists() else [],
+                                 ['start'] * starts)
+                return result.returncode
             state = ("ActiveState=activating\nSubState=auto-restart\nResult=exit-code\n"
                      "Restart=on-failure\nRestartUSec=2min\nExecStartPre={ path=/usr/bin/sh ; "
                      "argv[]=getent ahosts database.clamav.net || echo FreshClam mirror DNS unavailable"
                      " ; code=exited ; status=1 }")
             self.assertEqual(run(state), 0)
             self.assertNotEqual(run(state, 1), 0)
-            journal = Path(tmp) / 'journalctl'
-            journal.write_text('#!/bin/sh\ncase "$*" in *"_SYSTEMD_UNIT=clamav-freshclam.service _SYSTEMD_INVOCATION_ID='
-                               + '1' * 32 + '") echo "FreshClam mirror DNS unavailable; retrying in two minutes";; *) exit 1;; esac\n')
-            journal.chmod(0o755)
             reloaded = state.replace('code=exited ; status=1', 'code=(null) ; status=0/0')
-            self.assertEqual(run(reloaded + '\nInvocationID=' + '1' * 32), 0)
-            self.assertNotEqual(run(reloaded + '\nInvocationID=' + '2' * 32), 0)
+            # A daemon reload clears the status. The short-lived mirror check
+            # can also disappear from invocation-indexed journal queries.
+            self.assertEqual(run(reloaded, after=state, starts=1), 0)
+            self.assertEqual(run(reloaded, after='SubState=running', rc=0, starts=1), 0)
+            self.assertNotEqual(run(reloaded, after=reloaded, starts=1), 0)
+            self.assertNotEqual(run(reloaded, after=state, rc=124, starts=1), 0)
+            self.assertNotEqual(run(reloaded, after=state.replace('status=1', 'status=0'), starts=1), 0)
+            self.assertNotEqual(run(reloaded, enabled=1, after=state), 0)
+            self.assertNotEqual(run(reloaded.replace('getent', 'false'), after=state), 0)
+            self.assertNotEqual(run(reloaded.replace('auto-restart', 'failed'), after=state), 0)
             for original, invalid in [('status=1', 'status=0'), ('auto-restart', 'dead'),
                                       ('exit-code', 'signal'), ('getent', 'other'),
                                       ('on-failure', 'no'), ('2min', 'infinity')]:
@@ -546,9 +565,12 @@ rpm_query() {
         builder = (ROOT / "environment/image/build.sh").read_text()
         self.assertIn("greyward-sync-greeter-wallpaper", provision)
         self.assertIn("greyward-wallpaper-black-art-4k.jpg", helper)
+        self.assertIn("desktop_wallpaper=/usr/share/backgrounds/greyward/greyward-wallpaper-2109-4k.jpg", provision)
+        self.assertEqual(provision.count('ln -s "$desktop_wallpaper" '), 2)
         self.assertIn("greeter_wallpaper_override.jpg", helper)
         self.assertIn("ExecStartPre=/usr/local/libexec/greyward-sync-greeter-wallpaper", provision)
         self.assertIn("greyward-wallpaper-black-art-4k.jpg", acceptance)
+        self.assertIn("test -s /usr/share/backgrounds/greyward/greyward-wallpaper-2109-4k.jpg", acceptance)
         self.assertIn("cmp -s /usr/share/backgrounds/greyward/greyward-wallpaper-black-art-4k.jpg", acceptance)
         self.assertIn("greyward-sync-greeter-wallpaper", builder)
 
@@ -581,6 +603,26 @@ rpm_query() {
         self.assertIn("dnf -y --refresh upgrade", provision)
         self.assertIn("if [[ \"$anaconda_closure_ready\" != true ]]", provision)
         self.assertIn('dnf -y install "${branding_rpms[0]}" "${security_rpms[@]}"', provision)
+
+    def test_closure_accepts_fedora_freshclam_provider_only_for_virtual_name(self):
+        provision = (ROOT / 'environment/production/provision.sh').read_text()
+        probe = provision[provision.index('    missing_packages=()'):]
+        probe = probe[:probe.index('    if (( ${#missing_packages[@]}')]
+        script = """
+rpm() {
+  case "$*" in
+    '-q --whatprovides clamav-update') return "$PROVIDER" ;;
+    '-q --whatprovides greyward-session') return 0 ;;
+    '-q clamd') return 0 ;;
+    *) return 1 ;;
+  esac
+}
+packages=(clamav-update clamd greyward-session)
+""" + probe + 'echo "${missing_packages[*]}"'
+        for status, expected in ((0, 'greyward-session'), (1, 'clamav-update greyward-session')):
+            actual = subprocess.check_output(['bash', '-ec', script], text=True,
+                                            env=dict(os.environ, PROVIDER=str(status)))
+            self.assertEqual(actual.strip(), expected)
 
     def test_final_payload_closure_is_checked_against_provisioner_contract(self):
         validator = (ROOT / "environment/image/validate-production-stage.sh").read_text()
@@ -651,6 +693,44 @@ rpm_query() {
         self.assertNotIn("releases/latest", source)
         self.assertIn('rpm -Uvh --replacepkgs "$rpm_file"', source)
 
+    def test_selected_dms_release_retains_rpm_identity(self):
+        # A first login may succeed with an altered mtime. The next protected
+        # seat upgrade verifies the complete package before allowing login.
+        source = (ROOT / 'environment/production/install-dms.sh').read_text()
+        block = source[source.index('if [[ "${GREYWARD_DMS_ACTIVATE'):source.index('\n/usr/libexec/greyward-dms-verify')]
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp, 'dms-release')
+            value = b'v2.0.0-14\n'
+            digest = hashlib.sha256(value).hexdigest()
+            script = """
+                set -euo pipefail
+                GREYWARD_DMS_ACTIVATE=1
+                release=v2.0.0-14
+                rpm() {
+                    case "$1" in
+                        -q) printf '%s\\t1797602103\\t%s\\n' "$testdir/dms-release" "$expected";;
+                        -V) test "$*" = '-V --noscripts greyward-dms';;
+                        *) return 1;;
+                    esac
+                }
+            """ + block.replace('/etc/greyward', '$testdir')
+            def activate(expected):
+                return subprocess.run(['bash', '-c', script], capture_output=True,
+                                      env=dict(os.environ, testdir=temp, expected=expected))
+            for initial in (None, b'previous\n', value):
+                if initial:
+                    path.write_bytes(initial)
+                result = activate(digest)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(path.read_bytes(), value)
+                self.assertEqual(path.stat().st_mtime, 1797602103)
+                self.assertEqual(path.stat().st_mode & 0o777, 0o644)
+            path.write_bytes(b'prior\n')
+            for invalid in ('', '0' * 64):
+                self.assertNotEqual(activate(invalid).returncode, 0)
+                self.assertEqual(path.read_bytes(), b'prior\n')
+                self.assertEqual(list(path.parent.iterdir()), [path])
+
     def test_iso_staging_rejects_stale_session_display_payload(self):
         unit = (ROOT / "environment/session/greyward-dms.service").read_text()
         stager = (ROOT / "environment/image/build.sh").read_text()
@@ -674,18 +754,17 @@ rpm_query() {
         self.assertIn("rebuild it from this checkout before ISO staging", stager)
         appsec_source = ROOT / "security-center/packaging/application-security/greyward-application-security-experimental.spec"
         appsec_spec = appsec_source.read_text()
-        def release(content):
-            return next(line.split()[1].split("%")[0] for line in content.splitlines()
-                        if line.startswith("Release:"))
+        def numeric_release(value):
+            # Fedora maintenance builds may carry a dotted release (e.g. 140.1).
+            return tuple(int(part) for part in value.split("."))
 
-        def revision(value):
-            # A maintenance release such as 212.10 must sort above 212.9.
-            self.assertRegex(value, r"^[0-9]+(?:\.[0-9]+)*$")
-            return tuple(map(int, value.split(".")))
+        def release(content):
+            field = next(line.split()[1] for line in content.splitlines() if line.startswith("Release:"))
+            return field.split("%", 1)[0]
 
         candidate = json.loads((ROOT / "environment/production/dms-fedora45-release.json").read_text())
         # Keep the pre-recovery floor independent of the current candidate.
-        self.assertGreater(revision(release(spec)), (126,))
+        self.assertGreater(numeric_release(release(spec)), (126,))
         packages = candidate["candidatePackages"]
         # The signed DMS build records the initial companions. Current
         # maintenance RPMs can advance independently without changing the
@@ -697,13 +776,14 @@ rpm_query() {
             identity({**candidate, "build": {"rpmRelease": "9999.bad"}})
         for key, text in (
             ("enrollment", spec), ("applicationSecurity", appsec_spec),
+            ("files", (ROOT / "packaging/greyward-files/greyward-files.spec").read_text()),
             ("securityCenter", (ROOT / "security-center/packaging/greyward-security-center.spec").read_text()),
             ("securityContext", (ROOT / "security-center/packaging/greyward-security-context.spec").read_text()),
         ):
             version = next(line.split()[1] for line in text.splitlines() if line.startswith("Version:"))
             start_version, start_release = packages[key].rsplit("-", 1)
             self.assertEqual(version, start_version, key)
-            self.assertGreaterEqual(revision(release(text)), revision(start_release), key)
+            self.assertGreaterEqual(numeric_release(release(text)), numeric_release(start_release), key)
         acceptance = (ROOT / "environment/production/production-acceptance.sh").read_text()
         self.assertIn('test "$actual_header" = "$expected_header"', acceptance)
         self.assertIn(f"Requires: greyward-application-security-experimental = 0.1.0-{release(appsec_spec)}%{{?dist}}", spec)

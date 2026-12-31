@@ -1,4 +1,4 @@
-"""Keep Black Box and Bazaar button styling local and preserve existing GTK customizations."""
+"""Verify shared titlebar artwork and preserve personal GTK customizations."""
 import os
 from pathlib import Path
 import re
@@ -6,6 +6,8 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from urllib.parse import unquote
+import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 PRODUCTION = ROOT / 'environment/production'
@@ -13,27 +15,34 @@ STYLE = PRODUCTION / 'blackbox/gtk.css'
 
 
 class TerminalControls(unittest.TestCase):
-    def test_only_native_window_button_colors_match_labwc(self):
-        css = re.sub(r'/\*.*?\*/', '', STYLE.read_text(), flags=re.S).strip()
-        names = {'minimize': 'iconify', 'maximize': 'max', 'close': 'close'}
+    def test_buttons_follow_labwc_at_native_scale(self):
+        css = STYLE.read_text()
+        gtk3 = STYLE.with_name('gtk3.css').read_text()
         assets = ROOT / 'environment/session/labwc/Greyward'
-        seen = set()
-        for rule in css.rstrip('}').split('}'):
-            selector, body = rule.strip().split('{')
-            match = re.fullmatch(
-                r'#blackbox-main-window \.custom-headerbar windowcontrols > '
-                r'button\.(minimize|maximize|close)(:hover|:active)? > image', selector.strip())
-            self.assertIsNotNone(match, selector)
-            name, state = match.groups()
-            seen.add((name, state))
-            for declaration in body.strip().rstrip(';').split(';'):
-                self.assertRegex(declaration.strip(), r'^(background-color|color): #[0-9a-f]{6,8}$')
-            if state != ':active':
-                variant = '_hover' if state else ''
-                svg = (assets / f'{names[name]}{variant}-active.svg').read_text()
-                fill = re.search(r'<circle [^>]+fill="(#[0-9a-f]+)"', svg).group(1)
-                self.assertIn(f'background-color: {fill};', body)
-        self.assertEqual(seen, {(name, state) for name in names for state in (None, ':hover', ':active')})
+        self.assertNotIn('-gtk-icon-size: 0', css)
+        self.assertNotIn('file://', css)  # Bazaar cannot access the host theme.
+        for rule in re.sub(r'/\*.*?\*/', '', css, flags=re.S).split('}'):
+            if not rule.strip():
+                continue
+            if rule.strip().startswith('headerbar:backdrop > windowhandle {'):
+                self.assertEqual(rule.split('{')[1].strip(), 'filter: none;')
+                continue
+            for selector in rule.split('{')[0].split(','):
+                self.assertRegex(selector.strip(), r'^(window\.maximized )?windowcontrols( > button\.'
+                                 r'(minimize|maximize|close)(:\w+)?( > image)?)?$')
+        for action, key in [('minimize', 'iconify'), ('maximize', 'max'), ('close', 'close')]:
+            for state, variant in [('', '-active'), (':backdrop', '-inactive'), (':hover', '_hover-active')]:
+                name = key + variant + '.svg'
+                icon = ET.parse(assets / name).getroot()
+                self.assertIn(f'/defaults/labwc/Greyward/{name}', gtk3)
+                rule = f'windowcontrols > button.{action}{state} > image'
+                body = re.search(re.escape(rule) + r' \{[^}]*?data:image/svg\+xml,([^"]+)', css)
+                self.assertIsNotNone(body, rule)
+                vector = ET.fromstring(unquote(body[1]))
+                self.assertEqual(vector.get('viewBox'), icon.get('viewBox'))
+                self.assertEqual([(n.tag, n.attrib) for n in vector],
+                                 [(n.tag, n.attrib) for n in icon][1:])
+                self.assertIn(f"background-color: {icon[0].get('fill')};", css)
 
     @unittest.skipUnless(os.name == 'posix' and shutil.which('bash'), 'Linux installer')
     def test_seed_only_missing_styles(self):
@@ -45,21 +54,24 @@ class TerminalControls(unittest.TestCase):
 
             profile = Path(home) / '.var/app/io.github.kolunmi.Bazaar/config'
             bazaar = profile / 'gtk-4.0/gtk.css'
-            expected = STYLE.read_text().replace('#blackbox-main-window .custom-headerbar ', '').replace(
-                'GREYWARD Black Box', 'GREYWARD Bazaar')
+            expected = STYLE.read_text()
+            legacy = Path(home) / '.config/gtk-3.0/gtk.css'
 
             def seed():
                 subprocess.run(['bash', '-ec', function + '\nstage=$1; seed_window_controls "$2" "$3" "$4"',
                                 'test', PRODUCTION, home, str(os.getuid()), str(os.getgid())], check=True)
 
             seed()
-            self.assertEqual(style.read_bytes(), STYLE.read_bytes())
+            self.assertEqual(style.read_bytes(), STYLE.read_bytes() + STYLE.with_name('header.css').read_bytes())
+            self.assertNotIn('.custom-headerbar', bazaar.read_text())
             self.assertEqual(bazaar.read_text(), expected)
-            self.assertEqual(expected.count('windowcontrols > button.'), 9)
+            self.assertEqual(legacy.read_bytes(), STYLE.with_name('gtk3.css').read_bytes())
+            legacy.write_text('/* mine */')
             bazaar.unlink()
             style.write_text('/* personal style */')
             seed()
             self.assertEqual(style.read_text(), '/* personal style */')
+            self.assertEqual(legacy.read_text(), '/* mine */')
             self.assertEqual(bazaar.read_text(), expected)
             bazaar.write_text('/* personal Bazaar */')
             style.unlink()

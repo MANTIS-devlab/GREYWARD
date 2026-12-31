@@ -33,7 +33,7 @@
 @@ -150,6 +159,7 @@
      bool daemonMode_;
      bool enableDesktopManager_;
-     QVector<DesktopWindow*> desktopWindows_;
+     QList<DesktopWindow*> desktopWindows_;
 +    std::unique_ptr<Greyward::DesktopOutputLayout> desktopOutputLayout_;
      QPointer<PreferencesDialog> preferencesDialog_;
      QPointer<DesktopPreferencesDialog> desktopPreferencesDialog_;

@@ -14,7 +14,8 @@
     "folder-download": "download", "folder-downloads": "download", "folder-pictures": "image",
     "folder-music": "music-2", "folder-videos": "video", "folder-publicshare": "network",
     "folder-templates": "copy", "folder-remote": "globe", "folder-network": "network",
-    "folder-locked": "lock", "folder-encrypted": "key", "folder-development": "code-xml",
+    "folder-locked": "lock", "folder-unlocked": "lock-open", "folder-denied": "no-entry",
+    "folder-encrypted": "key", "folder-development": "code-xml",
     "folder-git": "code-xml", "folder-temp": "clock", "folder-drag-accept": "folder-input"
   },
   "mimeTypes": {

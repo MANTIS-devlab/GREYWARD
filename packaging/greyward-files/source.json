@@ -1,40 +1,41 @@
 {
   "schema": "greyward.files-source/v1",
   "status": "candidate-unpromoted",
-  "version": "1.3.1",
-  "commit": "2d2a14610c5d68eb9f77384e4f1414c0489cd232",
+  "version": "1.5.1",
+  "commit": "64c7fa5dd937dcbe34374a829f68a6c195dab8e6",
   "upstream": "https://github.com/lgse/strata",
   "inputs": {
     "binary": {
-      "file": "strata-1.3.1-x86_64-unknown-linux-gnu.tar.gz",
-      "sha256": "6a8a07a7a9d3293ce3e2c300d4a93666007847e00cad17aab51eee0b88c8a7c3",
-      "url": "https://github.com/lgse/strata/releases/download/v1.3.1/strata-1.3.1-x86_64-unknown-linux-gnu.tar.gz",
-      "commit": "ce780cb0a48092b15dde603dd67db3a79b4c4f5c",
+      "file": "strata-1.5.1-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "78fba5741ebc6c304f518986c7f6011b37bd57081fe8da03089bfd21c6333b01",
+      "url": "https://github.com/lgse/strata/releases/download/v1.5.1/strata-1.5.1-x86_64-unknown-linux-gnu.tar.gz",
+      "commit": "9cafae9b7f69a629b66ff617d1e6f9abb01b93a4",
       "provenance": "Verified the GitHub release asset SHA-256 and embedded commit. The release tag advances the embedded commit by the release version change in Cargo.toml and Cargo.lock."
     },
     "desktop": {
-      "file": "pcmanfm-qt-2.4.1.tar.xz",
-      "sha256": "f17f336072993855d92af40052f8f9ddb736df28b538b71a2925a56a038af1db",
-      "root": "pcmanfm-qt-2.4.1",
-      "url": "https://github.com/lxqt/pcmanfm-qt/releases/download/2.4.1/pcmanfm-qt-2.4.1.tar.xz",
-      "provenance": "Source archive extracted from Fedora pcmanfm-qt-2.4.1-1.fc44.src.rpm; RPM digests verified, no SRPM signature claimed",
+      "file": "pcmanfm-qt-2.5.0.tar.xz",
+      "sha256": "b70d65e83f14aac2b58ebc8dd7653061c6a58083869e0b1a2d43dd7f65464c9d",
+      "root": "pcmanfm-qt-2.5.0",
+      "url": "https://github.com/lxqt/pcmanfm-qt/releases/download/2.5.0/pcmanfm-qt-2.5.0.tar.xz",
+      "provenance": "Upstream LXQt release asset, SHA-256 checked against GitHub release metadata",
       "patchPreimage": {
-        "pcmanfm/application.cpp": "f289df0777b4e989bc6a6dab5baf508c96bc2e00fbc1b58afed6ff58f6a958ba",
-        "pcmanfm/application.h": "539a2dd970462f2cfa26650e17a2f77bf23b1917cb00952f5b74980e52b95c34",
-        "pcmanfm/desktopwindow.cpp": "31addf7ab218f27b4480bca6375da21a608e74b857709156f0ca3ca6d4b8a90f",
+        "pcmanfm/application.cpp": "386e30e0d93c6fcc1be037811be163b0597910ae1a9a33e958198bb065ca3559",
+        "pcmanfm/application.h": "aebbcbfea42db097deed83d359a399aed287e3f73bed10ceb671fe1610d08458",
+        "pcmanfm/desktopwindow.cpp": "04e9d5291cf44e48d83eb3cd9e7c6cbb67b7ce7c9090fa7e06667e037efc7c2c",
         "pcmanfm/desktopwindow.h": "506cf8a3d42ca73f2ea82992f8247e29a6f57b3bfad8d323e82225738bcd2ce8",
-        "pcmanfm/launcher.cpp": "fc7f14d0e58c207bac7a0ea7b707e3dae1226b613c3d7534a30a05270ea18692",
+        "pcmanfm/launcher.cpp": "df8c8e3aab145e5c1e1324fd24a2d312efbf1a5cf322672d2b8ce11a9f496d6d",
         "pcmanfm/autorundialog.cpp": "5b300893e8094637cbf8424b3f3694921743a780eef01a59bd963d84f51b38f7",
         "pcmanfm/CMakeLists.txt": "f63736bc1b5e6d6eff74b7ff97c12a86153cd33961fd2764dfa6a5da6057e694",
-        "CMakeLists.txt": "2aa586a1871b66d40a2c1a42f397040297a63f271bc281d4b737c6fda72765f2"
+        "CMakeLists.txt": "1dac9ca37d4269a46fb35a7ba35614f1657b07a0283b421ad3b42c87ea951936"
       },
       "patches": {
         "pcmanfm-desktop-only.patch": "1293bca12801ce1dde5717c60e88e66d15e83973245caf3ec3b023cb85abeb4f",
-        "pcmanfm-multi-output.patch": "7ca87f78e93079180cf3d864a00e60ce0fa8c4128470efa827177b115cda03b4",
-        "pcmanfm-strata-routing.patch": "4b00ae95b5f2de4aed3be8555c1b6f507d003243a505f0daef582780ac21ccd3",
+        "pcmanfm-multi-output.patch": "da18712028c150943ed943ffacc0503bed76ecd152961ac145d43f667ab87a65",
+        "pcmanfm-strata-routing.patch": "2c7e29d338d006a088ebc3bec4be571e57de644b6318d48d610f32bc1fb539b4",
         "pcmanfm-scan-properties.patch": "f0259ef83f78af175a31faa20b6362163aa3993fba1d5f4cac0a9cf9b2ba0614",
         "pcmanfm-lifecycle.patch": "271f62d1cff3509b37cf3b61029348c7cc9193d6da225dd0eee8d5c7a35887a1",
-        "pcmanfm-no-automount.patch": "e16fb1617249ba849206bd6909c01c8165f017476f491ad67ace8effcdd93173"
+        "pcmanfm-no-automount.patch": "e16fb1617249ba849206bd6909c01c8165f017476f491ad67ace8effcdd93173",
+        "pcmanfm-folder-art.patch": "fda4d99ddfa7537edcd41d31850663177735f3c90d5d9acaa18c0e7bcf9edcea"
       },
       "integrationInputs": {
         "environment/session/desktop/output-layout.h": "5b8d2df740d29e6a42a87794772c1ff8e1ee5e9cbb976e92da2b950bcda9cd55",
@@ -43,27 +44,30 @@
     },
     "source": {
       "file": "strata-source.tar.gz",
-      "sha256": "2de21ddda3a51ad7760ea874ab3acfc01148a07c45b47a91d1898161069898e0",
-      "root": "lgse-strata-2d2a146",
-      "url": "https://api.github.com/repos/lgse/strata/tarball/2d2a14610c5d68eb9f77384e4f1414c0489cd232"
+      "sha256": "432567b785802dc8e760d8450853ab81e754125fc27f4bb68a0fb0421b36f9a9",
+      "root": "lgse-strata-64c7fa5",
+      "url": "https://api.github.com/repos/lgse/strata/tarball/64c7fa5dd937dcbe34374a829f68a6c195dab8e6"
     },
     "vendor": {
-      "file": "strata-vendor-1.3.1.tar.gz",
-      "sha256": "9341e2db1f381fe80ba2af39687d77e58e7264c43046d2cbfdeb3929491f6b17",
-      "provenance": "Cargo vendor --locked --offline over the tagged source lockfile, including Rune's pinned Git revision."
+      "file": "strata-vendor-1.5.1.tar.gz",
+      "sha256": "0852d264cff636ef98237fabff75b8e3bb8eecadb122fe1be2a84c79a73e8746",
+      "provenance": "cargo vendor --locked --offline over Strata's Cargo.lock, including pinned Rune and Darkline sources."
     },
     "cargo_config": {
-      "file": "strata-1.3.1-vendor.toml",
-      "sha256": "1d890f6107ceca99cd2d1712c14334969100e0eb5879f4a797a8c4cff51275d1"
+      "file": "strata-1.5.1-vendor.toml",
+      "sha256": "f702db97c92e33ace01756697498f9b67d90b63b1b4cb4f4d3ce5e1d9e91f159"
     }
   },
-  "cargoLockSha256": "fa1f12761259aa4b4966344c36fe6ea5fb5d07dd639222957f5bd91c9239234a",
+  "cargoLockSha256": "a2deb901af86f0bbe6bf8ba7fd12d4350526dd50479c3e67e82570690e62d870",
   "sourcePatches": {
-    "strata-window-controls.patch": "3e0f4d8b0278780e31a948e9cb0e197fcc3306d894a24dbf64a83c05819f5dea",
+    "strata-frost.patch": "59fa19ddc7a4b0cfb267a148c75182c563855c7cdedcaff68b098253315b6cbd",
+    "strata-window-controls.patch": "04ace200c2a6410d9683e9758931f65723f41e7f064b49031e05ab72196da9c8",
     "strata-native-icons.patch": "38625c585902518115b54cade1d999c25203de8026d4367fc75d76dca5045ea8",
     "strata-preview-mode.patch": "ace83d5be1e2ffc4dc466c89915052daf9c2698baf773b810a81fadfd5385dca",
-    "strata-scan-properties.patch": "f4977f92588c63cb502c582a56f5c3403f31397fda67468ef55af3b8a5a63be7",
-    "strata-protected-folders.patch": "4c66244d2119f7a62deff8bcb205f2233defa5e6ffaeba6f2cf4c29fa7a05848"
+    "strata-scan-properties.patch": "83e1247281021ed4a83a6fcdc5e46c515e2f6082ed9320aff31c32edd1b96785",
+    "strata-protected-folders.patch": "0a0f4e93746f2ced4c177b6c4329c608873bdd165612c68cfe5cb75f45c63a9f",
+    "strata-workspace.patch": "a310849f4a7d18fe28cc2ec39c2b48f53b3f7ceb6543732a08adb53d6239b451",
+    "strata-folder-art.patch": "ed06c97b0da10bdf3a8d19eb17bc37982a662ed5c036c22c63fc2f75b6971cd2"
   },
   "executableProvenance": "Built offline from the verified release-tag source and recorded GREYWARD patches. The upstream binary is a reference input."
 }

@@ -28,6 +28,43 @@ class OperationTests(unittest.TestCase):
             runtime.invalidate()
             self.assertEqual(schedule.call_count, 2)
 
+    def test_review_clears_the_raw_finding_and_delivery_only_for_the_reviewed_evidence(self):
+        from greyward_security_context.intelligence_notices import incident_notices
+        case_id, rev = 'incident-'+'a'*24, 'b'*32
+        case = {'id':case_id, 'review_revision':rev, 'state':'ACTIVE', 'classification':'SUSPICIOUS','score':35}
+        fresh = {'schema':'greyward.intelligence/v1', 'sensor':{'state':'ACTIVE'},
+                 'incidents':[case], 'events':[{'incident_id':case_id}]}
+        first, = incident_notices(fresh)
+        other = dict(first, id='behavioral:incident-'+'c'*24, incident_ref='incident-'+'c'*24)
+        usb = dict(self.runtime.snapshot['items'][0],severity='ACTION')
+        previous = {'items':[usb], 'notices':[first,other], 'revision':7, 'posture':'PROTECTED',
+                    'fresh_until':'original','notification_items':[first,other,usb]}
+        runtime=self.runtime
+        runtime.snapshot=copy.deepcopy(previous)
+        runtime.running=True
+        for rejected in (dict(fresh,events=[]),dict(fresh,incidents=[]),
+                         dict(fresh,sensor={'state':'UNAVAILABLE'}),dict(fresh,incidents=[dict(case,review_revision='d'*32)])):
+            self.assertNotEqual(runtime.mark_reviewed(case_id,rev,rejected),'REVIEWED')
+            self.assertEqual(previous,runtime.snapshot)
+        self.assertEqual(runtime.mark_reviewed(case_id,rev,fresh),'REVIEWED')
+        runtime.service.ShellSummaryChanged.assert_called_once_with(8)
+        runtime.router.reconcile.assert_called_once()
+        self.assertTrue(runtime.running)
+        self.assertEqual(runtime.snapshot['fresh_until'],'original')
+        self.assertEqual(runtime.snapshot['posture'],'PROTECTED')
+        self.assertEqual(runtime.snapshot['notices'],[other])
+        self.assertCountEqual(runtime.snapshot['notification_items'],[other,usb])
+        runtime._publish(copy.deepcopy(previous),False)
+        self.assertEqual(runtime.snapshot['notices'],[other])
+        view=runtime.reviews.annotate(copy.deepcopy(fresh))
+        self.assertTrue(view['incidents'][0]['reviewed'])
+        self.assertEqual(view['events'],fresh['events'])
+        self.assertFalse(incident_notices(view))
+        case.update(score=80,classification='HIGH_THREAT',review_revision='e'*32)
+        new, = incident_notices(runtime.reviews.annotate(fresh))
+        self.assertEqual(new['severity'],'CRITICAL')
+        self.assertEqual(runtime.reviews.pending([new]),[new])
+
     def test_background_reconciliation_precedes_read_projection(self):
         runtime = self.runtime
         runtime.dirty = True
@@ -51,6 +88,8 @@ class OperationTests(unittest.TestCase):
 
     def setUp(self):
         self.runtime = object.__new__(ShellRuntime)
+        from greyward_security_context.intelligence_notices import IncidentReviews
+        self.runtime.reviews = IncidentReviews()
         self.runtime.active = True
         self.runtime.lock = threading.Lock()
         self.runtime.operations = {}

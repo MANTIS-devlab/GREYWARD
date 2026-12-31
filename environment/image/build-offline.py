@@ -28,7 +28,7 @@ plymouth-plugin-script plymouth-plugin-label dracut curl ca-certificates patch
 tar gzip util-linux""".split()
 # Runtime closure must never inherit optional tooling from a physical builder.
 # Exclude compiler/factory applications, not their shared runtime libraries.
-EXCLUDED = "papers,openssh-server,gnome-initial-setup,gnome-session-wayland-session,initial-setup,initial-setup-gui,obs-studio,obs-studio-plugin-*,qterminal,pcmanfm-qt,haruna,gnome-screenshot,gcc,gcc-c++,meson,ninja-build,rpm-build,cargo,rust,lorax,lorax-templates-generic,mock"
+EXCLUDED = "papers,openssh-server,gnome-initial-setup,gnome-session-wayland-session,initial-setup,initial-setup-gui,obs-studio,obs-studio-plugin-*,qterminal,kitty,kitty-*,pcmanfm-qt,haruna,gnome-screenshot,gcc,gcc-c++,meson,ninja-build,rpm-build,cargo,rust,lorax,lorax-templates-generic,mock"
 FLATHUB_REPO_URL = "https://dl.flathub.org/repo/"
 FLATHUB_REPO_GPG_KEY_SHA256 = "8b124b52da2b0c8a54b338969ebc108488ca1caf718fb45ba6ffee6c7adfcbe0"
 

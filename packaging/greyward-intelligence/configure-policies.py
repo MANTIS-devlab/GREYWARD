@@ -4,7 +4,12 @@ import hashlib,json,pwd,sys
 from pathlib import Path
 directory=Path(sys.argv[1] if len(sys.argv)>1 else '/etc/greyward/intelligence/policies')
 directory.mkdir(parents=True,exist_ok=True)
-paths=['/etc/cron','/etc/systemd/system/']+[p.pw_dir+s for p in pwd.getpwall() if 1000<=p.pw_uid<65534 and p.pw_dir.startswith('/home/') for s in ('/.config/autostart/','/.config/systemd/user/')]
+# Observe write attempts. A service installation is not itself a finding.
+paths=['/etc/cron','/etc/systemd/system/','/etc/systemd/user/','/etc/xdg/autostart/','/etc/environment.d/']
+homes=sorted({u.pw_dir for u in pwd.getpwall() if 1000<=u.pw_uid<65534 and u.pw_dir.startswith('/home/')})
+paths.extend(home+suffix for home in homes for suffix in (
+    '/.config/autostart/', '/.config/systemd/user/', '/.local/share/systemd/user/',
+    '/.config/systemd/user-generators/', '/.config/environment.d/'))
 base={'apiVersion':'cilium.io/v1alpha1','kind':'TracingPolicy'}
 definitions={
  'persistence':{**base,'metadata':{'name':'greyward-persistence'},'spec':{'kprobes':[{'call':'security_file_permission','syscall':False,'args':[{'index':0,'type':'file'},{'index':1,'type':'int'}],'selectors':[{'matchArgs':[{'index':0,'operator':'Prefix','values':paths},{'index':1,'operator':'Equal','values':['2']}]}]}]}},

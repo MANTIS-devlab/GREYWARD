@@ -1,0 +1,25 @@
+{
+    "name": "GREYWARD Graphite",
+    "comment": "GREYWARD graphite terminal with silver text and distinct ANSI colours",
+    "use-theme-colors": false,
+    "foreground-color": "#DFE5EB",
+    "background-color": "#14171B",
+    "palette": [
+        "#20252B",
+        "#F28D92",
+        "#93CFAC",
+        "#EBC48C",
+        "#89B8E8",
+        "#C1A1DF",
+        "#88C6CF",
+        "#C3CDD6",
+        "#80909E",
+        "#FFA8A8",
+        "#A9E3BE",
+        "#F8DCAA",
+        "#A6D3FA",
+        "#DABDF2",
+        "#9CDCE4",
+        "#F4F7FA"
+    ]
+}

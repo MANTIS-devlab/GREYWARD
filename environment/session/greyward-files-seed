@@ -22,7 +22,10 @@ def seed(destination, content):
 
 # Only the exact previously packaged factory file can be refreshed. User themes
 # and selections remain authoritative, including symlinked configurations.
-PREVIOUS_OBSIDIAN = '8deb3c6ffe87fad462e846d956f92637ac1657c69407fce70ea7045096d66e23'
+PREVIOUS_OBSIDIAN = (
+    '8deb3c6ffe87fad462e846d956f92637ac1657c69407fce70ea7045096d66e23',
+    '30d77e78f57765c44768bb7adf6137a4408fc2c21d5634822bac021a1cf93453',
+)
 PREVIOUS_SCAN_ACTION = '96c5b77938456cc00f2b861ae4bca1395337775d074a3ea6d7aa647d4fa76a3d'
 
 
@@ -33,7 +36,8 @@ def seed_managed(destination, content, previous=None, backup_suffix=".pre-dms20"
     if previous is None or destination.is_symlink() or not stat.S_ISREG(destination.stat().st_mode):
         return
     original = destination.read_bytes()
-    if hashlib.sha256(original).hexdigest() != previous:
+    known = previous if isinstance(previous, tuple) else (previous,)
+    if original == content or hashlib.sha256(original).hexdigest() not in known:
         return
     before = destination.stat()
     seed(destination.with_name(destination.name + backup_suffix), original)
@@ -107,7 +111,7 @@ def main():
         seed(config / 'pcmanfm-qt/greyward/settings.conf', (ASSETS / 'settings.conf').read_bytes())
     else:
         seed_managed(config / 'strata/themes/greyward-obsidian.toml',
-                   (ASSETS / 'obsidian.toml').read_bytes(), PREVIOUS_OBSIDIAN)
+                   (ASSETS / 'obsidian.toml').read_bytes(), PREVIOUS_OBSIDIAN, backup_suffix=".pre-graphite")
         seed_managed(config / 'strata/themes/greyward-silver.toml', (ASSETS / 'silver.toml').read_bytes())
         settings = config / 'strata/settings.toml'
         if not settings.exists():

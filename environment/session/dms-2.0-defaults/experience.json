@@ -147,6 +147,7 @@
         "hoverPopouts": false,
         "iconScale": 1.1,
         "id": "default",
+        "connectedPopouts": true,
         "innerPadding": 18,
         "leftWidgets": [
           {
@@ -216,16 +217,6 @@
             "id": "separator",
             "enabled": true
           },
-          {
-            "id": "network_speed_monitor",
-            "enabled": true,
-            "compactMode": true,
-            "background": false
-          },
-          {
-            "id": "separator",
-            "enabled": true
-          },
           "greywardPublicIp",
           {
             "id": "separator",
@@ -282,7 +273,7 @@
         "showOnWindowsOpen": false,
         "spacing": 7,
         "squareCorners": false,
-        "transparency": 0.78,
+        "transparency": 0.55,
         "useOverlayLayer": false,
         "visible": true,
         "widgetOutlineColor": "primary",

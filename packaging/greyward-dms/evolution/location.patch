@@ -1,20 +1,20 @@
 --- a/core/internal/geolocation/client_ip.go
 +++ b/core/internal/geolocation/client_ip.go
-@@ -1,12 +1,6 @@
+@@ -1,12 +1,8 @@
  package geolocation
  
--import (
+ import (
 -	"encoding/json"
 -	"fmt"
 -	"io"
 -	"net/http"
++	"errors"
+ 	"sync"
 -	"time"
--)
-+import "errors"
+ )
  
  type IpClient struct {
- 	currLocation *Location
-@@ -15,13 +9,6 @@
+@@ -17,13 +13,6 @@
  type ipLocationResult struct {
  	Location
  	City string
@@ -28,7 +28,7 @@
  }
  
  func newIpClient() *IpClient {
-@@ -58,34 +45,5 @@
+@@ -59,34 +48,5 @@
  }
  
  func fetchIPLocation() (ipLocationResult, error) {
@@ -121,7 +121,7 @@
  }
 --- a/quickshell/Services/WeatherService.qml
 +++ b/quickshell/Services/WeatherService.qml
-@@ -670,7 +670,7 @@
+@@ -679,7 +679,7 @@
      }
  
      function getLocationFromIP() {
@@ -130,7 +130,7 @@
      }
  
      function resolveCityName(lat, lon) {
-@@ -953,49 +953,6 @@
+@@ -966,43 +966,6 @@
      }
  
      Process {
@@ -166,12 +166,6 @@
 -                } catch (e) {
 -                    root.handleWeatherFailure();
 -                }
--            }
--        }
--
--        onExited: exitCode => {
--            if (exitCode !== 0) {
--                root.handleWeatherFailure();
 -            }
 -        }
 -    }

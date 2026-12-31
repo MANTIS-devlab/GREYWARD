@@ -2,7 +2,9 @@
 
 [Release status](../STATUS.md) · [Generation 2 acceptance](../security-center/GENERATION_2_ACCEPTANCE.md) · [Implementation record](../security-center/PROTECTION_IMPLEMENTATION.md)
 
-## Qualify Cicada
+## Qualify Auberon
+
+- **Managed.** Complete a full encrypted installation, deferred enrollment and live pairing. Verify first sign-in and recovery with the management service offline.
 
 - **Sign-in.** Repeat encrypted installation, first boot and a cold restart on the exact candidate. Include slow storage, denied admission and a successful retry. Record Secure Boot and hypervisor settings.
 - **Updates.** Exercise connected discovery, held packages, offline restart, interrupted scheduling and recovery from the previous release. Check that the session remains protected after each transition.

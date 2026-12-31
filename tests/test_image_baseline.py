@@ -13,6 +13,16 @@ spec.loader.exec_module(b)
 
 
 class BaselineTests(unittest.TestCase):
+    def test_clean_desktop_payload_and_mime_defaults(self):
+        self.assertEqual(b.policy(ROOT)["flatpaks"], ["com.brave.Browser", "io.github.kolunmi.Bazaar"])
+        self.assertIn("x-scheme-handler/mailto=io.github.billsecond.mailcraft.desktop;",
+                      (ROOT / "environment/flatpak/mimeapps.list").read_text().splitlines())
+        self.assertTrue({"kitty", "kitty-kitten", "kitty-shell-integration", "kitty-terminfo"}
+                        <= b.OMITTED_RPM_NAMES)
+        import runpy
+        rules = runpy.run_path(str(ROOT / "environment/image/build-offline.py"))
+        self.assertTrue({"kitty", "kitty-*"} <= set(rules["EXCLUDED"].split(",")))
+
     def sample(self):
         return {"schema": b.SCHEMA, "fedora": "44", "rpms": {"bash.x86_64": ["0", "5.3", "1"]},
                 "flatpaks": {"org.example.App": {"ref": "app/org.example.App/x86_64/stable", "commit": "a" * 64}}}

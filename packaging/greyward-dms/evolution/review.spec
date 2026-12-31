@@ -1,12 +1,14 @@
 Name: greyward-dms-cards
-Version: 2.2.1
-Release: 4.1.4%{?dist}
-Summary: GREYWARD desktop with security notification cards
+Version: 2.2.2
+Release: 1.7%{?dist}
+Summary: Ordinary GREYWARD desktop with adaptive taskbar
 License: GPL-3.0-only AND MIT
 Source0: review.tar
-Requires: greyward-dms = 2.0.0-14.2.fc45
-Requires: greyward-security-context >= 0.1.0-208.fc45
+Requires: dms-greeter = 1:2.2.2-1.fc45
+Requires: greyward-dms = 2.0.0-14.4.fc45
+Requires: greyward-security-context >= 0.1.0-212.1.fc45
 Requires: greyward-session >= 0.1.0-55.fc45
+Requires: greyward-branding >= 0.1.0-32.fc45
 Requires: jq
 # Keep the exact runtime checked at login visible to the DNF solver.
 Requires: qt6-qtbase = 6.12.1-1.fc45
@@ -28,14 +30,16 @@ independently enrolled protected desktop. No automatic account activation.
 %install
 mkdir -p %{buildroot}
 tar -xf %{SOURCE0} -C %{buildroot}
-find %{buildroot}/usr/lib/greyward/dms/v2.2.1-4/{shell,plugins} -type f -exec chmod 0644 {} +
+test ! -e %{buildroot}/usr/lib/greyward/dms/v2.2.2-1/context
+test -s %{buildroot}/usr/share/greyward/dms-cards/greyward-security-context-user.conf
+find %{buildroot}/usr/lib/greyward/dms/v2.2.2-1/{shell,plugins} -type f -exec chmod 0644 {} +
 # dms-greeter 2.2 loads qs in-process. Use its private search path, never
 # the global linker path or a library extracted into the greeter cache.
 install -d %{buildroot}/usr/lib/dms-greeter
-ln -s ../greyward/dms/v2.2.1-4/bin/libdux-qt-runtime.so.0 %{buildroot}/usr/lib/dms-greeter/libdux-qt-runtime.so.0
+ln -s ../greyward/dms/v2.2.2-1/bin/libdux-qt-runtime.so.0 %{buildroot}/usr/lib/dms-greeter/libdux-qt-runtime.so.0
 %files
 /usr/lib/dms-greeter
-/usr/lib/greyward/dms/v2.2.1-4
+/usr/lib/greyward/dms/v2.2.2-1
 /usr/share/greyward/dms-cards
 /usr/share/dms/cli-policy.json
 /usr/libexec/greyward-dms-cards*

@@ -19,6 +19,7 @@
         "center": true,
         "shadow": true,
         "theme": "Dark",
+        "backgroundColor": "#171c21",
         "decorations": false
       }
     ],

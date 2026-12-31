@@ -146,10 +146,10 @@ def main():
     elif not args.usb_client:
         if pin['changedShellFiles'] != ['assets/greyward-settings.svg']:
             raise ValueError('Only the reviewed Settings artwork may change.')
-        asset = ROOT / 'branding/source/greyward-settings.svg'
-        addition = ROOT / 'environment/session/dms-2.0/assets/greyward-settings.svg'
-        if digest(asset) != digest(addition):
-            raise ValueError('Canonical Settings artwork drift.')
+        # The protected 2.0 shell owns its exact original Settings asset.
+        asset = ROOT / 'environment/session/dms-2.0/assets/greyward-settings.svg'
+        if digest(asset) != manifest['shellAdditions']['files']['assets/greyward-settings.svg']:
+            raise ValueError('Protected Settings artwork drift.')
         shutil.copyfile(asset, runtime / 'shell/assets/greyward-settings.svg')
         files['assets/greyward-settings.svg'] = digest(asset)
     if (tree_digest(files) != manifest['shell']['sha256'] or

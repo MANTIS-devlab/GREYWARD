@@ -60,7 +60,10 @@ test -r "$stage/greyward-start-labwc"
 test -r "$stage/desktop-entry-overrides/rygel-preferences.desktop"
 test -r "$stage/desktop-entry-overrides/com.raggesilver.BlackBox.desktop"
 test -r "$stage/blackbox/gtk.css"
+test -r "$stage/blackbox/gtk3.css"
+test -r "$stage/blackbox/header.css"
 test -r "$stage/blackbox/schemes/greyward-obsidian.json"
+test -r "$stage/blackbox/schemes/greyward-graphite.json"
 test -r "$stage/blackbox/schemes/dark-pastel.json"
 test -r "$stage/blackbox/schemes/paraiso-dark.json"
 test -r "$stage/blackbox/schemes/seti.json"
@@ -131,6 +134,11 @@ if [[ "$target_install" == 1 || "${GREYWARD_LOCAL_FINALIZE:-0}" != 1 ]]; then
   if [[ -f "$anaconda_closure_marker" ]]; then
     missing_packages=()
     for package in "${packages[@]}"; do
+      # Fedora 45 ships the clamav-update capability as clamav-freshclam.
+      # Keep exact package checks for the rest of the signed closure.
+      if [[ "$package" == clamav-update ]] && rpm -q --whatprovides "$package" >/dev/null 2>&1; then
+        continue
+      fi
       rpm -q "$package" >/dev/null 2>&1 || missing_packages+=("$package")
     done
     if (( ${#missing_packages[@]} == 0 )); then
@@ -365,7 +373,7 @@ dms="$stage/dankmaterialshell"
 flatpak="$stage/flatpak"
 branding="$stage/branding"
 wallpaper_variants="$branding/wallpaper"
-desktop_wallpaper=/usr/share/backgrounds/greyward/greyward-wallpaper-black-art-4k.jpg
+desktop_wallpaper=/usr/share/backgrounds/greyward/greyward-wallpaper-2109-4k.jpg
 test -d "$session"
 test -d "$labwc"
 test -d "$dms"
@@ -506,8 +514,8 @@ if test -f /usr/local/share/applications/greyward-terminal.desktop; then
   install -m 0644 "$stage/desktop-entry-overrides/com.raggesilver.BlackBox.desktop" /usr/local/share/applications/greyward-terminal.desktop
   printf '\nNoDisplay=true\n' >> /usr/local/share/applications/greyward-terminal.desktop
 fi
-# The host stylesheet must stay scoped to Black Box. Only Bazaar's private
-# Flatpak profile can use the same palette without the Black Box selector.
+# Match native controls without touching application toolbars. Only Black Box
+# gets its header material. Bazaar cannot load assets from the host theme.
 seed_window_controls() {
   python3 -I - "$stage/blackbox/gtk.css" "$1" "$2" "$3" <<'PYCSS'
 import grp
@@ -518,6 +526,8 @@ import sys
 
 source, home, owner, group = sys.argv[1:]
 css = Path(source).read_text()
+legacy = Path(source).with_name("gtk3.css").read_text()
+header = Path(source).with_name("header.css").read_text()
 if os.geteuid() == 0:
     uid = int(owner) if owner.isdigit() else pwd.getpwnam(owner).pw_uid
     gid = int(group) if group.isdigit() else grp.getgrnam(group).gr_gid
@@ -543,14 +553,16 @@ def seed(relative, content):
     except FileExistsError:
         pass  # Includes dangling symlinks. Never replace a personal style.
 
-seed(".config/gtk-4.0", css)
-seed(".var/app/io.github.kolunmi.Bazaar/config/gtk-4.0",
-     css.replace("#blackbox-main-window .custom-headerbar ", "").replace("GREYWARD Black Box", "GREYWARD Bazaar"))
+seed(".config/gtk-3.0", legacy)
+seed(".config/gtk-4.0", css + header)
+seed(".var/app/io.github.kolunmi.Bazaar/config/gtk-4.0", css)
 PYCSS
 }
 seed_window_controls /etc/skel root root
 install -D -m 0644 "$stage/blackbox/schemes/greyward-obsidian.json" \
   /usr/share/blackbox/schemes/greyward-obsidian.json
+install -D -m 0644 "$stage/blackbox/schemes/greyward-graphite.json" \
+  /usr/share/blackbox/schemes/greyward-graphite.json
 install -D -m 0644 "$stage/blackbox/schemes/dark-pastel.json" \
   /usr/share/blackbox/schemes/dark-pastel.json
 install -D -m 0644 "$stage/blackbox/schemes/paraiso-dark.json" \
@@ -607,7 +619,9 @@ install -D -m 0644 "$dms/settings.json" /etc/skel/.config/DankMaterialShell/sett
 install -D -m 0644 "$dms/greyward-obsidian.json" /etc/skel/.config/DankMaterialShell/greyward-obsidian.json
 install -D -m 0644 "$dms/plugin_settings.json" /etc/skel/.config/DankMaterialShell/plugin_settings.json
 install -D -m 0644 "$branding/source/greyward-symbol.svg" /etc/skel/.config/DankMaterialShell/greyward-symbol.svg
-install -D -m 0644 "$dms/greyward-obsidian.json" /usr/share/greyward/dms/greyward-obsidian.json
+# Keep the RPM-owned theme intact. Reinstalling identical bytes changes the
+# recorded mtime and prevents the next protected seat migration.
+cmp -- "$dms/greyward-obsidian.json" /usr/share/greyward/dms/greyward-obsidian.json
 install -D -m 0644 "$branding/source/greyward-symbol.svg" /usr/share/greyward/dms/greyward-symbol.svg
 install -d -m 0755 /usr/share/backgrounds/greyward
 find "$wallpaper_variants" -maxdepth 1 -type f -name 'greyward-wallpaper-*.jpg' -exec install -m 0644 {} /usr/share/backgrounds/greyward/ \;
@@ -619,7 +633,7 @@ for wallpaper_file in \
 done
 test -s "$desktop_wallpaper"
 rm -f /etc/skel/.config/DankMaterialShell/greyward-wallpaper.png
-ln -s /usr/share/backgrounds/greyward/greyward-wallpaper-black-art-4k.jpg /etc/skel/.config/DankMaterialShell/greyward-wallpaper.png
+ln -s "$desktop_wallpaper" /etc/skel/.config/DankMaterialShell/greyward-wallpaper.png
 
 # New accounts and pre-created Anaconda accounts share the same private
 # landing folder. Never follow symlinks or change an existing directory.
@@ -717,7 +731,7 @@ if [[ "$target_install" != 1 ]]; then
     install -o "$production_user" -g "$production_group" -m 0644 \
       "$branding/source/greyward-symbol.svg" "$production_home/.config/DankMaterialShell/greyward-symbol.svg"
     rm -f "$production_home/.config/DankMaterialShell/greyward-wallpaper.png"
-    ln -s /usr/share/backgrounds/greyward/greyward-wallpaper-black-art-4k.jpg \
+    ln -s "$desktop_wallpaper" \
       "$production_home/.config/DankMaterialShell/greyward-wallpaper.png"
     install -o "$production_user" -g "$production_group" -m 0644 \
       "$labwc/rc.xml" "$production_home/.config/labwc/rc.xml"

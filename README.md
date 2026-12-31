@@ -17,13 +17,13 @@ GREYWARD is an independent Linux distribution built on Fedora 45. It brings appl
 
 **GREYWARD Security Center** brings an application’s permissions and observed behavior together. You can trace network connections back to the processes that made them, review related file detections and restrict access from the same interface.
 
-**New in GREYWARD 0.6.6 Cicada** · The installer now offers **Private** for personal use and **Managed** for organizations using GREYWARD CORE. In Security Center, review the last 24 hours of process incidents and clear individual alerts without losing their history.
+**[GREYWARD 0.7.0 Auberon](docs/patch-notes/0.7.0-auberon.md)** brings a darker taskbar, a redesigned terminal and a shared graphite theme across the Office suite. If an update is already waiting for a restart, you can now check for newer packages before rebooting.
 
 <p align="center">
-  <a href="https://drive.proton.me/urls/VTQMS62K7G#uAR0SyiJuZwe"><img alt="Download GREYWARD 0.6.6 Cicada r3" src="https://img.shields.io/badge/Download-0.6.6%20Cicada%20r3-C9CCD1?style=for-the-badge&labelColor=24262A"></a>
+  <a href="https://drive.proton.me/urls/VTQMS62K7G#uAR0SyiJuZwe"><img alt="Download GREYWARD 0.7.0 Auberon" src="https://img.shields.io/badge/Download-0.7.0%20Auberon-C9CCD1?style=for-the-badge&labelColor=24262A"></a>
 </p>
 
-<p align="center"><sub>Proton Drive folder · GREYWARD - 0.6.6-cicada · x86_64 offline installer · 4.73 GiB</sub><br>
+<p align="center"><sub>Proton Drive folder · 0.7.0 Auberon · x86_64 offline installer · 4.75 GiB</sub><br>
   <sub><a href="#verify-the-iso">SHA-256</a> · <a href="#project-status">Installation tests</a> · <a href="#legacy-downloads">Legacy versions on SourceForge</a></sub></p>
 
 <p align="center">
@@ -34,7 +34,7 @@ GREYWARD is an independent Linux distribution built on Fedora 45. It brings appl
   <a href="docs/REPOSITORY_MAP.md">Source guide</a>
 </p>
 
-![GREYWARD Terminal beside Strata Files with the Desktop folder open in grid view](docs/assets/gen2/terminal-files.png)
+![GREYWARD Writer editing a handbook beside the desktop appearance settings](docs/assets/gen2/writer-settings.png)
 
 ## The GREYWARD desktop
 
@@ -48,7 +48,9 @@ Strata also shows scan results in file properties and can save a copy of a suppo
 
 **GREYWARD Office** includes Writer, Sheets, Slides and PDF. All four work offline and receive updates through a [signed package channel](https://github.com/MANTIS-devlab/GREYWARD-office-updates). The desktop also ships with Brave, MailCraft and VLC, with additional Flatpak applications available through Bazaar.
 
-![GREYWARD Terminal beside Security Center showing live network connections by application](docs/assets/gen2/network-activity.png)
+![Terminal showing protection status beside Strata Files with a file preview](docs/assets/gen2/terminal-files.png)
+
+<sub>The terminal shows 0.5.7 Sophon on the development workstation. The installer below is 0.7.0 Auberon.</sub>
 
 ### Protected Administration
 
@@ -84,7 +86,7 @@ Each protection service enforces its own policy. Closing Security Center leaves 
 
 Local behavioral analysis looks for suspicious patterns in how programs start, which startup files they try to modify and where they connect. It can flag activity without a known malware signature or a match on an IP blocklist.
 
-![Network Activity showing live connections by application, destination, decision and review priority](docs/assets/gen2/network.webp)
+![Network Activity showing live connections by application, destination, decision and review priority](docs/assets/gen2/network-activity.png)
 
 **Incident review** explains why GREYWARD flagged a process. **Mark as reviewed** clears that alert from the taskbar for the current session. A new incident can still trigger an alert. For eligible incidents, you can scan the executable or approve a **15-minute block** on new outbound connections. You can lift the block at any time.
 
@@ -129,7 +131,7 @@ Security Center manages system and Flatpak updates together. Packages held for c
 
 GREYWARD checks package signatures and the local recovery point before scheduling an offline update. After restart, it checks the transaction history to confirm what changed. For personal files, Security Center supports encrypted backups to separate storage with Restic.
 
-![Full GREYWARD desktop with the Updates page and the Security Center panel showing recent USB activity](docs/assets/gen2/updates-panel-full-2048x1152.webp)
+If you postpone a restart, choose **Check for newer updates** to revisit the prepared update. After you confirm and the repository check succeeds, review the refreshed list and choose **Update all** to prepare the next restart.
 
 ### Architecture
 
@@ -139,16 +141,18 @@ Security Center runs without root privileges. Its Rust backend evaluates local o
 
 ## Try it in a VM
 
-[Open Proton Drive](https://drive.proton.me/urls/VTQMS62K7G#uAR0SyiJuZwe) and choose **GREYWARD - 0.6.6-cicada**. Download `GREYWARD-0.6.6-cicada-x86_64-r3.iso` and its `.sha256` file.
+[Open Proton Drive](https://drive.proton.me/urls/VTQMS62K7G#uAR0SyiJuZwe) and look for `GREYWARD-0.7.0-Auberon-x86_64.iso`. Use the [matching checksum](docs/patch-notes/GREYWARD-0.7.0-Auberon-x86_64.iso.sha256) to verify your download.
+
+**[VM display differences](docs/patch-notes/0.7.0-auberon.md#appearance-in-virtual-machines)** · On Hyper-V, some translucent surfaces appear solid.
 
 **Tested VM configuration** · QEMU/KVM · UEFI · 2 vCPUs · 3,520 MiB RAM · 24 GiB blank disk
 
 ### Verify the ISO
 
-Before booting, check that your download matches the SHA-256 of the tested **0.6.6 Cicada r3** image.
+Before booting, check that your download matches the SHA-256 of the tested **0.7.0 Auberon** image.
 
 ```text
-c90d1c0fef6cc64bbe2f7f7816fcf0003017e46a73422172965554e04b9579ef
+9654777f6289ac2b07c929b7528c1f50f70dc8a09b69f1cdf238b077ab9736b9
 ```
 
 <details>
@@ -157,13 +161,13 @@ c90d1c0fef6cc64bbe2f7f7816fcf0003017e46a73422172965554e04b9579ef
 **Linux**
 
 ```sh
-sha256sum GREYWARD-0.6.6-cicada-x86_64-r3.iso
+sha256sum GREYWARD-0.7.0-Auberon-x86_64.iso
 ```
 
 **Windows PowerShell**
 
 ```powershell
-Get-FileHash .\GREYWARD-0.6.6-cicada-x86_64-r3.iso -Algorithm SHA256
+Get-FileHash .\GREYWARD-0.7.0-Auberon-x86_64.iso -Algorithm SHA256
 ```
 
 </details>
@@ -199,11 +203,11 @@ Get-FileHash .\GREYWARD-0.6.6-cicada-x86_64-r3.iso -Algorithm SHA256
 
 ## Project status
 
-**GREYWARD 0.6.6 Cicada r3 is a prerelease.** We tested offline installation, sign-in, Protected Data and incident review in both modes on encrypted UEFI virtual machines. We also verified a cold boot in Private and deferred CORE pairing in Managed. Live enrollment, Secure Boot and physical hardware remain unverified for this build.
+**GREYWARD 0.7.0 Auberon is a prerelease.** We verified an encrypted offline installation, cold boot and sign-in in a Private UEFI virtual machine. Both installer choices and their offline package sets were checked. Full Managed installation, live CORE enrollment, online updates, Secure Boot and physical hardware still need end-to-end testing on this build.
 
 Application isolation is opt-in. Screen sharing is restricted in the protected session, and managed DNS cannot cover every encrypted resolver. GREYWARD has not undergone an independent security audit.
 
-[0.6.3 source snapshot](environment/production/manifest.json) · [Hardware testing guide](docs/contributing/HARDWARE_TESTING.md) · [Threat model](docs/security/THREAT_MODEL.md)
+[0.7.0 release notes](docs/patch-notes/0.7.0-auberon.md) · [Production manifest](environment/production/manifest.json) · [Hardware testing guide](docs/contributing/HARDWARE_TESTING.md) · [Threat model](docs/security/THREAT_MODEL.md)
 
 ## Contributing
 

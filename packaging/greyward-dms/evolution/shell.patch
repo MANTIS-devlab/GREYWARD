@@ -9,7 +9,7 @@
  
      function addRef(modules) {
          refCount++;
-@@ -169,25 +169,7 @@
+@@ -173,25 +173,7 @@
      }
  
      function checkCapabilities() {
@@ -36,7 +36,7 @@
      }
  
      function requestState() {
-@@ -430,9 +412,7 @@
+@@ -436,9 +418,7 @@
      }
  
      function checkForUpdates() {
@@ -47,7 +47,7 @@
      }
  
      function loadReleases(force) {
-@@ -450,20 +430,11 @@
+@@ -456,20 +436,11 @@
      }
  
      function runUpdates(opts) {
@@ -72,7 +72,8 @@
      function setInterval(seconds) {
 --- a/quickshell/Services/NotificationService.qml
 +++ b/quickshell/Services/NotificationService.qml
-@@ -780,5 +780,6 @@
+@@ -793,7 +793,8 @@
+             }
  
              const dndBlocked = SessionData.doNotDisturb && !_allowedInDnd(policy.urgency, policy.bypassDnd);
 -            const shouldShowPopup = !root.popupsDisabled && !dndBlocked && !policy.disablePopup;
@@ -80,21 +81,27 @@
 +            const shouldShowPopup = !quietSecurityUpdate && !root.popupsDisabled && !dndBlocked && !policy.disablePopup;
              const isTransient = notif.transient;
              const shouldKeepInCenter = !isTransient && !policy.hideFromCenter;
-@@ -805,5 +806,5 @@
+ 
+@@ -818,7 +819,7 @@
+             // explicit request for audio — so it plays even when the
              // global new-notification sound is off.
              const soundHints = notif.hints || {};
 -            const suppressSound = !!soundHints["suppress-sound"];
 +            const suppressSound = quietSecurityUpdate || !!soundHints["suppress-sound"];
              const requestsSound = !!soundHints["sound-name"];
              if (!dndBlocked && !policy.disablePopup && SettingsData.soundsEnabled && (SettingsData.soundNewNotification || requestsSound) && !suppressSound) {
-@@ -830,5 +831,5 @@
+                 if (policy.urgency === NotificationUrgency.Critical) {
+@@ -843,7 +844,7 @@
+                 root.allWrappers.push(wrapper);
                  if (shouldKeepInCenter) {
                      root.notifications.push(wrapper);
 -                    if (_shouldSaveToHistory(wrapper.urgency, policy.disableHistory)) {
 +                    if (!quietSecurityUpdate && _shouldSaveToHistory(wrapper.urgency, policy.disableHistory)) {
                          root.addToHistory(wrapper);
                      }
-@@ -935,4 +936,12 @@
+                 }
+@@ -944,6 +945,14 @@
+     component NotifWrapper: QtObject {
          id: wrapper
  
 +        // Join the publisher ticket AND native ID to live provider evidence.
@@ -107,7 +114,9 @@
 +        }
          property bool popup: false
          property bool removedByLimit: false
-@@ -955,4 +964,10 @@
+         property bool releasePending: false
+@@ -964,6 +973,12 @@
+                     return 5000;
                  // expireTimeout is in milliseconds; -1 defers to our settings.
                  const appTimeout = wrapper.notification.expireTimeout;
 +                if (wrapper.greywardEvent) {
@@ -118,9 +127,11 @@
 +                }
                  if (appTimeout >= 0 && !SettingsData.notificationIgnoreAppTimeout)
                      return Math.round(appTimeout);
+                 switch (wrapper.urgency) {
 --- a/quickshell/Modules/Notifications/Popup/NotificationPopup.qml
 +++ b/quickshell/Modules/Notifications/Popup/NotificationPopup.qml
-@@ -252,7 +252,11 @@
+@@ -251,9 +251,13 @@
+     }
  
      visible: !_finalized
 +    readonly property var securityClient: PluginService.pluginDaemonInstances?.greywardSecure ?? null
@@ -133,7 +144,9 @@
 +    readonly property real contentImplicitHeight: Math.min(win.noticeHeight + content.cardInset * 2 + timeoutRailClearance, (screen?.height ?? NotificationMetrics.centerMaxHeight) * NotificationMetrics.screenHeightRatio)
      readonly property real targetAlignedHeight: Theme.px(Math.max(0, contentImplicitHeight), dpr)
      readonly property real renderedAlignedHeight: heightMotion.value
-@@ -721,9 +725,40 @@
+     property real allocatedAlignedHeight: targetAlignedHeight
+@@ -720,11 +724,42 @@
+                 DFlickable {
                      anchors.fill: parent
                      anchors.bottomMargin: win.timeoutRailClearance
 -                    contentHeight: notificationCard.targetHeight
@@ -175,9 +188,11 @@
 +                        visible: !win.customNotice
                          surfaceColor: win.popupSurfaceColor
                          chipColor: Theme.notificationChipSurface
+                         width: parent.width
 --- a/quickshell/Common/Paths.qml
 +++ b/quickshell/Common/Paths.qml
-@@ -94,4 +94,8 @@
+@@ -93,6 +93,10 @@
+     function themedIconPath(name: string): string {
          if (!name)
              return "";
 +        // The Office RPMs also ship legacy hicolor PNGs. Use the same
@@ -186,3 +201,4 @@
 +            return "file:///usr/share/icons/Greyward/scalable/apps/" + name + ".svg";
          const themed = iconResolver ? iconResolver(name) : "";
          if (themed)
+             return themed;

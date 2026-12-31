@@ -2,8 +2,8 @@
   "schema": "greyward.production-system/v1",
   "status": "active-development",
   "release": {
-    "version": "0.6.3",
-    "codename": "Cicada"
+    "version": "0.7.0",
+    "codename": "Auberon"
   },
   "runtime": {
     "compositor": "labwc",
@@ -29,7 +29,12 @@
     "sessionPolicyPackage": "greyward-session",
     "officeSourceManifest": "office-source/packaging/greyward-office/source.json",
     "intelligencePackage": "greyward-intelligence",
-    "officePackages": ["greyward-writer", "greyward-sheets", "greyward-pdf", "greyward-slides"]
+    "officePackages": [
+      "greyward-writer",
+      "greyward-sheets",
+      "greyward-pdf",
+      "greyward-slides"
+    ]
   },
   "notProduction": [
     "environment/development",

@@ -1,12 +1,16 @@
 # Building the offline installer
 
-[Build checklist](ISO_REBUILD_QUICKSTART.md) · [Version sources](../STATUS.md#where-the-version-comes-from) · [Candidate evidence](../patch-notes/0.6.3-cicada.md)
+[Build checklist](ISO_REBUILD_QUICKSTART.md) · [Version sources](../STATUS.md#where-the-version-comes-from) · [Candidate evidence](../patch-notes/0.7.0-auberon.md)
 
 ## Inputs
 
 Use a disposable Fedora builder and a verified Fedora Everything netinstall image matching the target release. Review the [baseline reader](../../environment/image/baseline.py), [component builder](../../environment/image/build-components.py) and [offline repository builder](../../environment/image/build-offline.py) before collecting packages. The Git checkout contains source and contracts. Supply the verified media, package inputs and signing material separately.
 
 For Fedora 45, [staging](../../environment/image/build.sh) selects the [desktop receipt](../../environment/production/dms-fedora45-release.json) and [external RPM policy](../../environment/production/external-rpms-fedora45.txt). Check the matched session, enrollment and Security Center packages together. Preserve the signed Office and MailCraft inputs and the offline Flatpak inventory.
+
+## Auberon 0.7.0
+
+The [installer welcome screen](../../environment/image/installer_welcome.py) offers Private by default. [Edition composition](../../environment/image/edition-overlay.py) adds the separately supplied Managed packages. The [release notes](../patch-notes/0.7.0-auberon.md) list both package sets and the validation limits. The public sources do not include the CORE service, signing credentials or a prebuilt Managed endpoint.
 
 ## Shared RPM payloads in Cicada 0.6.3
 

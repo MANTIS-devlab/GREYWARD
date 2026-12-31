@@ -49,17 +49,32 @@ class ScreenshotReceiverTests(unittest.TestCase):
 @unittest.skipUnless(NATIVE, 'Explicit Fedora root/headless gate with GREYWARD_LABWC_SOURCE')
 class ScreenshotNativeTests(unittest.TestCase):
     def test_native_capture_deadline_and_prebound_lock_revocation(self):
-        self.assertEqual(hashlib.sha256(ARCHIVE.read_bytes()).hexdigest(),
-                         '67fe996c4e5afd855fdbfbc3af0b05245667ec97666f463472a1961b46047f48')
+        checksum = hashlib.sha256(ARCHIVE.read_bytes()).hexdigest()
+        fedora45 = checksum == 'b55e7c89e3713d5f8b2abbdc89b3f6bf9908cd8c4defbb9695cce5635261c96d'
+        if fedora45:
+            # Rebuild the protected desktop from the pinned upstream tree.
+            patches = [ROOT / 'packaging/greyward-enrollment' / f for f in (
+                'labwc-protected-020.patch', 'labwc-zero-outputs.patch', 'labwc-focus-edge.patch',
+                'labwc-frost-020.patch')]
+        else:
+            self.assertEqual(checksum, '67fe996c4e5afd855fdbfbc3af0b05245667ec97666f463472a1961b46047f48')
+            patches = [ROOT / 'security-center/packaging/application-security/desktop' / name
+                       for name in ('labwc-protected-input.patch', 'labwc-administration-indicator.patch',
+                                    'labwc-screenshot.patch', 'labwc-session-lock-output-focus.patch')]
         with tempfile.TemporaryDirectory(prefix='greyward-screenshot-build-') as temporary:
             base = Path(temporary)
             source = base / 'fixture'
             source.mkdir()
             with tarfile.open(ARCHIVE) as archive:
                 archive.extractall(source, filter='data')
-            for name in ('labwc-protected-input.patch', 'labwc-administration-indicator.patch',
-                         'labwc-screenshot.patch', 'labwc-session-lock-output-focus.patch'):
-                contents = (ROOT / 'security-center/packaging/application-security/desktop' / name).read_bytes().replace(b'\r\n', b'\n')
+            if fedora45:
+                directory = source / 'labwc-269df4552fafdf47d6da2e324822002ab0254f34'
+                # The namespace-only driver expects the same fixture/build layout on both releases.
+                for path in directory.iterdir():
+                    path.rename(source / path.name)
+                directory.rmdir()
+            for path in patches:
+                contents = path.read_bytes().replace(b'\r\n', b'\n')
                 result = subprocess.run(['patch', '--batch', '--fuzz=0', '-p1'], cwd=source,
                                         input=contents, capture_output=True, timeout=10)
                 self.assertEqual(result.returncode, 0, result.stderr.decode())
@@ -75,10 +90,17 @@ class ScreenshotNativeTests(unittest.TestCase):
  return 0;
 }
 '''
-            contents = contents.replace('static bool\ngreyward_client_domain(', hook + 'static bool\ngreyward_client_domain(')
-            contents = contents.replace('\tsession_lock_init(server);', '''\tsession_lock_init(server);
+            init = 'session_lock_init();' if fedora45 else 'session_lock_init(server);'
+            register = """
  wl_event_loop_add_signal(server->wl_event_loop,SIGUSR1,greyward_fixture_signal,server);
- wl_event_loop_add_signal(server->wl_event_loop,SIGUSR2,greyward_fixture_signal,server);''')
+ wl_event_loop_add_signal(server->wl_event_loop,SIGUSR2,greyward_fixture_signal,server);"""
+            if fedora45:
+                hook = hook.replace(' struct server *server=data;', ' (void)data;').replace('(server);', '();')
+                register = register.replace('server->', 'server.').replace(',server);', ',NULL);')
+            marker = 'static bool\ngreyward_client_domain('
+            self.assertEqual(contents.count(marker), 1)
+            self.assertEqual(contents.count(init), 1)
+            contents = contents.replace(marker, hook + marker).replace(init, init + register)
             # Model the real socketpair's trusted creator SID and one test lock
             # client, without loading a policy module into the build host.
             peer_fixture = ''' char context[256] = {0};
@@ -116,10 +138,12 @@ class ScreenshotNativeTests(unittest.TestCase):
  const char *ready_path=getenv("GW_TEST_READY_FILE");
  if (ready && enabled==2 && ready_path) { FILE *f=fopen(ready_path,"w"); if(f) { fputs("ready",f); fclose(f); } }
 ''')
+            if fedora45:
+                contents = contents.replace('&output->server->outputs,link', '&server.outputs,link')
             output.write_text(contents)
             commands = [
                 ['meson', 'setup', str(source / 'build'), str(source), '--buildtype=release',
-                 '--wrap-mode=nofallback', '-Dman-pages=disabled', '-Dtest=enabled'],
+                 '--wrap-mode=nofallback', '-Dman-pages=disabled', '-Dtest=enabled', *(['-Dxwayland=disabled'] if fedora45 else [])],
                 ['ninja', '-C', str(source / 'build'), '-j2'],
             ]
             for command in commands:

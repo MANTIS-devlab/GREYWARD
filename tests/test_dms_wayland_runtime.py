@@ -21,7 +21,11 @@ class DmsWaylandRuntimeTests(unittest.TestCase):
         launch = source.index("for kind in ['display', 'authentication']:")
         alias_creation = source.index("os.symlink(str(target), runtime / 'wayland-0')")
         spawn = source.index("subprocess.Popen(['/usr/bin/python3', '-I', str(BASE / 'session.py')")
-        wait_for_display = source.index("if kind == 'display':\n                end = time.monotonic()")
+        wait_for_display = source.index("if kind == 'display':", spawn)
+        polling = source[wait_for_display:source.index("evidence =", wait_for_display)]
+        self.assertIn("while not Path(f'/run/user/{uid}/wayland-0').exists():", polling)
+        self.assertIn("end = min(deadline,", polling)
+        self.assertIn("child.poll() is not None or time.monotonic() >= end", polling)
         self.assertGreater(alias_creation, launch)
         self.assertLess(alias_creation, spawn)
         self.assertGreater(wait_for_display, spawn)

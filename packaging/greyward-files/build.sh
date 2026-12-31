@@ -25,10 +25,13 @@ tar -C "$repo" -czf "$output/SOURCES/greyward-files-inputs.tar.gz" \
   packaging/greyward-files/pcmanfm-desktop-only.patch \
   packaging/greyward-files/pcmanfm-multi-output.patch packaging/greyward-files/pcmanfm-strata-routing.patch \
   packaging/greyward-files/pcmanfm-scan-properties.patch packaging/greyward-files/pcmanfm-lifecycle.patch packaging/greyward-files/strata-scan-properties.patch \
-  packaging/greyward-files/pcmanfm-no-automount.patch \
+  packaging/greyward-files/pcmanfm-no-automount.patch packaging/greyward-files/pcmanfm-folder-art.patch \
   tests/test_desktop_output_layout.cpp \
   tests/test_files_launchers.py \
-  packaging/greyward-files/strata-preview-mode.patch packaging/greyward-files/strata-native-icons.patch packaging/greyward-files/strata-window-controls.patch packaging/greyward-files/strata-protected-folders.patch \
+  packaging/greyward-files/strata-preview-mode.patch packaging/greyward-files/strata-native-icons.patch packaging/greyward-files/strata-window-controls.patch packaging/greyward-files/strata-protected-folders.patch packaging/greyward-files/strata-workspace.patch packaging/greyward-files/strata-folder-art.patch \
+  packaging/greyward-files/strata-frost.patch \
+  branding/source/greyward-pdf-document.svg branding/source/greyward-writer-document.svg \
+  branding/source/greyward-sheets-document.svg branding/source/greyward-slides-document.svg \
   branding/source/greyward-files.svg branding/source/greyward-icon-family.json \
   tools/generate-file-icons.py branding/LICENSE
 cp "$repo/packaging/greyward-files/greyward-files.spec" "$output/SPECS/"

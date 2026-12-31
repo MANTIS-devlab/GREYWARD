@@ -1,0 +1,50 @@
+/* GREYWARD · GTK 3 header bar controls. */
+headerbar button.titlebutton.minimize,
+headerbar button.titlebutton.maximize,
+headerbar button.titlebutton.close {
+  min-width: 24px;
+  min-height: 24px;
+  margin: 0 1px;
+  padding: 0;
+  border: none;
+  border-radius: 100%;
+  box-shadow: none;
+  background-color: transparent;
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: 24px 24px;
+  color: transparent;
+  opacity: 1;
+}
+headerbar button.titlebutton.minimize {
+  background-image: url("file:///usr/share/greyward/defaults/labwc/Greyward/iconify-active.svg");
+}
+headerbar button.titlebutton.minimize:backdrop {
+  background-image: url("file:///usr/share/greyward/defaults/labwc/Greyward/iconify-inactive.svg");
+}
+headerbar button.titlebutton.minimize:hover {
+  background-image: url("file:///usr/share/greyward/defaults/labwc/Greyward/iconify_hover-active.svg");
+}
+headerbar button.titlebutton.maximize {
+  background-image: url("file:///usr/share/greyward/defaults/labwc/Greyward/max-active.svg");
+}
+headerbar button.titlebutton.maximize:backdrop {
+  background-image: url("file:///usr/share/greyward/defaults/labwc/Greyward/max-inactive.svg");
+}
+headerbar button.titlebutton.maximize:hover {
+  background-image: url("file:///usr/share/greyward/defaults/labwc/Greyward/max_hover-active.svg");
+}
+headerbar button.titlebutton.close {
+  background-image: url("file:///usr/share/greyward/defaults/labwc/Greyward/close-active.svg");
+}
+headerbar button.titlebutton.close:backdrop {
+  background-image: url("file:///usr/share/greyward/defaults/labwc/Greyward/close-inactive.svg");
+}
+headerbar button.titlebutton.close:hover {
+  background-image: url("file:///usr/share/greyward/defaults/labwc/Greyward/close_hover-active.svg");
+}
+headerbar button.titlebutton.minimize:active,
+headerbar button.titlebutton.maximize:active,
+headerbar button.titlebutton.close:active {
+  opacity: 0.80;
+}

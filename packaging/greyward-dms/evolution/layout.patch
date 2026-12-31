@@ -1,0 +1,151 @@
+--- a/usr/libexec/greyward-dms-cards-state
++++ b/usr/libexec/greyward-dms-cards-state
+@@ -167,6 +167,107 @@
+     atomic_json(backup / 'before-layout-restore.json', {'barConfigs': current['barConfigs']})
+     current['barConfigs'] = bars
+     atomic_json(path, current)
++
++
++def refine_bar(settings, experience):
++    """Update stock sections once. Keep custom sections, outputs and every permission."""
++    if not experience:
++        return False
++    template = experience['appearance']['barConfigs'][0]
++    def stock(bar, section, ids):
++        widgets = bar.get(section)
++        return bool(widgets and widgets == template.get(section) and
++                    [x if isinstance(x,str) else x.get('id') for x in widgets] == ids.split())
++    bars = settings.get('barConfigs')
++    if not isinstance(bars, list):
++        return False
++    changed = False
++    for bar in bars:
++        if not isinstance(bar, dict) or bar.get('name') != 'GREYWARD Taskbar' or bar.get('position') != 1:
++            continue
++        stock_left = stock(bar, 'leftWidgets', 'launcherButton spacer workspaceSwitcher spacer appsDock spacer')
++        stock_center = stock(bar, 'centerWidgets', 'idleInhibitor spacer clock greywardSecure spacer')
++        stock_right = stock(bar, 'rightWidgets', 'separator greywardPublicIp separator systemTray notificationButton separator controlCenterButton separator spacer powerMenuButton')
++        if stock_left:
++            launcher, _, spaces, _, apps, _ = bar['leftWidgets']
++            bar['leftWidgets'] = [
++                launcher, {'id': 'spacer', 'size': 3},
++                dict(spaces, workspaceIndicatorStyle='lines', workspaceIndicatorCompact=True,
++                     overflowMode='auto', overflowPriority=20),
++                {'id': 'spacer', 'size': 6},
++                dict(apps, appsDockSpacing=3, overflowMode='auto', overflowPriority=1000),
++            ]
++            changed = True
++        if stock_center:
++            awake, _, clock, security, _ = bar['centerWidgets']
++            bar['centerWidgets'] = [
++                dict(awake, overflowMode='auto', overflowPriority=40),
++                dict(clock, background=False, overflowMode='bar'),
++                dict(security, background=False, overflowMode='bar'),
++            ]
++            changed = True
++        if stock_right:
++            _, _, _, _, bell, _, controls, _, _, power = bar['rightWidgets']
++            bar['rightWidgets'] = [
++                {'id':'greywardPublicIp', 'overflowMode':'bar', 'background': False},
++                {'id':'systemTray', 'overflowMode':'auto', 'overflowPriority':-80},
++                dict(bell, overflowMode='auto', overflowPriority=30),
++                dict(controls, overflowMode='auto', overflowPriority=70),
++                dict(power, background=False, overflowMode='auto', overflowPriority=-30),
++            ]
++            changed = True
++        if stock_left and stock_center and stock_right and bar.get('borderOpacity') == template.get('borderOpacity') and bar.get('borderColor') == template.get('borderColor'):
++            bar['borderOpacity'] = 0.21
++    if changed:
++        settings.setdefault('floatingWindowTitleBars', False)
++    return changed
++
++
++
++def refine_spacing(settings, experience):
++    """Match the two v2 sections independently. Never reinterpret custom spacers."""
++    bars = settings.get('barConfigs')
++    if not isinstance(bars, list) or not experience:
++        return False
++    template = json.loads(json.dumps(experience['appearance']['barConfigs'][0]))
++    if not refine_bar({'barConfigs': [template]}, experience):
++        return False
++    changed = False
++    for bar in bars:
++        if not isinstance(bar, dict) or bar.get('name') != 'GREYWARD Taskbar' or bar.get('position') != 1:
++            continue
++        if (len(template.get('leftWidgets', ())) == 5
++                and bar.get('leftWidgets') == template['leftWidgets']):
++            bar['leftWidgets'][1].update(size=19, greywardCompactSize=3)
++            bar['leftWidgets'][3].update(size=16, greywardCompactSize=4)
++            changed = True
++        if (len(template.get('rightWidgets', ())) == 5
++                and bar.get('rightWidgets') == template['rightWidgets']):
++            bar['rightWidgets'].insert(1, {'id': 'separator'})
++            changed = True
++    return changed
++
++
++def refine_hover(settings, experience):
++    """Update only a stock v3 strip. Preserve custom dock settings and pin order."""
++    bars = settings.get('barConfigs')
++    if not isinstance(bars, list) or not experience:
++        return False
++    template = json.loads(json.dumps(experience['appearance']['barConfigs'][0]))
++    stock = {'barConfigs': [template]}
++    if not refine_bar(stock, experience) or not refine_spacing(stock, experience):
++        return False
++    left = template['leftWidgets']
++    if (len(left) != 5 or left[-1].get('id') != 'appsDock'
++            or left[-1].get('appsDockEnlargePercentage') != 140):
++        return False
++    changed = False
++    for bar in bars:
++        if (isinstance(bar, dict) and bar.get('name') == 'GREYWARD Taskbar'
++                and bar.get('position') == 1 and bar.get('leftWidgets') == left):
++            bar['leftWidgets'][-1]['appsDockEnlargePercentage'] = 112
++            changed = True
++    return changed
+ 
+ 
+ def migrate(config, state, cache, system_plugins, release, default_monitors=None,
+@@ -310,7 +411,40 @@
+                 settings.setdefault(source + timer, value)
+             else:
+                 settings[source + timer] = value
++    desktop_marker = config / '.greyward-bar-v2'
++    refine = line == '2.2' and not desktop_marker.exists() and experience is not None
++    if refine:
++        if 'barConfigs' in settings:
++            settings['barConfigs'] = json.loads(json.dumps(settings['barConfigs']))
++        previous = {key: settings[key] for key in ('barConfigs', 'floatingWindowTitleBars') if key in settings}
++        previous = json.loads(json.dumps(previous))
++        if refine_bar(settings, experience):
++            snapshot = state / 'greyward-taskbar-v1.json'
++            if not snapshot.exists():
++                atomic_json(snapshot, previous)
++    spacing_marker = config / '.greyward-bar-v3'
++    space = line == '2.2' and not spacing_marker.exists() and experience is not None
++    if space:
++        before = json.loads(json.dumps(settings.get('barConfigs')))
++        if refine_spacing(settings, experience):
++            snapshot = state / 'greyward-taskbar-v2.json'
++            if not snapshot.exists():
++                atomic_json(snapshot, {'barConfigs': before})
++    hover_marker = config / '.greyward-bar-v4'
++    hover = line == '2.2' and not hover_marker.exists() and experience is not None
++    if hover:
++        before = json.loads(json.dumps(settings.get('barConfigs')))
++        if refine_hover(settings, experience):
++            snapshot = state / 'greyward-taskbar-v3.json'
++            if not snapshot.exists():
++                atomic_json(snapshot, {'barConfigs': before})
+     atomic_json(settings_file, settings)
++    if hover:
++        atomic_json(hover_marker, {'release': release})
++    if refine:
++        atomic_json(desktop_marker, {'release': release})
++    if space:
++        atomic_json(spacing_marker, {'release': release})
+     if line == '2.2' and not (config / '.greyward-island-v1').exists():
+         atomic_json(config / '.greyward-island-v1', {'release': release})
+     if line == '2.2' and not layout_marker.exists():

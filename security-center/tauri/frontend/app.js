@@ -2385,7 +2385,11 @@ function updatesMarkup(data) {
   if (reviewedFirmware && (!firmwareItems.length || presentation.busy || presentation.action === "restart"
       || Date.now() >= reviewedFirmware.deadline || performance.now() >= reviewedFirmware.until)) discardFirmwareReview();
   const heroState = copy(firmwareOnly ? "firmware.only" : presentation.stateKey);
-  const heroMessage = presentation.state === "FAILED" && transaction.error
+  const prepared = presentation.state === "READY_TO_RESTART" && /^dnf5-[0-9]{1,39}$/.test(transaction.id);
+  const recheck = prepared ? actionButton(copy("updates.recheck"), copy("updates.recheck.detail"), "secondary",
+    `data-update-recheck="${esc(transaction.id)}"`, "refresh") : "";
+  const heroMessage = prepared && transaction.error ? transaction.error
+    : presentation.state === "FAILED" && transaction.error
     ? transaction.error
     : presentation.state === "READY_TO_RESTART" && transaction.recovery_point_status === "VALID"
       ? copy("updates.message.restartSafe")
@@ -2451,7 +2455,7 @@ function updatesMarkup(data) {
   const diagnostic = transaction.details && ["FAILED", "DEGRADED"].includes(presentation.state)
     ? `<details class="technical-disclosure update-diagnostic"><summary>${esc(copy("updates.diagnostic.title"))}</summary><p>${esc(transaction.details)}</p></details>`
     : "";
-  return `${pageHeader(copy("updates.eyebrow"), copy("nav.updates"), "", actionButton(copy("ui.refresh"), copy("updates.refresh.detail"), "secondary", "data-updates-refresh", "refresh"))}<section class="transaction-field" data-update-state="${esc(presentation.state)}" data-update-available-count="${available.length}"><div><div class="eyebrow">${esc(copy("updates.status.eyebrow"))}</div><h2>${esc(heroState)}</h2><p data-update-status role="status" aria-live="polite">${esc(heroMessage)}</p>${coverageGap}${progress}${diagnostic}</div><aside>${action}${presentation.ordinaryCount ? `<span>${esc(copy(presentation.ordinaryCount === 1 ? "updates.oneReady" : "updates.available.short", {count: presentation.ordinaryCount}))}</span>` : ""}</aside></section>${firmwareReview}${availableSection}${heldSection}${driverIssueSection}${technicalDisclosure(copy("updates.sources.title"), Object.keys(data.providers || {}).length, sources)}<section class="plain-section journal-section"><div class="section-heading"><div><div class="eyebrow">${esc(copy("updates.history.eyebrow"))}</div><h2>${esc(copy("updates.history.title"))}</h2></div></div>${history || emptyState(copy("updates.history.empty"), copy("updates.history.emptyCopy"), "activity")}</section>`;
+  return `${pageHeader(copy("updates.eyebrow"), copy("nav.updates"), "", actionButton(copy("ui.refresh"), copy("updates.refresh.detail"), "secondary", "data-updates-refresh", "refresh"))}<section class="transaction-field" data-update-state="${esc(presentation.state)}" data-update-available-count="${available.length}"><div><div class="eyebrow">${esc(copy("updates.status.eyebrow"))}</div><h2>${esc(heroState)}</h2><p data-update-status role="status" aria-live="polite">${esc(heroMessage)}</p>${coverageGap}${progress}${diagnostic}</div><aside>${action}${recheck}${!prepared && presentation.ordinaryCount ? `<span>${esc(copy(presentation.ordinaryCount === 1 ? "updates.oneReady" : "updates.available.short", {count: presentation.ordinaryCount}))}</span>` : ""}</aside></section>${firmwareReview}${availableSection}${heldSection}${driverIssueSection}${technicalDisclosure(copy("updates.sources.title"), Object.keys(data.providers || {}).length, sources)}<section class="plain-section journal-section"><div class="section-heading"><div><div class="eyebrow">${esc(copy("updates.history.eyebrow"))}</div><h2>${esc(copy("updates.history.title"))}</h2></div></div>${history || emptyState(copy("updates.history.empty"), copy("updates.history.emptyCopy"), "activity")}</section>`;
 }
 
 function progressPercent(transaction) {
@@ -3155,6 +3159,14 @@ function bindContent() {
   bindFirmwarePanel();
   app.querySelector("[data-update-apply]")?.addEventListener("click", (event) => runUpdateAction("apply_system_update", event.currentTarget, "RESOLVING"));
   app.querySelector("[data-update-restart]")?.addEventListener("click", (event) => runUpdateAction("restart_apply_update", event.currentTarget, "RESTARTING"));
+  app.querySelector("[data-update-recheck]")?.addEventListener("click", async event => {
+    const button = event.currentTarget;
+    const operationId = button.dataset.updateRecheck;
+    if (await confirmAction(copy("updates.recheck.title"), copy("updates.recheck.body"), copy("updates.recheck.confirm"), true)
+        && button.isConnected && currentPage === "updates") {
+      await runUpdateAction("recheck_prepared_update", button, "AUTHENTICATING", {operationId});
+    }
+  });
   app.querySelector("[data-update-cancel]")?.addEventListener("click", (event) => runUpdateAction("cancel_update", event.currentTarget, "CANCELLED"));
   app.querySelectorAll("[data-zone]").forEach((button) => button.addEventListener("click", () => changeZone(button)));
   app.querySelectorAll("[data-network-remove]").forEach((button) => button.addEventListener("click", () => removeNetworkRule(button)));
@@ -3631,7 +3643,7 @@ async function installFirmware(button) {
     if (visit === requestSequence) setStatus("[data-update-status]", actionError(error, copy("updates.firmware.install")));
   } finally { finish(); }
 }
-async function runUpdateAction(command, button, phase) {
+async function runUpdateAction(command, button, phase, args = undefined) {
   const pending = UPDATE_PHASE_PRESENTATION[phase] || UPDATE_PHASE_PRESENTATION.CHECKING;
   const finish = beginUpdateCommand(button,copy(pending.stateKey));
   if (!finish) return;
@@ -3639,7 +3651,7 @@ async function runUpdateAction(command, button, phase) {
   setStatus("[data-update-status]", copy(pending.messageKey));
   discardFirmwareReview();
   try {
-    const result = await invokeBounded(command, undefined, 15000);
+    const result = await invokeBounded(command, args, 15000);
     if (visit !== requestSequence || currentPage !== "updates") return;
     const failure = !result ? copy("updates.readbackLost") : result.error || (result.ok === false && (result.detail || copy("feedback.update")));
     pageCache.delete("updates");

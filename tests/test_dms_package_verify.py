@@ -65,6 +65,29 @@ class PackageVerificationTests(unittest.TestCase):
         self.assertEqual(set(verifier.verify(self.selector, self.base, constraints=True)),
                          verifier.QT_RUNTIME | {'dms-greeter', 'labwc', 'uwsm', 'quickshell'})
 
+    def test_222_schema_and_greeter_are_checked_before_returning_update_constraints(self):
+        target = self.base/'v2.2.2-1'
+        self.root.rename(target)
+        self.root = target
+        self.selector.write_text(target.name)
+        self.receipt.update(releaseId=target.name, activation=dict(eligible=True, pending=[]),
+                            dms=dict(tag='v2.2.2', apiVersion=47, settingsConfigVersion=55))
+        constraints = self.receipt['compatibility']
+        constraints.update({k:'test-1' for k in verifier.QT_RUNTIME | {'labwc','uwsm'}})
+        constraints['greeter'] = '1:2.2.2-1.fc45'
+        self.save()
+        self.assertEqual(verifier.verify(self.selector,self.base,constraints=True)['dms-greeter'],
+                         constraints['greeter'])
+        for key, wrong in [('settingsConfigVersion', 52), ('tag','v2.2.1'), ('apiVersion',46),
+                           ('greeter','1:2.2.1-1.fc45')]:
+            data = constraints if key == 'greeter' else self.receipt['dms']
+            original = data[key]
+            data[key] = wrong
+            self.save()
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'tuple'):
+                verifier.verify(self.selector, self.base, constraints=True)
+            data[key] = original
+
     def test_valid_pair_and_changed_shell_refusal_at_startup(self):
         self.assertEqual(self.verify(), self.root)
         (self.root/'shell/sample.qml').write_text('changed')

@@ -1,13 +1,13 @@
 Name: greyward-application-enrollment
 Version: 0.1.0
-Release: 140%{?dist}
+Release: 140.4.1%{?dist}
 Summary: GREYWARD protected-session installation inputs
 License: GPL-2.0-only AND GPL-3.0-only AND MIT
 Source0: %{name}-%{version}.tar.gz
 %if 0%{?fedora} == 45
-Source1: labwc-0.20.3-greyward.tar
-%global greyward_labwc_sha256 f0ff6e318961c3547e2d13c9d299a477118a194ada0be7dd6e03f5a15fa5bba1
-%global greyward_labwc_commit 812de72967c11f7cded9644e43f3ef96d7dea4e1
+Source1: labwc-0.20.4-source.tar.gz
+%global greyward_labwc_sha256 b55e7c89e3713d5f8b2abbdc89b3f6bf9908cd8c4defbb9695cce5635261c96d
+%global greyward_labwc_commit 269df4552fafdf47d6da2e324822002ab0254f34
 %global greyward_wlroots_abi 0.20
 %else
 Source1: labwc-0.9.6-canonical.tar
@@ -24,7 +24,7 @@ BuildRequires: meson
 BuildRequires: ninja-build
 %if 0%{?fedora} == 45
 %global greyward_selinux_version 45.34-1.fc45
-%{!?greyward_dms_dependency:%global greyward_dms_dependency 2.0.0-14.2}
+%{!?greyward_dms_dependency:%global greyward_dms_dependency 2.0.0-14.4}
 %else
 %global greyward_selinux_version 44.11-1.fc44
 %endif
@@ -38,6 +38,9 @@ Requires: /usr/lib/dms-greeter/libdux-qt-runtime.so.0
 BuildRequires: pkgconfig(wlroots-%{greyward_wlroots_abi})
 BuildRequires: pkgconfig(wayland-server)
 BuildRequires: pkgconfig(wayland-protocols)
+%if 0%{?fedora} == 45
+BuildRequires: /usr/share/wayland-protocols/staging/ext-background-effect/ext-background-effect-v1.xml
+%endif
 BuildRequires: pkgconfig(xkbcommon)
 BuildRequires: pkgconfig(xcb-ewmh)
 BuildRequires: pkgconfig(xcb-icccm)
@@ -50,7 +53,7 @@ BuildRequires: pkgconfig(libsfdo-desktop)
 BuildRequires: pkgconfig(libsfdo-icon)
 BuildRequires: gettext
 BuildRequires: pkgconfig(cmocka)
-Requires: greyward-application-security-experimental = 0.1.0-109%{?dist}
+Requires: greyward-application-security-experimental = 0.1.0-109.2%{?dist}
 %{!?greyward_dms_dependency:%global greyward_dms_dependency 1.6.2-26}
 Requires: greyward-dms = %{greyward_dms_dependency}%{?dist}
 Requires: greyward-session >= 0.1.0-51
@@ -74,10 +77,14 @@ Generic Flatpak sensitive-resource grants are not supplied.
 %autosetup
 printf '%{greyward_labwc_sha256}  %{SOURCE1}\n' | sha256sum --check --strict
 mkdir compositor
-tar -xf %{SOURCE1} -C compositor
 %if 0%{?fedora} == 45
+tar -xf %{SOURCE1} --strip-components=1 -C compositor
+patch --batch --fuzz=0 -d compositor -p1 < packaging/greyward-enrollment/labwc-protected-020.patch
 patch --batch --fuzz=0 -d compositor -p1 < packaging/greyward-enrollment/labwc-zero-outputs.patch
+patch --batch --fuzz=0 -d compositor -p1 < packaging/greyward-enrollment/labwc-focus-edge.patch
+patch --batch --fuzz=0 -d compositor -p1 < packaging/greyward-enrollment/labwc-frost-020.patch
 %else
+tar -xf %{SOURCE1} -C compositor
 patch --batch --fuzz=0 -d compositor -p1 < security-center/packaging/application-security/desktop/labwc-protected-input.patch
 patch --batch --fuzz=0 -d compositor -p1 < security-center/packaging/application-security/desktop/labwc-administration-indicator.patch
 patch --batch --fuzz=0 -d compositor -p1 < security-center/packaging/application-security/desktop/labwc-screenshot.patch
@@ -107,7 +114,10 @@ pathlib.Path('inputs.json').write_text(json.dumps({'schema':'greyward.enrollment
  'labwcSourceSha256':'%{greyward_labwc_sha256}',
  'labwcSha256':hashlib.sha256(binary.read_bytes()).hexdigest(),
 %if 0%{?fedora} == 45
+ 'protectedPatchSha256':hashlib.sha256(pathlib.Path('packaging/greyward-enrollment/labwc-protected-020.patch').read_bytes()).hexdigest(),
  'zeroOutputsPatchSha256':hashlib.sha256(pathlib.Path('packaging/greyward-enrollment/labwc-zero-outputs.patch').read_bytes()).hexdigest(),
+ 'focusEdgePatchSha256':hashlib.sha256(pathlib.Path('packaging/greyward-enrollment/labwc-focus-edge.patch').read_bytes()).hexdigest(),
+ 'frostPatchSha256':hashlib.sha256(pathlib.Path('packaging/greyward-enrollment/labwc-frost-020.patch').read_bytes()).hexdigest(),
 %endif
  'screenshotPatchSha256':hashlib.sha256(pathlib.Path('security-center/packaging/application-security/desktop/labwc-screenshot.patch').read_bytes()).hexdigest(),
  'lockFocusPatchSha256':hashlib.sha256(pathlib.Path('security-center/packaging/application-security/desktop/labwc-session-lock-output-focus.patch').read_bytes()).hexdigest()},indent=2)+'\n')
@@ -135,7 +145,10 @@ install -Dm0644 packaging/greyward-enrollment/20-greyward-protected-login.conf %
 base=%{buildroot}%{_datadir}/greyward-application-security/enrollment
 install -d "$base/policy"
 %if 0%{?fedora} == 45
+install -Dm0444 packaging/greyward-enrollment/labwc-protected-020.patch "$base/patches/labwc-protected-020.patch"
 install -Dm0444 packaging/greyward-enrollment/labwc-zero-outputs.patch "$base/patches/labwc-zero-outputs.patch"
+install -Dm0444 packaging/greyward-enrollment/labwc-focus-edge.patch "$base/patches/labwc-focus-edge.patch"
+install -Dm0444 packaging/greyward-enrollment/labwc-frost-020.patch "$base/patches/labwc-frost-020.patch"
 %endif
 # Retain the exact public compiler inputs for source-aware ISO staging.
 install -m0444 policy/*.te policy/*.fc "$base/policy/"
@@ -236,6 +249,30 @@ fi
 %{_unitdir}/greyward-maintenance-console.service
 
 %changelog
+* Thu Dec 31 2026 MANTIS SYSTEMS - 0.1.0-149
+- Use only the public wallpaper for diffusion on Fedora 45. Pin both decoration sets.
+
+* Thu Dec 31 2026 MANTIS SYSTEMS - 0.1.0-148
+- Paint a non-interactive focus edge in the Fedora 45 compositor and pin the new theme sets.
+
+* Wed Dec 30 2026 MANTIS SYSTEMS - 0.1.0-147
+- Accept the complete signed snap preview theme in decoration migrations.
+
+* Wed Dec 30 2026 MANTIS SYSTEMS - 0.1.0-146
+- Pair admission cleanup with the verified drag-strip-free layout.
+
+* Tue Dec 29 2026 MANTIS SYSTEMS - 0.1.0-144
+- Refresh only pinned decoration sets and bind both protected receipts together.
+
+* Thu Dec 24 2026 MANTIS SYSTEMS - 0.1.0-143
+- Allow the firewall to verify the private resolver scope under SELinux.
+
+* Tue Dec 22 2026 MANTIS SYSTEMS - 0.1.0-142
+- Isolate the transient egress handoff from the full intelligence database.
+
+* Tue Dec 22 2026 MANTIS SYSTEMS - 0.1.0-141
+- Permit the intelligence reader to watch sensor export files for changes.
+
 * Tue Dec 22 2026 MANTIS SYSTEMS - 0.1.0-140
 - Pair the protected folder service with the matching session inputs.
 

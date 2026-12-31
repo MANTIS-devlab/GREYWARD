@@ -1,10 +1,11 @@
 # GREYWARD screenshot editor
 
-Small adaptation of Fedora 44 Swappy 1.5.1-8: native GTK minimize/maximize/close,
-resizable window initialized to its content size, native Adwaita dark variant
-scoped to this process, and the canonical GREYWARD screenshot icon. The editor
-still handles ordinary saved PNGs. Capture authority, mouse selection, clipboard,
-annotation and image coordinates are unchanged; no service or permission is added.
+Fedora 45 packages upstream Swappy 1.9.0 with native GTK window controls,
+the GREYWARD screenshot icon and an opaque redaction tool. Press M or choose
+Redact (Masquer) and drag across the sensitive area. The exported PNG and
+clipboard use the same opaque fill regardless of brush transparency. The
+original screenshot is still sensitive. Check the exported image before sharing.
+Capture authority remains with the protected compositor.
 
 ## Build and image integration
 
@@ -16,14 +17,13 @@ python3 packaging/greyward-swappy/build.py --output /path/to/new-rpmbuild
 ```
 
 Optional `--inputs DIRECTORY` reuses the two signed upstream release files.
-`source.json` pins their SHA-256, the Fedora-exported public signing key and the
+`source.json` pins their SHA-256, the reviewed release public key and the
 local patch. Both checksums and upstream detached signature verification are
-mandatory. No upstream archives or build output belong in Git. The Fedora source
-package URL in the manifest documents where the original spec/key came from.
+mandatory. No upstream archives or build output belong in Git.
 MIT upstream licensing and attribution are retained.
 
-Build Branding 19 and Session 43 with the existing builders. Supply the resulting
-`swappy-1.5.1-8.greyward2.fc44.x86_64.rpm` to both image staging and the installer
+Supply the resulting
+`swappy-1.9.0-1.greyward1.fc45.x86_64.rpm` to both image staging and the installer
 builder as `--swappy-rpm FILE`. Complete staging rejects its absence, a missing
 GREYWARD capability or stale source manifest. The ordinary dependency closure and
 provisioner install this RPM, not Fedora's undecorated build. No ISO is built here.
@@ -40,18 +40,8 @@ including the `me.jtheoof.swappy` taskbar alias.
 
 ## Saving
 
-The Save button and Ctrl+S open a local GTK Save dialog, suggesting an edited PNG
-beside the source capture. An explicitly configured Swappy save directory takes
-precedence. Cancellation writes nothing. Overwriting an existing chosen file
-requires the native confirmation; the input capture is kept by default.
-The PNG is encoded before GIO replaces the selected local file atomically with
-private permissions. Actual write failure keeps the editor open and displays
-an error; only success updates the header with the saved filename. Existing
-settings are not rewritten and the legacy explicit `-o` command-line path is
-unchanged. The chooser uses local GIO backends to avoid spawning remote volume
-discovery services. Existing mounted paths remain normal local filesystem paths.
-See the [GTK chooser](https://docs.gtk.org/gtk3/class.FileChooserDialog.html) and
-[GIO replacement](https://docs.gtk.org/gio/method.File.replace_contents.html) APIs.
+Ctrl+S saves using the configured directory. Ctrl+Shift+S opens the native Save
+As dialog. Test crop, undo, clipboard, cancel and solid redaction together.
 
 ## Local validation and recovery
 

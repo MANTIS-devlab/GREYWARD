@@ -1,18 +1,14 @@
 # Local behavioral sensor package
 
 See [architecture, operations and limits](../../docs/security-center/BEHAVIORAL_INTELLIGENCE.md).
-`source.json` pins upstream source/BPF archives, the Go dependency locks and the
-zero-fuzz BTF compatibility patch. Supply verified archives to `build.sh`;
-the builder checks digests and builds userspace from source. Do not replace
-these inputs with an unverified newer release. The unit owns a separate BPF
-prefix and exposes no TCP control server.
-
-The [installer builder](../../environment/image/build-iso.sh) requires
-`--intelligence-rpm` and verifies the package name before staging. See the
-[installer checklist](../../docs/architecture/ISO_REBUILD_QUICKSTART.md) for
-current inputs and the [0.5.4 release record](../../docs/patch-notes/0.5.4-sophon.md#selected-component-tuple)
-for the earlier package set.
-
+`source.json` pins upstream source/BPF archives, including the upstream vendored Go dependency tree. The 1.8.0 package
+retires the downstream BTF patch and the separate module overrides.
+Supply verified archives to `build.sh`. The builder checks digests and builds
+userspace offline. The sensor owns a separate BPF prefix and exposes no TCP
+control server. Persistence probes observe write attempts in system and user
+service, autostart and environment directories. A match alone does not establish
+a successful write or malicious intent. Verify both kernel links against the
+current boot and sensor PID before accepting an upgrade.
 Generated policies carry a private digest receipt: first-boot account refresh may
 replace only unmodified generated files, never administrator edits. Unsupported
 sensing is reported as unavailable and is not a login prerequisite.

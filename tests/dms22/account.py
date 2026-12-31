@@ -22,9 +22,9 @@ session.write_text('{"configVersion":7,"barPinnedApps":[]}')
 local = config/'plugins/greywardSecure'
 local.mkdir(parents=True)
 (local/'plugin.json').write_text('{"id":"greywardSecure","version":"99.0.0","type":"daemon"}')
-for release in ['v2.2.1-1','v2.2.1-1','v2.2.1-2']:
+for release in ['v2.2.1-4','v2.2.2-1','v2.2.2-1']:
     backup = migration['directory_migration'](roots, release, Path('/candidate/bin/dms'))
-    if release.endswith('-1'):
+    if release == 'v2.2.1-4':
         assert (backup/'config/dms/settings.json').read_bytes() == original
     migration['migrate'](config, session.parent, roots['cache']/'dms',
                          Path('/etc/xdg/quickshell/dms-plugins'),release,

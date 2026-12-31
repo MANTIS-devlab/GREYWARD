@@ -103,7 +103,7 @@ def _runtime():
                (line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines())
                if k in ("MemTotal", "MemAvailable")}
         used = round(100 * (1 - mem["MemAvailable"] / mem["MemTotal"]))
-        return f"Up {uptime}   Memory {used}%"
+        return f"{uptime}   Memory {used}%"
     except (OSError, KeyError, ValueError, IndexError, ZeroDivisionError, AttributeError):
         return ""
 
@@ -121,7 +121,11 @@ def _security(data):
         now = dt.datetime.now(dt.timezone.utc)
         generated = dt.datetime.fromisoformat(data["generated_at"])
         expires = dt.datetime.fromisoformat(data["fresh_until"])
-        if not generated <= now < expires or (expires - generated).total_seconds() > 40:
+        # generated_at belongs to the underlying sample. The user bus starts
+        # a separate 30 s lease when publishing its summary. Respect that
+        # deadline, reject future samples and bound total age to one minute.
+        if (not generated <= now < expires or (now - generated).total_seconds() >= 60
+                or (expires - now).total_seconds() > 30):
             return [("Security Center", "Stale")]
     except (KeyError, TypeError, ValueError, OverflowError):
         return unavailable
@@ -134,7 +138,7 @@ def _security(data):
     posture = state("posture", {"SECURE", "PROTECTED", "REVIEW NEEDED"})
     if posture == "UNAVAILABLE":
         return unavailable
-    dns = {"SECUREPROVIDER": "Secure provider", "VPNOWNED": "VPN", "NETWORKDEFAULT": "Network default"}
+    dns = {"SECUREPROVIDER": "Secure provider", "VPNOWNED": "VPN", "SPLITVPN": "Domain via VPN", "NETWORKDEFAULT": "Network default"}
     resolver = state("secure_dns", dns)
     if resolver in dns and data["secure_dns"].get("available") is not True:
         resolver = "UNAVAILABLE"
@@ -147,20 +151,79 @@ def _security(data):
     ]
 
 
-def render(value, color=True, width=80):
+# VTE draws the three adjacent segments of each slope on the cell grid.
+# A digit is a solid face, a/b or a\b splits faces a (above) and b (below).
+# Face 0 uses the terminal's own background instead of a hardcoded colour.
+_FACES = (None, "230;234;236", "145;160;172", "180;195;206", "143;159;172",
+          "160;174;185", "75;93;110")
+_SLOPES = {"/": (0x1FB48, 0x1FB46, 0x1FB42), "\\": (0x1FB4D, 0x1FB51, 0x1FB3D)}
+_FACETS = (
+    "  0   0 0/1 0\\1   0   0",
+    "  0 0/1   1 1/0   0   0",
+    "0/1   1 1/0   0 0/3 0\\3",
+    "1\\2 1/0   0 0/3   3 3/0",
+    "  2   0 0/3   3 3/0 0/5",
+    "  2   0 3\\4 3/0   0   5",
+    "  2   0   4   0 0/5   5",
+    "2\\0   0 4\\6 0/5   5 5/0",
+    "  0   0   6 5\\6 5/0   0",
+    "  0   0 6\\0 6/0   0   0",
+)
+
+
+def _facets():
+    for row in _FACETS:
+        cells = []
+        for tile in row.split():
+            if tile == "0":
+                cells.append("   ")
+                continue
+            if len(tile) == 1:
+                # VTE paints a background in one run. Full block glyphs
+                # leave fine seams between cells at fractional scale.
+                cells.append(f"\033[48;2;{_FACES[int(tile)]}m   \033[0m")
+                continue
+            above, below = int(tile[0]), int(tile[2])
+            # Reverse video paints an opaque default colour on translucent
+            # VTE windows. Draw the coloured half as ink instead. The upper
+            # triangles are 22 code points after the lower triangles.
+            offset = 0 if below else 22
+            glyph = "".join(chr(n + offset) for n in _SLOPES[tile[1]])
+            if above and below:
+                ink = f"48;2;{_FACES[above]};38;2;{_FACES[below]}"
+            else:
+                ink = f"49;38;2;{_FACES[below or above]}"
+            cells.append(f"\033[{ink}m{glyph}\033[0m")
+        yield "".join(cells)
+
+
+def render(value, color=True, width=80, *, truecolor=False, height=24):
     width = max(1, width - 1)
+    rich = color and truecolor
+    small = width < 70 or height < 20
+    mark = SMALL if small else MARK
+    if rich:
+        # Black Box can start the PTY at 80x24 before applying its saved
+        # geometry. Keep one compact width across first launch and later tabs.
+        size = 3 * len(_FACETS[0].split())
+        left = list(_facets())
+    else:
+        size = max(map(len, mark))
+        def facet(match):
+            tone = {"#": 255, "+": 152, ":": 109, "=": 67}.get(match[0][0], 146)
+            return f"\033[38;5;{tone}m{match[0]}\033[0m"
+        left = [re.sub(r"#+|\++|:+|=+|[.']+", facet, s.ljust(size))
+                if color else s.ljust(size) for s in mark]
 
-    def paint(text, tone):
-        return f"\033[38;5;{tone}m{text}\033[0m" if color and text else text
-
-    def facet(match):
-        return paint(match[0], {"#": 255, "+": 152, ":": 110, "=": 67}.get(match[0][0], 146))
-
-    mark = MARK if width >= 70 else SMALL
-    size = max(map(len, mark))
     side = width >= size + 38
     available = width - size - 5 if side else width
     rows = []
+
+    def paint(text, tone=252, bold=False):
+        if not color or not text:
+            return text
+        style = "1;" if bold else ""
+        return f"\033[{style}38;5;{tone}m{text}\033[0m"
 
     def line(text, tone=252):
         # Wrap rather than truncate a warning or a version on small terminals.
@@ -172,41 +235,57 @@ def render(value, color=True, width=80):
             text = text[cut:].lstrip()
         rows.append(paint(text, tone))
 
-    line("MANTIS SYSTEM", 110)
-    line("GREYWARD  " + _release(), 255)
-    line("Fedora Linux " + _fedora(), 250)
+    def pair(label, text, tone=253, key=248, align=17):
+        if align + len(text) <= available:
+            rows.append(paint(f"{label:<{align}}", key) + paint(text, tone))
+        elif len(label) + len(text) + 2 <= available:
+            rows.append(paint(label + "  ", key) + paint(text, tone))
+        else:
+            line(label, key)
+            line(text, tone)
+
+    version, fedora = _release(), "Fedora Linux " + _fedora()
+    if 10 + len(version) <= available:
+        rows.append(paint("GREYWARD", 255, True) + paint("  " + version, 152))
+    else:
+        line("GREYWARD  " + version, 255)
+    if 18 + len(fedora) <= available:
+        rows.append(paint("MANTIS SYSTEM", 250) + paint("  /  ", 244) + paint(fedora, 250))
+    else:
+        line("MANTIS SYSTEM", 250)
+        line(fedora, 250)
     line("")
     for label, status in _security(value):
-        tone = 209 if status in {"Threat", "Blocked"} else (
-            222 if status in {"Review needed", "Stale", "Degraded", "Outdated"} else
-            115 if status in {"Protected", "Secure"} else 252)
-        if available >= 32:
-            rows.append(paint(f"{label:<17}", 249) + paint(status, tone))
-        elif len(label) + len(status) + 2 <= available:
-            line(f"{label}  {status}", tone)
+        if status in {"Threat", "Blocked"}:
+            tone = 210
+        elif status in {"Review needed", "Stale", "Degraded", "Outdated", "Unavailable"}:
+            tone = 222
+        elif status in {"Protected", "Secure"}:
+            tone = 115
         else:
-            line(label, 249)
-            line(status, tone)
-    if available >= 32 and mark is MARK:
+            tone = 253
+        pair(label, status, tone, 253 if label == "Security Center" else 249)
+
+    if available >= 32 and (not small or (side and height >= 16)):
         line("")
         kernel = re.sub(r"[^a-zA-Z0-9._+-]", "", platform.release())
-        line("Kernel " + kernel, 246)
-        line(_runtime(), 246)
         host = re.sub(r"[^a-zA-Z0-9._-]", "", platform.node())
         shell = re.sub(r"[^a-zA-Z0-9._-]", "", Path(os.environ.get("SHELL", "zsh")).name)
-        line(f"{shell} on {host}", 246)
-
-    def draw(s):
-        return re.sub(r"#+|\++|:+|=+|[.']+", facet, s) if color else s
-
+        pair("Kernel", kernel, 250, align=10)
+        pair("Session", f"{shell} on {host}", 250, align=10)
+        runtime = _runtime()
+        if runtime:
+            pair("Uptime", runtime, 250, align=10)
     if side:
-        gap = max(0, (len(mark) - len(rows)) // 2)
+        gap = max(0, (len(left) - len(rows)) // 2)
+        if rich and len(left) < len(rows):
+            left[:0] = [" " * size] * ((len(rows) - len(left)) // 2)
         return "\n".join(
-            ("  " + draw(left.ljust(size)) + "   " + right).rstrip()
-            for left, right in zip_longest(mark, [""] * gap + rows, fillvalue="")
+            ("  " + logo + "   " + right).rstrip()
+            for logo, right in zip_longest(left, [""] * gap + rows, fillvalue=" " * size)
         )
-    if width >= size:
-        rows = [draw(s) for s in mark] + [""] + rows
+    if width >= size and (not rich or height >= len(left) + len(rows) + 4):
+        rows = [logo.rstrip() for logo in left] + [""] + rows
     return "\n".join(rows)
 
 
@@ -214,7 +293,16 @@ def main():
     if not sys.stdout.isatty():
         return
     color = os.environ.get("TERM") != "dumb" and "NO_COLOR" not in os.environ
-    print(render(_summary(), color=color, width=shutil.get_terminal_size().columns))
+    vte = os.environ.get("VTE_VERSION", "")
+    rich = (bool(re.fullmatch(r"[0-9]{4,6}", vte)) and int(vte) >= 8400
+            and os.environ.get("COLORTERM") in {"truecolor", "24bit"}
+            and sys.stdout.encoding.lower() in {"utf8", "utf-8"})
+    width, height = shutil.get_terminal_size()
+    if height >= 22:
+        print()
+    print(render(_summary(), color=color, width=width, height=height, truecolor=rich))
+    if height >= 21:
+        print()
 
 
 if __name__ == "__main__":

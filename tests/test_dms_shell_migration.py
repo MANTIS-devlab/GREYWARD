@@ -75,7 +75,21 @@ class DmsShellMigrationTests(unittest.TestCase):
     def test_protected_layout_upgrade_never_replaces_local_commands(self):
         factory = (ROOT / 'environment/session/labwc/rc.xml').read_text()
         current = factory.replace('/usr/local/bin/greyward-session-lock', '/usr/bin/greyward-guard lock')
-        release50 = current.replace('-u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_CACHE_HOME -u XDG_DATA_DIRS ', '')
+        self.assertIn('<regions dropIndicator="no">', current)
+        visible = current.replace('dropIndicator="no"', 'dropIndicator="yes"')
+        self.assertEqual(migration.decoration_update(visible.encode(), factory.encode()), current.encode())
+        self.assertIsNone(migration.decoration_update(current.encode(), factory.encode()))
+        # Reconstruct the previous signed layout without the new drop regions or keys.
+        start = current.index('  <regions dropIndicator=')
+        end = current.index('  </regions>\n', start) + len('  </regions>\n')
+        prior = current[:start] + current[end:]
+        start = prior.index('    <keybind key="W-Left">')
+        prior = prior[:start] + prior[prior.index('  </keyboard>', start):]
+        update = migration.decoration_update
+        self.assertEqual(update(prior.encode(), factory.encode()), current.encode())
+        self.assertEqual(update(current.encode(), prior.encode()), prior.encode())
+        self.assertIsNone(update(prior.encode(), factory.replace('W-C-2', 'W-C-8').encode()))
+        release50 = prior.replace('-u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_CACHE_HOME -u XDG_DATA_DIRS ', '')
         self.assertNotEqual(release50, current)
         self.assertEqual(migration.decoration_update(release50.encode(), factory.encode()), current.encode())
         start = release50.index('    <!-- The protected launcher')
@@ -108,11 +122,67 @@ class DmsShellMigrationTests(unittest.TestCase):
 
     def test_session_only_refresh_keeps_every_other_protected_digest(self):
         desktop={'schema':'greyward.protected-desktop/v1','files':{'verify.py':'a'*64,'session.py':'b'*64,'bin/labwc':'c'*64}}
-        updated=migration.update_verifier_manifest(desktop,b'fixed guardian',session_only=True)
+        updated=migration.update_fixed_manifest(desktop, {'session.py': b'fixed guardian'})
         self.assertEqual(updated['files']['session.py'],sha(b'fixed guardian'))
         self.assertEqual(updated['files']['verify.py'],'a'*64)
         self.assertEqual(updated['files']['bin/labwc'],'c'*64)
         self.assertEqual(desktop['files']['session.py'],'b'*64)
+
+    @unittest.skipUnless(hasattr(os, 'fork') and os.geteuid() == 0, 'isolated root required')
+    def test_theme_rpm_hardlinks_are_exact_and_do_not_weaken_executable_checks(self):
+        with tempfile.TemporaryDirectory(dir='/root') as path:
+            factory = Path(path) / 'Greyward'
+            factory.mkdir()
+            theme = factory / 'themerc'
+            theme.write_bytes(b'graphite')
+            os.link(theme, factory.parent / 'themerc')
+            with patch.object(migration, 'THEME_FACTORY', factory):
+                self.assertEqual(migration.packaged_decoration('themerc'), b'graphite')
+                with self.assertRaises(RuntimeError):
+                    migration.trusted_file(theme)
+                os.link(theme, factory / 'other')
+                with self.assertRaises(RuntimeError):
+                    migration.packaged_decoration('themerc')
+                (factory.parent / 'themerc').unlink()
+                with self.assertRaises((OSError, RuntimeError)):
+                    migration.packaged_decoration('themerc')
+
+    def test_graphite_accepts_only_complete_pinned_decorations(self):
+        theme = ROOT / 'environment/session/labwc/Greyward'
+        files = {f.name: f.read_bytes().replace(b'\r\n', b'\n') for f in theme.iterdir()}
+        manifest = {'files': {migration.THEME_ROOT + name: sha(data) for name, data in files.items()}}
+        with patch.object(migration, 'THEME_FACTORY', theme), \
+                patch.object(migration, 'packaged_decoration', side_effect=files.__getitem__):
+            self.assertEqual(migration.theme_inputs(manifest), {})
+            original = files['themerc']
+            files['themerc'] += b'\n# unreviewed'
+            with self.assertRaisesRegex(RuntimeError, 'packaged decoration revision'):
+                migration.theme_inputs(manifest)
+            files['themerc'] = original
+            manifest['files'][migration.THEME_ROOT + 'themerc'] = sha(b'personal')
+            with self.assertRaisesRegex(RuntimeError, 'Preserve the existing theme'):
+                migration.theme_inputs(manifest)
+
+    def test_theme_round_trip_preserves_unrelated_inputs(self):
+        def revision(raw):
+            return migration.theme_revision({'themerc': sha(raw)})
+        with tempfile.TemporaryDirectory() as path:
+            factory = Path(path)
+            source = factory / 'themerc'
+            key = migration.THEME_ROOT + 'themerc'
+            manifest = {'files': {'bin/labwc': sha(b'protected'), key: sha(b'A')}}
+            with patch.object(migration, 'THEME_FACTORY', factory), \
+                    patch.object(migration, 'packaged_decoration', side_effect=lambda name: (factory / name).read_bytes()), \
+                    patch.object(migration, 'THEME_REVISIONS', {revision(b'A'), revision(b'B')}):
+                for value in (b'B', b'A'):
+                    source.write_bytes(value)
+                    self.assertEqual(migration.theme_inputs(manifest), {key: value})
+                    manifest['files'][key] = sha(value)
+                    self.assertEqual(migration.theme_inputs(manifest), {})
+                (factory / 'extra').touch()
+                with self.assertRaisesRegex(RuntimeError, 'Unexpected packaged'):
+                    migration.theme_inputs(manifest)
+
 
     def test_only_fully_vanished_closing_session_is_ignored(self):
         values={'State':'closing','Active':'no','Scope':'session-49.scope','User':'1000','Leader':'123'}
@@ -260,7 +330,9 @@ class DmsShellMigrationTests(unittest.TestCase):
             'files': {'verify.py': 'a' * 64, 'bin/labwc': 'b' * 64},
         }
 
-        updated = migration.update_verifier_manifest(desktop, b'new verifier')
+        with self.assertRaises(RuntimeError):
+            migration.update_fixed_manifest(desktop, {'new-entry': b'unreviewed'})
+        updated = migration.update_fixed_manifest(desktop, {'verify.py': b'new verifier'})
 
         self.assertEqual(updated['files']['verify.py'], sha(b'new verifier'))
         self.assertEqual(updated['files']['bin/labwc'], 'b' * 64)

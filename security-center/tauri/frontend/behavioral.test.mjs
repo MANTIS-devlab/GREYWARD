@@ -51,7 +51,7 @@ test('network decisions retain their labels and share one aligned header contrac
  assert.match(css,/grid-template-columns:var\(--activity-columns\)/);
  assert.match(ui.badge({classification:'NORMAL',score:10}),/Low concern/);
  assert.match(ui.badge({classification:'NORMAL',score:0}),/Nothing suspicious/);
- assert.match(ui.badge({classification:'SUSPICIOUS',score:40}),/Review/);
+ assert.match(ui.badge({classification:'SUSPICIOUS',score:40}),/Moderate/);
 });
 
 test('clear assessments use plain language while unassessed rows never get a reassuring zero',()=>{

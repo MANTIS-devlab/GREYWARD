@@ -1,16 +1,22 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 128 128">
-  <title>GREYWARD Screenshot</title>
+  <title>GREYWARD Screenshot Editor</title>
   <defs>
-    <linearGradient id="silver" x2="0" y2="1"><stop offset="0" stop-color="#f8fafb"/><stop offset="0.5" stop-color="#c1cdd4"/><stop offset="1" stop-color="#8799a6"/></linearGradient>
-    <linearGradient id="foil" x2="1" y2="0"><stop offset="0" stop-color="#778a9a"/><stop offset="0.25" stop-color="#d7dfe3"/><stop offset="0.5" stop-color="#f7f8f8"/><stop offset="0.75" stop-color="#adbcc5"/><stop offset="1" stop-color="#748795"/></linearGradient>
-    <linearGradient id="pencil" x2="1" y2="0"><stop offset="0" stop-color="#a27444"/><stop offset="0.333" stop-color="#efc58a"/><stop offset="0.667" stop-color="#d2a162"/><stop offset="1" stop-color="#a37446"/></linearGradient>
+    <linearGradient id="nickel" x2=".23" y2="1">
+      <stop stop-color="#F1F6F9"/><stop offset="1" stop-color="#8CA5B6"/>
+    </linearGradient>
+    <linearGradient id="ochre" x2="0" y2="1">
+      <stop stop-color="#F6D6A9"/><stop offset=".4" stop-color="#DCA463"/><stop offset="1" stop-color="#995D2C"/>
+    </linearGradient>
   </defs>
-  <path d="M20 14V77Q20 86 29 86H111M9 29H80Q88 29 88 37V113" stroke="#344754" stroke-linecap="round" stroke-width="9" fill="none"/>
-  <path d="M20 13V75Q20 84 29 84H111M9 27H80Q88 27 88 35V111" stroke="url(#silver)" stroke-linecap="round" stroke-width="6" fill="none"/>
-  <g transform="translate(32 98) rotate(45)">
-    <path d="M-11-22V-107Q-11-114-5-114H5Q11-114 11-107V-22L0 2Z" fill="url(#pencil)" stroke="#6c533a" stroke-width="2"/>
-    <path d="M-10-22H10L0 2Z" fill="#ebd5b9"/>
-    <path d="M-5-8H5L0 2Z" fill="#282f35"/>
-    <path d="M-11-98H11" stroke="url(#foil)" stroke-width="8"/>
+  <path d="M8 32H89Q96 32 96 39V120M32 8V89Q32 96 39 96H120" stroke="#192B3B" stroke-width="14" fill="none"/>
+  <path d="M8 30H89Q96 30 96 37V119" stroke="#7691A5" stroke-width="11" fill="none"/>
+  <path d="M31 8V87Q31 95 39 95H120" stroke="url(#nickel)" stroke-width="11" fill="none"/>
+  <g transform="translate(48 78) rotate(-45)">
+    <path d="M-19 0 1-10H87L92-5V5L87 10H1Z" fill="#382719" stroke="#291E19" stroke-width="3"/>
+    <path d="M-19 0 1-10V10Z" fill="#EED7BA"/>
+    <path d="M-19 0-11-4V4Z" fill="#364656"/>
+    <path d="M0-10H75V10H0L4 0Z" fill="url(#ochre)"/>
+    <path d="M75-10H87L92-5V5L87 10H75Z" fill="url(#nickel)"/>
+    <path d="M74-10V10" stroke="#353A3E" stroke-width="3"/>
   </g>
 </svg>

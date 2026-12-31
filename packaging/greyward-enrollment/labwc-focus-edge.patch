@@ -1,0 +1,183 @@
+--- a/include/theme.h
++++ b/include/theme.h
+@@ -60,6 +60,8 @@
+
+ struct theme {
+ 	int border_width;
++	float focus_edge_color[4];
++	struct lab_data_buffer *focus_edge;
+
+ 	/*
+ 	 * the space between title bar border and
+--- a/include/view.h
++++ b/include/view.h
+@@ -248,6 +248,7 @@
+ 	struct wl_event_source *pending_configure_timeout;
+
+ 	struct ssd *ssd;
++	struct wlr_scene_buffer *focus_edge; /* child of scene_tree, never input */
+ 	struct resize_indicator {
+ 		int width, height;
+ 		struct wlr_scene_tree *tree;
+--- a/src/theme.c
++++ b/src/theme.c
+@@ -532,6 +532,7 @@
+ theme_builtin(struct theme *theme)
+ {
+ 	theme->border_width = 1;
++	zero_array(theme->focus_edge_color);
+ 	theme->window_titlebar_padding_height = 0;
+ 	theme->window_titlebar_padding_width = 0;
+
+@@ -724,6 +725,9 @@
+ 		wlr_log(WLR_INFO, "padding.height is no longer supported");
+ 	}
+
++	if (!strcasecmp(key, "window.active.edge.color")) {
++		parse_color(value, theme->focus_edge_color);
++	}
+ 	if (match_glob(key, "window.active.border.color")) {
+ 		parse_color(value, theme->window[SSD_ACTIVE].border_color);
+ 	}
+@@ -1434,6 +1438,32 @@
+ 	return fill;
+ }
+
++/* One shared texture per theme. The feather ends before the corner arcs.
++ * Reuse the compositor's premultiplied colours and shadow sampling model. */
++static void
++create_focus_edge(struct theme *theme)
++{
++	const float *ink = theme->focus_edge_color;
++	if (ink[3] <= 0.0f) {
++		return;
++	}
++	struct lab_data_buffer *edge = buffer_create_cairo(256, 1, 1);
++	if (!edge) {
++		return;
++	}
++	cairo_pattern_t *p = cairo_pattern_create_linear(0, 0, 256, 0);
++	cairo_pattern_add_color_stop_rgba(p, 0, 0, 0, 0, 0);
++	add_color_stop_rgba_premult(p, 0.045f, ink);
++	add_color_stop_rgba_premult(p, 0.955f, ink);
++	cairo_pattern_add_color_stop_rgba(p, 1, 0, 0, 0, 0);
++	cairo_t *cr = cairo_create(edge->surface);
++	cairo_set_source(cr, p);
++	cairo_paint(cr);
++	cairo_destroy(cr);
++	cairo_pattern_destroy(p);
++	theme->focus_edge = edge;
++}
++
+ static void
+ create_backgrounds(struct theme *theme)
+ {
+@@ -1876,6 +1906,7 @@
+
+ 	post_processing(theme);
+ 	create_backgrounds(theme);
++	create_focus_edge(theme);
+ 	create_corners(theme);
+ 	load_buttons(theme);
+ 	create_shadows(theme);
+@@ -1890,6 +1921,7 @@
+ void
+ theme_finish(struct theme *theme)
+ {
++	zdrop(&theme->focus_edge);
+ 	for (enum lab_node_type type = LAB_NODE_BUTTON_FIRST;
+ 			type <= LAB_NODE_BUTTON_LAST; type++) {
+ 		for (uint8_t state_set = LAB_BS_DEFAULT;
+--- a/src/view.c
++++ b/src/view.c
+@@ -463,11 +463,58 @@
+ 	return false;
+ }
+
++/* This is paint on the normal toplevel, never a layer or an input surface.
++ * It inherits view clipping, stacking, visibility and destruction. */
++static bool
++focus_edge_passthrough(struct wlr_scene_buffer *buffer, double *sx, double *sy)
++{
++	return false;
++}
++
++static void
++position_focus_edge(struct view *view)
++{
++	struct wlr_scene_buffer *edge = view->focus_edge;
++	if (!edge) {
++		return;
++	}
++	struct border margin = ssd_get_margin(view->ssd);
++	int inset = view_is_floating(view) ? rc.corner_radius : 0;
++	int width = view->current.width - 2 * inset;
++	bool visible = !view->fullscreen && width > 0 && view->current.height > 0;
++	wlr_scene_node_set_enabled(&edge->node, visible);
++	if (visible) {
++		wlr_scene_buffer_set_dest_size(edge, width, 1);
++		wlr_scene_node_set_position(&edge->node, inset, -margin.top);
++	}
++}
++
++static void
++set_focus_edge(struct view *view, bool activated)
++{
++	if (view->focus_edge) {
++		wlr_scene_node_destroy(&view->focus_edge->node);
++		view->focus_edge = NULL;
++	}
++	if (!activated || !view->scene_tree || !rc.theme->focus_edge) {
++		return;
++	}
++	struct wlr_scene_buffer *edge = wlr_scene_buffer_create(
++		view->scene_tree, &rc.theme->focus_edge->base);
++	if (edge) {
++		edge->point_accepts_input = focus_edge_passthrough;
++		edge->filter_mode = WLR_SCALE_FILTER_NEAREST;
++		view->focus_edge = edge;
++		position_focus_edge(view);
++	}
++}
++
+ void
+ view_set_activated(struct view *view, bool activated)
+ {
+ 	assert(view);
+ 	ssd_set_active(view->ssd, activated);
++	set_focus_edge(view, activated);
+ 	if (view->impl->set_activated) {
+ 		view->impl->set_activated(view, activated);
+ 	}
+@@ -576,6 +623,7 @@
+ 	}
+ 	view_update_outputs(view);
+ 	ssd_update_geometry(view->ssd);
++	position_focus_edge(view);
+ 	cursor_update_focus();
+ 	if (rc.resize_indicator && server.grabbed_view == view) {
+ 		resize_indicator_update(view);
+@@ -1668,6 +1716,7 @@
+ 	} else {
+ 		undecorate(view);
+ 	}
++	position_focus_edge(view);
+
+ 	if (!view_is_floating(view)) {
+ 		view_apply_special_geometry(view);
+@@ -1707,6 +1756,7 @@
+ 	if (!fullscreen && view->ssd_mode) {
+ 		decorate(view);
+ 	}
++	position_focus_edge(view);
+
+ 	/* Show fullscreen views above top-layer */
+ 	if (view->output) {
+@@ -2352,6 +2402,7 @@
+ 		undecorate(view);
+ 		decorate(view);
+ 	}
++	set_focus_edge(view, view == server.active_view);
+ }
+
+ void

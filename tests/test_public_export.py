@@ -169,10 +169,9 @@ class PublicationBoundaryTests(unittest.TestCase):
             'docs/assets/gen2/network-activity.png',
             'docs/assets/screenshots/0.5.8/greyward-desktop-overview.gif',
             'docs/assets/gen2/greyward.svg',
-            'docs/assets/gen2/network.webp',
+            'docs/assets/gen2/writer-settings.png',
             'docs/assets/gen2/connection.svg',
             'docs/assets/gen2/folder.svg',
-            'docs/assets/gen2/updates-panel-full-2048x1152.webp',
             'docs/assets/screenshots/0.5.8/luks-unlock.gif',
         ]
         self.assertCountEqual(captures, expected)

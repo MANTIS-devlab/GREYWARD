@@ -1,0 +1,259 @@
+--- a/crates/strata-core/src/model/mod.rs
++++ b/crates/strata-core/src/model/mod.rs
+@@ -845,6 +845,7 @@
+     Readable,
+     Denied,
+     GreywardSealed,
++    GreywardOpen,
+ }
+ 
+ #[derive(Clone, Debug, Eq, PartialEq)]
+@@ -903,6 +904,10 @@
+             MetadataValue::Known(FolderAccess::Denied | FolderAccess::GreywardSealed))
+     }
+ 
++    pub fn greyward_open(&self) -> bool {
++        self.kind == EntryKind::Directory && self.listable == MetadataValue::Known(FolderAccess::GreywardOpen)
++    }
++
+     pub fn greyward_sealed(&self) -> bool {
+         self.is_directory() && self.listable == MetadataValue::Known(FolderAccess::GreywardSealed)
+     }
+--- a/crates/strata-fs/src/adapters/local_files.rs
++++ b/crates/strata-fs/src/adapters/local_files.rs
+@@ -437,6 +437,43 @@
+     }
+ }
+ 
++// A completed release removes the broker row. Remember only an anonymous
++// display hint for an observed seal, never a path, permission or lock claim.
++// Only consult it for a readable directory. A recreated directory has a new
++// birth time, and clearing the cache simply restores ordinary folder artwork.
++fn folder_art(path: &Path, sealed: bool) -> bool {
++    use std::os::unix::fs::DirBuilderExt;
++    static HOME: OnceLock<Option<PathBuf>> = OnceLock::new();
++    let Some(home) = HOME.get_or_init(std::env::home_dir) else { return false; };
++    let Ok(relative) = path.strip_prefix(home) else { return false; };
++    // Use the two private shortcuts supported by Security Center. Do not
++    // manufacture this state for a lookalike or a link into another tree.
++    let legacy = relative == Path::new("GREYWARD/Private");
++    let reserved = legacy || relative == Path::new("Protected Folder");
++    if !reserved && (relative.components().count() < 2 || relative.as_os_str().as_encoded_bytes().starts_with(b".")) {
++        return false;
++    }
++    let dir = glib::user_cache_dir().join("greyward/folder-icons-v1");
++    if !reserved && !sealed && !dir.is_dir() { return false; }
++    let Ok(md) = fs::symlink_metadata(path) else { return false; };
++    if !md.is_dir() || md.uid() != rustix::process::geteuid().as_raw() { return false; }
++    if reserved && md.mode() & 0o7777 == 0o700 {
++        if !legacy || fs::symlink_metadata(home.join("GREYWARD")).is_ok_and(|parent|
++            parent.is_dir() && parent.uid() == md.uid() && parent.dev() == md.dev()
++                && parent.mode() & 0o7777 == 0o700) {
++            return true;
++        }
++    }
++    let Some(stamp) = md.created().ok().and_then(|v| v.duration_since(UNIX_EPOCH).ok()) else { return false; };
++    let marker = dir.join(format!("{}-{}-{}-{}", md.dev(), md.ino(), stamp.as_secs(), stamp.subsec_nanos()));
++    if sealed {
++        // Empty directories only. No user document is opened or modified.
++        let _ = fs::DirBuilder::new().recursive(true).mode(0o700).create(&marker);
++        return false;
++    }
++    fs::symlink_metadata(marker).is_ok_and(|m| m.is_dir())
++}
++
+ /// Like GIO's `access::can-read` and `access::can-execute` together, so ACLs count.
+ fn folder_listable(path: &Path, directory: bool) -> MetadataValue<strata_core::model::FolderAccess> {
+     use rustix::fs::Access;
+@@ -445,7 +482,9 @@
+         return MetadataValue::Unavailable;
+     }
+     match rustix::fs::access(path, Access::READ_OK | Access::EXEC_OK) {
+-        Ok(()) => MetadataValue::Known(FolderAccess::Readable),
++        Ok(()) => MetadataValue::Known(if folder_art(path, false) {
++            FolderAccess::GreywardOpen
++        } else { FolderAccess::Readable }),
+         Err(rustix::io::Errno::ACCESS | rustix::io::Errno::PERM) => {
+             // Metadata worker only. Never follow a link, query the broker while listing,
+             // or treat a locally observed label as permission to unlock.
+@@ -453,7 +492,10 @@
+             let sealed = rustix::fs::lgetxattr(path, "security.selinux", &mut context[..])
+                 .is_ok_and(|n| context[..n].strip_suffix(&[0]).unwrap_or(&context[..n])
+                     == b"system_u:object_r:greyward_sealed_folder_t:s0");
+-            MetadataValue::Known(if sealed { FolderAccess::GreywardSealed } else { FolderAccess::Denied })
++            MetadataValue::Known(if sealed {
++                folder_art(path, true);
++                FolderAccess::GreywardSealed
++            } else { FolderAccess::Denied })
+         }
+         Err(_) => MetadataValue::Unavailable,
+     }
+--- a/crates/strata-app/src/entry_icon/mod.rs
++++ b/crates/strata-app/src/entry_icon/mod.rs
+@@ -313,6 +313,9 @@
+     if entry.greyward_sealed() {
+         return "strata-folder-protected";
+     }
++    if entry.greyward_open() {
++        return "strata-folder-unlocked";
++    }
+     if entry.is_locked_folder() {
+         return FOLDER_LOCK;
+     }
+--- a/crates/strata-app/src/listing.rs
++++ b/crates/strata-app/src/listing.rs
+@@ -62,13 +62,14 @@
+     LockedFolder,
+     LockedFolderLink,
+     ProtectedFolder,
++    ReleasedFolder,
+     Application,
+     Shortcut,
+ }
+ 
+ impl Described {
+     /// The catalog's English for each, in the order they are declared.
+-    const WORDS: [&'static str; 11] = [
++    const WORDS: [&'static str; 12] = [
+         "Folder",
+         "Folder link",
+         "File",
+@@ -78,6 +79,7 @@
+         "Folder that requires administrator access",
+         "Folder link that requires administrator access",
+         "Protected folder · Locked",
++        "Unlocked folder",
+         "Application shortcut",
+         "Launcher file · Check before running",
+     ];
+@@ -117,6 +119,9 @@
+     if entry.greyward_sealed() {
+         return (kind, Described::ProtectedFolder);
+     }
++    if entry.greyward_open() {
++        return (kind, Described::ReleasedFolder);
++    }
+     match entry.is_locked_folder() {
+         true => (kind, described.locked()),
+         false => (kind, described),
+@@ -129,12 +134,13 @@
+     ListEntry::new(id, entry.display_name.clone(), kinds(entry).0, icon)
+ }
+ 
+-pub(crate) struct Words([String; 11]);
++pub(crate) struct Words([String; 12]);
+ 
+ impl Words {
+     pub(crate) fn translated() -> Self {
+         let mut words = Described::WORDS.map(tr);
+         if &*rust_i18n::locale() == "fr" {
++            words[Described::ReleasedFolder as usize] = "Dossier déverrouillé".to_owned();
+             words[Described::ProtectedFolder as usize] = "Dossier protégé · Verrouillé".to_owned();
+             words[Described::Application as usize] = "Raccourci d’application".to_owned();
+             words[Described::Shortcut as usize] = "Lanceur · Vérifier avant exécution".to_owned();
+@@ -290,6 +296,7 @@
+         let french = &*rust_i18n::locale() == "fr";
+         match self.described {
+             Described::LockedFolder | Described::LockedFolderLink => Some(if french { "Accès refusé" } else { "Access denied" }),
++            Described::ReleasedFolder => Some(if french { "Déverrouillé" } else { "Unlocked" }),
+             Described::ProtectedFolder => Some(if french { "Verrouillé" } else { "Locked" }),
+             Described::Shortcut => Some(if french { "Lanceur .desktop" } else { "Launcher file" }),
+             Described::Application => Some("Application"),
+@@ -1018,7 +1025,18 @@
+             .as_ref()
+             .filter(|pending| pending.id == row.id)
+             .map(|pending| pending.name.as_ref());
+-        let (color, glyph) = self.worn.get(row.id).unwrap_or((None, None));
++        // A saved glyph, tint or thumbnail can hide the entire access indicator.
++        // Resolve precedence on every row projection, leaving preferences intact.
++        let access_icon = matches!(
++            row.described,
++            Described::ProtectedFolder | Described::ReleasedFolder
++                | Described::LockedFolder | Described::LockedFolderLink
++        );
++        let (color, glyph) = if access_icon {
++            (None, None)
++        } else {
++            self.worn.get(row.id).unwrap_or((None, None))
++        };
+         let has_glyph = glyph.is_some();
+         // Preserve the actual filename for keyboard actions, rename and transfers.
+         // An optimistic rename never inherits an older shortcut's identity.
+@@ -1029,7 +1047,7 @@
+             .maybe_color(color)
+             .maybe_glyph(glyph);
+         entry.application_icon = shortcut.map(|s| s.icon.as_str());
+-        let allow_thumbnail = shortcut.is_none() && !has_glyph && (!row.rendered_model || self.worn.stl_thumbnails());
++        let allow_thumbnail = !access_icon && shortcut.is_none() && !has_glyph && (!row.rendered_model || self.worn.stl_thumbnails());
+         match row.thumbnail.filter(|_| allow_thumbnail) {
+             Some(key) => entry.thumbnail(key),
+             None => entry,
+--- a/crates/strata-kit/src/icons.rs
++++ b/crates/strata-kit/src/icons.rs
+@@ -162,6 +162,7 @@
+     /// The symlink badge on an entry.
+     Symlink = "symlink" => line!(r#"<path d="M4 12.5V9.5a3 3 0 0 1 3-3h5.5"/><path d="M10 4l2.5 2.5L10 9"/>"#),
+     Lock = "lock" => kit!(LOCK),
++    LockProtectedFolder = "lock_protected_folder" => kit!(FOLDER),
+     UnlockProtectedFolder = "unlock_protected_folder" => kit!(FOLDER),
+     /// An archive: zip, tar and the like (C14b archive preview).
+     Archive = "archive" => line!(r#"<rect x="2.5" y="3" width="11" height="3" rx="0.5"/><path d="M3.5 6v7h9V6M6.5 8.5h3"/>"#),
+--- a/crates/strata-kit/src/icons/lucide/semantic.rs
++++ b/crates/strata-kit/src/icons/lucide/semantic.rs
+@@ -16,6 +16,7 @@
+         IconName::FileImage => i::STRATA_IMAGE,
+         IconName::Symlink => i::STRATA_KIT_ARROW_UP_RIGHT,
+         IconName::Lock => i::STRATA_LOCK,
++        IconName::LockProtectedFolder => i::STRATA_FOLDER_PROTECTED,
+         IconName::UnlockProtectedFolder => i::STRATA_FOLDER_UNLOCKED,
+         IconName::Archive => i::STRATA_FILE_ARCHIVE,
+         IconName::Unlock => i::STRATA_LOCK_OPEN,
+--- a/crates/strata-app/src/menus.rs
++++ b/crates/strata-app/src/menus.rs
+@@ -1195,7 +1195,7 @@
+             && target.folder.is_some_and(|p| p.native_path().is_some())
+             && lock::candidate(entry).is_some()
+         {
+-            actions.items.push(Item::new(lock::ACTION, lock::title()).icon(IconName::Lock));
++            actions.items.push(Item::new(lock::ACTION, lock::title()).icon(IconName::LockProtectedFolder));
+         }
+     }
+     if can_restore(target.entries) || target.restorable_leftover {
+--- a/crates/strata-app/src/open_failed/greyward/lock.rs
++++ b/crates/strata-app/src/open_failed/greyward/lock.rs
+@@ -142,7 +142,7 @@
+                 label("Close any open files first. Apps will lose access until you unlock this folder. Double-click it to unlock.",
+                       "Fermez d’abord les fichiers ouverts. Les applications perdront leur accès. Double-cliquez sur le dossier pour le déverrouiller."))
+                 .for_tab(selection.tab)
+-                .offering(Offer::new(label("Lock", "Verrouiller"), IconName::Lock,
++                .offering(Offer::new(label("Lock", "Verrouiller"), IconName::LockProtectedFolder,
+                     move |app| confirm(app, &selection, &review)).explicit_choice());
+             error_dialog::show(app, prompt);
+             true
+--- a/crates/strata-components/src/thumbnails/part.rs
++++ b/crates/strata-components/src/thumbnails/part.rs
+@@ -694,11 +694,22 @@
+         Some(EntryGlyph::Icon(custom)) => custom,
+         _ => entry.icon,
+     };
++    // These are finished, size-specific drawings. Applying the grid's
++    // normal line-icon compensation again would halve the shackle width.
++    let folder_art = match catalog_name {
++        "strata-folder-protected" if points <= 16.0 => Some("strata-folder-protected-tiny"),
++        "strata-folder-unlocked" if points <= 16.0 => Some("strata-folder-unlocked-tiny"),
++        "strata-folder-protected" if points <= 32.0 => Some("strata-folder-protected-small"),
++        "strata-folder-unlocked" if points <= 32.0 => Some("strata-folder-unlocked-small"),
++        "strata-folder-protected" | "strata-folder-unlocked" => Some(catalog_name),
++        _ => None,
++    };
+     let art = look
+-        .icon_named(catalog_name)
++        .icon_named(folder_art.unwrap_or(catalog_name))
+         .unwrap_or_else(|| look.icon(fallback));
++    let weight = if folder_art.is_some() { 1.0 } else { stroke_scale(art, points, context) };
+     icon(art, points)
+-        .icon_stroke_scale(stroke_scale(art, points, context))
++        .icon_stroke_scale(weight)
+         .key(GLYPH)
+         .color(entry.color.unwrap_or(default_color))
+         .a11y_hidden()

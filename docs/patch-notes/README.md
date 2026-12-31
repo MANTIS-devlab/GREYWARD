@@ -1,10 +1,11 @@
 # GREYWARD releases
 
-[Release status](../STATUS.md) · [Download Cicada](https://drive.proton.me/urls/VTQMS62K7G#uAR0SyiJuZwe) · [Legacy downloads](../../README.md#legacy-downloads) · [Installer sources](../architecture/ISO_CREATION.md)
+[Release status](../STATUS.md) · [Installer folder](https://drive.proton.me/urls/VTQMS62K7G#uAR0SyiJuZwe) · [Legacy downloads](../../README.md#legacy-downloads) · [Installer sources](../architecture/ISO_CREATION.md)
 
 | Track | Release notes |
 | --- | --- |
-| Current source and download | [0.6.3 Cicada](0.6.3-cicada.md) · [Package changes since 0.6.2 R2](0.6.3-cicada-changes.tsv) |
+| Current prerelease | [0.7.0 Auberon](0.7.0-auberon.md) · [Package changes since 0.6.6 r3](0.7.0-auberon-changes.tsv) · [Managed differences](0.7.0-auberon-managed.tsv) |
+| Cicada archive | [0.6.3 Cicada](0.6.3-cicada.md) · [Package changes since 0.6.2 R2](0.6.3-cicada-changes.tsv) |
 | Earlier Cicada releases | [0.6.2](0.6.2-cicada.md) · [0.6.0](0.6.0-cicada.md) · [Package changes since Sophon](0.6.0-cicada-changes.tsv) |
 | Legacy download | [0.5.8 Sophon](0.5.8-sophon.md) |
 | Earlier Sophon builds | [0.5.7](0.5.7-sophon.md) · [0.5.6](0.5.6-sophon.md) · [0.5.5](0.5.5-sophon.md) · [0.5.4](0.5.4-sophon.md) · [0.5.3](0.5.3-sophon.md) · [0.5.2](0.5.2-sophon.md) · [0.5.1](0.5.1-sophon.md) |

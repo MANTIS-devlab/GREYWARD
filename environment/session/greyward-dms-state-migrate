@@ -17,7 +17,7 @@ def release_line(release):
     Actual CLI entrypoints still verify the selected root-owned RPM receipt.
     A new upstream version needs its own explicit layout review.
     """
-    if isinstance(release, str) and re.fullmatch(r'v2\.2\.1-[1-9][0-9]*', release):
+    if isinstance(release, str) and re.fullmatch(r'v2\.2\.[12]-[1-9][0-9]*', release):
         return '2.2'
     if isinstance(release,str) and re.fullmatch(r'v2\.0\.0-[1-9][0-9]*',release):
         return '2.0'
@@ -257,8 +257,9 @@ def migrate(config, state, cache, system_plugins, release, default_monitors=None
         enabled = plugins.get('greywardSecure', {}).get('enabled', True) is True
         if line == '2.2':
             plugins.setdefault('greywardSecure', {'enabled': True})
-            for name in ('greywardSoftware', 'greywardPublicIp', 'greywardNetworkTraffic'):
+            for name in ('greywardSoftware', 'greywardPublicIp'):
                 plugins.setdefault(name, {'enabled': True})
+            plugins.setdefault('greywardNetworkTraffic', {'enabled': False})
         for name in ('greywardProtection', 'greywardNetwork', 'greywardUpdates'):
             plugins.setdefault(name, {'enabled': enabled})
         atomic_json(plugin_settings, plugins)
@@ -288,7 +289,7 @@ def migrate(config, state, cache, system_plugins, release, default_monitors=None
     session_file = state / 'session.json'
     if not session_file.exists():
         state.mkdir(parents=True, exist_ok=True, mode=0o700)
-        wallpaper = settings.get('wallpaperPath', '/usr/share/backgrounds/greyward/greyward-wallpaper-black-art-4k.jpg')
+        wallpaper = settings.get('wallpaperPath', '/usr/share/backgrounds/greyward/greyward-wallpaper-2109-4k.jpg')
         if not isinstance(wallpaper, str):
             raise ValueError('Malformed legacy wallpaper preference')
         with session_file.open('x') as stream:

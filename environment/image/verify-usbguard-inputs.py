@@ -169,12 +169,22 @@ def verify(repo, package, kind, read=rpm_file, manifest=None):
             raise ValueError(str(error)) from error
         if hashlib.sha256(read(package, '/usr/libexec/greyward-protected-labwc')).hexdigest() != digest:
             raise ValueError('Protected compositor binary differs from enrollment receipt')
-        source = repo / 'security-center/packaging/application-security/desktop/labwc-screenshot.patch'
-        if receipt.get('screenshotPatchSha256') != hashlib.sha256(normalized(source.read_bytes())).hexdigest():
-            raise ValueError('Stale or missing screenshot compositor source receipt')
-        focus = repo / 'security-center/packaging/application-security/desktop/labwc-session-lock-output-focus.patch'
-        if receipt.get('lockFocusPatchSha256') != hashlib.sha256(normalized(focus.read_bytes())).hexdigest():
-            raise ValueError('Stale or missing protected lock focus source receipt')
+        if receipt.get("labwcCommit") == prepare["LABWC_0204"]:
+            # 0.20.4 combines capture and lock focus in the protected patch.
+            for field, part in (("protectedPatchSha256", "protected-020"),
+                                ("zeroOutputsPatchSha256", "zero-outputs"),
+                                ("focusEdgePatchSha256", "focus-edge"),
+                                ("frostPatchSha256", "frost-020")):
+                patch = repo / "packaging/greyward-enrollment" / f"labwc-{part}.patch"
+                if receipt[field] != hashlib.sha256(normalized(patch.read_bytes())).hexdigest():
+                    raise ValueError("Stale protected compositor patch: " + part)
+        else:
+            source = repo / 'security-center/packaging/application-security/desktop/labwc-screenshot.patch'
+            if receipt.get('screenshotPatchSha256') != hashlib.sha256(normalized(source.read_bytes())).hexdigest():
+                raise ValueError('Stale or missing screenshot compositor source receipt')
+            focus = repo / 'security-center/packaging/application-security/desktop/labwc-session-lock-output-focus.patch'
+            if receipt.get('lockFocusPatchSha256') != hashlib.sha256(normalized(focus.read_bytes())).hexdigest():
+                raise ValueError('Stale or missing protected lock focus source receipt')
     if kind == 'application-security':
         release = json.loads((manifest or repo / 'environment/production/dms-release.json').read_text())['releaseId']
         settings = json.loads((repo / 'environment/session/dankmaterialshell/settings.json').read_text())

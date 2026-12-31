@@ -43,24 +43,21 @@
 
 /* Obsidian field, graphite navigation, one illuminated silver working plane. */
 body { background: var(--canvas); }
-/* Paint the rail once, outside the scrolling viewport clipped below the title bar. */
+/* A single backing plane keeps the working surface opaque. Only the rail
+ * lets the compositor's low-frequency wallpaper through. */
 body:has(.security-index)::before {
-  content: "";
-  position: fixed;
-  inset: 0 auto 0 0;
-  width: var(--index-width);
-  box-sizing: border-box;
-  pointer-events: none;
-  background: linear-gradient(165deg, #292b2deb, #17191bf7 68%), url("./assets/greyward-grain.svg");
-  background-size: auto, 160px 160px;
-  border-right: 1px solid var(--line);
-  box-shadow: inset -1px 0 0 #0005;
+  background:
+    linear-gradient(90deg, transparent calc(var(--index-width) - 2px),
+      #e2edf62b calc(var(--index-width) - 2px), #e2edf62b calc(var(--index-width) - 1px),
+      #060a0da8 calc(var(--index-width) - 1px), #060a0da8 var(--index-width), #0e1114 var(--index-width)),
+    linear-gradient(158deg, #5c6976cf, #35404ac2 24%, #212830b7 65%, #20252cc9) top left / var(--index-width) 100% no-repeat,
+    url("./assets/greyward-grain.svg") top left / 160px 160px;
 }
 .context-strip { background: linear-gradient(180deg,#272b2e80,#171b1e80), url("./assets/greyward-grain.svg"); background-size: auto,160px 160px; border-bottom-color: var(--line); box-shadow: inset 0 1px 0 #ffffff05; }
 .nav-item { min-height: 40px; border-radius: 8px; }
 .nav-item.active {
-  background: linear-gradient(115deg, #dce5eb23, #ced9e10c);
-  border-color: #e5ebf01f; box-shadow: inset 0 1px 0 #ffffff06, 0 2px 6px #0001;
+  background: linear-gradient(110deg, #e0efff30, #ccdfec1a);
+  border-color: #e5ebf038; box-shadow: inset 0 1px 0 #ffffff06, 0 2px 6px #0001;
 }
 .nav-item.active .nav-icon { position: relative; color:var(--accent); }
 .nav-item.active .nav-icon::before {

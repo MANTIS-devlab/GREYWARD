@@ -1,9 +1,9 @@
 --- a/crates/strata-fs/src/app/browser/activation.rs
 +++ b/crates/strata-fs/src/app/browser/activation.rs
-@@ -114,6 +114,11 @@
-         let Some(entry) = self.entry_at(depth, position) else {
+@@ -133,6 +133,11 @@
+         if self.reject_if_disconnected(depth, &entry.location) {
              return;
-         };
+         }
 +        // The native in-place route otherwise skips the rejection handler.
 +        if self.greyward_home_folder(&entry) {
 +            self.navigate_validated(entry.location, select_first);
@@ -12,10 +12,10 @@
          if self.open_locked_folder(&entry, select_first) {
              return;
          }
-@@ -155,12 +160,25 @@
+@@ -174,12 +179,25 @@
          location.as_administrator()
      }
-
+ 
 +    fn greyward_home_folder(&self, entry: &FileEntry) -> bool {
 +        !self.is_chooser_mode() && entry.is_directory() &&
 +            entry.location.native_path().is_some_and(|path| {
@@ -42,10 +42,10 @@
 +++ b/crates/strata-app/src/open_failed.rs
 @@ -1,5 +1,6 @@
  // SPDX-License-Identifier: MIT
-
+ 
 +pub(crate) mod greyward;
  mod mounting;
-
+ 
  use gio::prelude::CancellableExt;
 @@ -47,6 +48,7 @@
      by_path: String,
@@ -57,13 +57,13 @@
      pending_credentials: Option<(Location, MountCredentials)>,
 @@ -80,6 +82,7 @@
  }
-
+ 
  struct Rejection {
 +    location: Location,
      opened: Opened,
      generation: u64,
      error: LocationValidationError,
-@@ -378,6 +381,11 @@
+@@ -403,6 +406,11 @@
          return;
      }
      if let Some(admin) = reported {
@@ -75,7 +75,7 @@
          report(app, rejection.opened, &rejection.error, admin);
      }
      if restored && app.browser.active_location().is_none() {
-@@ -398,6 +406,7 @@
+@@ -423,6 +431,7 @@
              from_listing: tr("Unable to open directory"),
              by_path: tr("Unable to open location"),
              reveal_failed: tr("Unable to select file"),
@@ -83,7 +83,7 @@
              administrator: tr("Open as Administrator"),
              connect_failed: tr("Unable to connect"),
              later: setup.later.clone(),
-@@ -429,6 +438,7 @@
+@@ -454,6 +463,7 @@
                  error,
              } => {
                  let rejection = Rejection {
@@ -91,7 +91,7 @@
                      opened: Opened::FromListing {
                          parent_depth: *parent_depth,
                      },
-@@ -443,6 +453,7 @@
+@@ -468,6 +478,7 @@
              }
              BrowserEvent::LocationNavigationRejected { location, error } => {
                  let rejection = Rejection {
@@ -351,7 +351,8 @@
 +}
 --- a/crates/strata-app/src/open_with/launch.rs
 +++ b/crates/strata-app/src/open_with/launch.rs
-@@ -92,4 +92,18 @@
+@@ -163,6 +163,20 @@
+         position,
          context,
      } = request;
 +    // A row can outlive a folder lock. GIO can still select an external
@@ -370,7 +371,8 @@
 +    }
      if let Some(link) = read_web_link(&file).await {
          let result =
-@@ -175,6 +175,11 @@
+             gio::AppInfo::launch_default_for_uri_future(link.address(), Some(&context)).await;
+@@ -247,6 +261,11 @@
          location = %location.diagnostic_path(),
          "file open location"
      );
@@ -384,9 +386,9 @@
      {
 --- a/crates/strata-core/src/model/mod.rs
 +++ b/crates/strata-core/src/model/mod.rs
-@@ -779,6 +779,13 @@
+@@ -841,6 +841,13 @@
  }
-
+ 
  #[derive(Clone, Debug, Eq, PartialEq)]
 +pub enum FolderAccess {
 +    Readable,
@@ -398,7 +400,7 @@
  pub struct FileEntry {
      pub location: Location,
      /// Physical source for virtual entries; `location` remains their operational identity.
-@@ -797,7 +804,7 @@
+@@ -859,7 +866,7 @@
      pub child_count: MetadataValue<u64>,
      pub duration_seconds: MetadataValue<u64>,
      /// Whether the user may read and enter this native folder; `Unavailable` for other kinds.
@@ -406,9 +408,9 @@
 +    pub listable: MetadataValue<FolderAccess>,
      pub is_hidden: bool,
  }
-
-@@ -817,7 +824,12 @@
-
+ 
+@@ -879,7 +886,12 @@
+ 
      /// A native folder the user can't read or enter, which only `admin://` opens.
      pub fn is_locked_folder(&self) -> bool {
 -        self.is_directory() && self.listable == MetadataValue::Known(false)
@@ -419,13 +421,13 @@
 +    pub fn greyward_sealed(&self) -> bool {
 +        self.is_directory() && self.listable == MetadataValue::Known(FolderAccess::GreywardSealed)
      }
-
+ 
      pub fn is_file(&self) -> bool {
 --- a/crates/strata-fs/src/adapters/local_files.rs
 +++ b/crates/strata-fs/src/adapters/local_files.rs
-@@ -419,14 +419,23 @@
+@@ -431,14 +431,23 @@
  }
-
+ 
  /// Like GIO's `access::can-read` and `access::can-execute` together, so ACLs count.
 -fn folder_listable(path: &Path, directory: bool) -> MetadataValue<bool> {
 +fn folder_listable(path: &Path, directory: bool) -> MetadataValue<strata_core::model::FolderAccess> {
@@ -452,13 +454,13 @@
  }
 --- a/crates/strata-app/src/listing.rs
 +++ b/crates/strata-app/src/listing.rs
-@@ -57,11 +57,12 @@
+@@ -61,11 +61,12 @@
      Other,
      LockedFolder,
      LockedFolderLink,
 +    ProtectedFolder,
  }
-
+ 
  impl Described {
      /// The catalog's English for each, in the order they are declared.
 -    const WORDS: [&'static str; 8] = [
@@ -466,15 +468,15 @@
          "Folder",
          "Folder link",
          "File",
-@@ -70,6 +71,7 @@
+@@ -74,6 +75,7 @@
          "Other",
          "Folder that requires administrator access",
          "Folder link that requires administrator access",
 +        "Protected folder",
      ];
-
+ 
      /// A folder the user may not enter is described as one.
-@@ -98,17 +100,24 @@
+@@ -102,6 +104,9 @@
          ),
          Kind::Other => (EntryKind::Special, Described::Other),
      };
@@ -484,12 +486,13 @@
      match entry.is_locked_folder() {
          true => (kind, described.locked()),
          false => (kind, described),
-     }
+@@ -114,11 +119,15 @@
+     ListEntry::new(id, entry.display_name.clone(), kinds(entry).0, icon)
  }
-
+ 
 -pub(crate) struct Words([String; 8]);
 +pub(crate) struct Words([String; 9]);
-
+ 
  impl Words {
      pub(crate) fn translated() -> Self {
 -        Self(Described::WORDS.map(tr))
@@ -500,7 +503,7 @@
 +        Self(words)
      }
  }
-
+ 
 --- a/crates/strata-app/src/entry_icon/mod.rs
 +++ b/crates/strata-app/src/entry_icon/mod.rs
 @@ -310,6 +310,9 @@
@@ -515,14 +518,14 @@
      }
 --- a/crates/strata-fs/src/services/file_source.rs
 +++ b/crates/strata-fs/src/services/file_source.rs
-@@ -571,7 +571,7 @@
+@@ -631,7 +631,7 @@
      pub image_dimensions: MetadataValue<(u32, u32)>,
      pub child_count: MetadataValue<u64>,
      pub duration_seconds: MetadataValue<u64>,
 -    pub listable: MetadataValue<bool>,
 +    pub listable: MetadataValue<strata_core::model::FolderAccess>,
  }
-
+ 
  #[derive(Clone, Debug)]
 --- a/crates/strata-app/src/fills.rs
 +++ b/crates/strata-app/src/fills.rs
@@ -533,7 +536,7 @@
 -    listable: MetadataValue<bool>,
 +    listable: MetadataValue<strata_core::model::FolderAccess>,
  }
-
+ 
  impl Known {
 --- a/crates/strata-app/src/fills/tests.rs
 +++ b/crates/strata-app/src/fills/tests.rs
@@ -561,7 +564,7 @@
 +++ b/crates/strata-app/src/listing/tests.rs
 @@ -109,7 +109,7 @@
      c.set_show_hidden(false);
-
+ 
      let locked = FileEntry {
 -        listable: MV::Known(false),
 +        listable: MV::Known(strata_core::model::FolderAccess::Denied),
@@ -570,7 +573,7 @@
      let link = FileEntry {
 --- a/crates/strata-app/src/surface/tests.rs
 +++ b/crates/strata-app/src/surface/tests.rs
-@@ -121,7 +121,7 @@
+@@ -122,7 +122,7 @@
  fn admin_entry(uri: &str, name: &str, kind: EntryKind) -> FileEntry {
      FileEntry {
          kind,
@@ -592,7 +595,7 @@
          recent_unix_seconds: MetadataValue::Unknown,
 --- a/crates/strata-fs/src/app/browser/tests/administrator.rs
 +++ b/crates/strata-fs/src/app/browser/tests/administrator.rs
-@@ -29,11 +29,11 @@
+@@ -30,11 +30,11 @@
          if req.location == loc("/fixture") {
              let rows = vec![
                  FileEntry {
@@ -608,7 +611,7 @@
              ];
 --- a/crates/strata-fs/src/adapters/local_files/tests/metadata_and_details.rs
 +++ b/crates/strata-fs/src/adapters/local_files/tests/metadata_and_details.rs
-@@ -106,7 +106,11 @@
+@@ -142,7 +142,11 @@
          )
      });
      fs::set_permissions(&locked, fs::Permissions::from_mode(0o755))?;
@@ -621,7 +624,7 @@
      let scan_map: HashMap<_, _> = batched_entries(&scanned)
          .into_iter()
          .map(|e| (e.location, e.listable))
-@@ -118,7 +122,7 @@
+@@ -154,7 +158,7 @@
          scan_map[&Location::local(&locked)] == locked_ok
              && fill_map[&Location::local(&locked)].listable == locked_ok
      );
@@ -630,39 +633,12 @@
      assert!(
          fill_map[&Location::local(&file)].size == MetadataValue::Known(7)
              && fill_map[&Location::local(&file)].mode == MetadataValue::Known(0o100640)
---- a/crates/strata-app/src/dnd/icon/tests.rs
-+++ b/crates/strata-app/src/dnd/icon/tests.rs
-@@ -8,7 +8,7 @@
- use super::*;
- use crate::entry_icon;
-
--fn entry(name: &str, kind: EntryKind, listable: MetadataValue<bool>) -> FileEntry {
-+fn entry(name: &str, kind: EntryKind, listable: MetadataValue<strata_core::model::FolderAccess>) -> FileEntry {
-     FileEntry {
-         location: Location::local(PathBuf::from("/tmp").join(name)),
-         thumbnail_path: None,
-@@ -46,13 +46,13 @@
-         (
-             "projects",
-             EntryKind::Directory,
--            MetadataValue::Known(true),
-+            MetadataValue::Known(strata_core::model::FolderAccess::Readable),
-             entry_icon::FOLDER,
-         ),
-         (
-             "secret",
-             EntryKind::Directory,
--            MetadataValue::Known(false),
-+            MetadataValue::Known(strata_core::model::FolderAccess::Denied),
-             entry_icon::FOLDER_LOCK,
-         ),
-         (
 --- a/crates/strata-app/src/entry_icon/tests.rs
 +++ b/crates/strata-app/src/entry_icon/tests.rs
 @@ -14,7 +14,7 @@
      KEY_ROUND, PICTURES, VIDEOS, X, catppuccin, entry_icon, icon_for_name,
  };
-
+ 
 -fn entry(name: &str, kind: EntryKind, listable: MV<bool>) -> FileEntry {
 +fn entry(name: &str, kind: EntryKind, listable: MV<strata_core::model::FolderAccess>) -> FileEntry {
      FileEntry {
@@ -682,47 +658,18 @@
          FOLDER_LOCK
      );
      assert_eq!(
---- /dev/null
-+++ b/crates/strata-kit/icons/greyward/strata-folder-protected.svg
-@@ -0,0 +1,29 @@
-+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 24 24">
-+  <defs>
-+    <linearGradient id="spine" x2="0.14" y2="1">
-+      <stop stop-color="#637988"/><stop offset=".23" stop-color="#304554"/><stop offset="1" stop-color="#101c27"/>
-+    </linearGradient>
-+    <linearGradient id="stock" x2="0" y2="1">
-+      <stop stop-color="#fafafa"/><stop offset=".54" stop-color="#d7dee2"/><stop offset="1" stop-color="#a1b3be"/>
-+    </linearGradient>
-+    <linearGradient id="cover" x2=".18" y2="1">
-+      <stop stop-color="#526777"/><stop offset=".34" stop-color="#344a5a"/><stop offset=".82" stop-color="#202f3b"/><stop offset="1" stop-color="#131e28"/>
-+    </linearGradient>
-+    <linearGradient id="rim" x2=".32" y2="1">
-+      <stop stop-color="#e0eef2"/><stop offset=".46" stop-color="#a8bfcc"/><stop offset="1" stop-color="#617e91"/>
-+    </linearGradient>
-+  </defs>
-+  <path fill="url(#spine)" stroke="#889daa" stroke-width=".34" d="M1.6 6a2.5 2.5 0 0 1 2.5-2.5h4.1c1.7 0 2.2 2 4 2h7.7a2.5 2.5 0 0 1 2.5 2.5v10a2.5 2.5 0 0 1-2.5 2.5H4.1A2.5 2.5 0 0 1 1.6 18Z"/>
-+  <rect x="3.3" y="6.9" width="17.4" height="8" rx="1.25" fill="url(#stock)"/>
-+  <path fill="none" stroke="#a1b1b9" stroke-width=".23" d="M3.3 8.3h9"/>
-+  <path fill="url(#cover)" stroke="url(#rim)" stroke-width=".35" d="M1.25 11.6a1.8 1.8 0 0 1 1.8-1.8h5.3c2.35 0 2.85-2.35 5.2-2.35h7.4a1.8 1.8 0 0 1 1.8 1.8l-.45 8.8a2.6 2.6 0 0 1-2.6 2.55H4.3a2.6 2.6 0 0 1-2.6-2.55Z"/>
-+  <path fill="none" stroke="#d7e6ed" stroke-opacity=".45" stroke-width=".19" d="M2.2 11q.24-.62 1.12-.62h5C10.92 10.38 11.55 8 13.6 8h7.25"/>
-+  <path d="M5 12.9l4.8-2.7 4.8 2.7-1.6.93-3.2-1.79-3.2 1.79V17L5 16.1Z" fill="#dbe4e9"/>
-+  <path d="M6.6 13.83v3.18l3.2 1.81v-1.88l-1.56-.89v-1.32Z" fill="#849eae"/>
-+  <path d="M8.24 14.73l3.18-1.82 1.58.92-3.2 1.81v1.3l-1.56-.89Z" fill="#bbcbd4"/>
-+  <path d="M9.8 16.94l3.2-1.81v-1.3l1.6-.93v3.2l-4.8 2.72Z" fill="#eef2f4"/>
-+  <path d="M16.2 15.9v-1.8a2.78 2.78 0 0 1 5.56 0v1.8" fill="none" stroke="#13222d" stroke-width="2.55"/>
-+  <path d="M16.2 15.9v-1.8a2.78 2.78 0 0 1 5.56 0v1.8" fill="none" stroke="#e1e9ed" stroke-width="1.25"/>
-+  <rect x="14.8" y="15.3" width="8.35" height="6.8" rx="1.45" fill="url(#stock)" stroke="#10202b" stroke-width=".58"/>
-+  <path fill="#233848" d="M18.98 16.8a1.14 1.14 0 0 1 .61 2.1l.19 1.66h-1.6l.19-1.66a1.14 1.14 0 0 1 .61-2.1Z"/>
-+</svg>
 --- a/crates/strata-app/src/error_dialog.rs
 +++ b/crates/strata-app/src/error_dialog.rs
-@@ -27,4 +27,5 @@
+@@ -26,6 +26,7 @@
+     label: String,
      icon: IconName,
      run: Run,
 +    explicit_choice: bool,
  }
-
-@@ -39,5 +40,11 @@
+ 
+ impl Offer {
+@@ -38,7 +39,13 @@
+             label: label.into(),
              icon,
              run: Rc::new(run),
 -        }
@@ -735,7 +682,9 @@
 +        self
      }
  }
-@@ -304,4 +311,8 @@
+ 
+@@ -336,6 +343,10 @@
+             .tone(error.tone)
              .primary(labels.close.clone(), close),
          Buttons::Offer(offer) => built
 +            // Columns can activate on the first press of a double click.
@@ -744,9 +693,10 @@
 +            .initial_focus(if offer.explicit_choice { Focus::Secondary } else { Focus::Primary })
              .icon(offer.icon)
              .tone(Tone::Accent)
+             .secondary(labels.close.clone(), close)
 --- a/crates/strata-app/src/menus/tests.rs
 +++ b/crates/strata-app/src/menus/tests.rs
-@@ -638,3 +638,35 @@
+@@ -648,3 +648,35 @@
  mod field_menus;
  mod gating;
  mod send_to;
@@ -784,7 +734,7 @@
 +}
 --- a/crates/strata-app/src/menus.rs
 +++ b/crates/strata-app/src/menus.rs
-@@ -460,6 +460,12 @@
+@@ -513,6 +513,12 @@
      crate::file_providers::clear_menu(app);
      app.menu.send_to.clear();
      let depth = app.menu.depth();
@@ -797,7 +747,7 @@
      let on = match target.entry() {
          Some(id) => On::Row((depth, id)),
          None => On::Column(depth),
-@@ -1098,6 +1104,13 @@
+@@ -1181,6 +1187,13 @@
      );
      if folder {
          open.items.push(open_in(typing));
@@ -1036,10 +986,10 @@
 +}
 --- a/crates/strata-fs/src/adapters/mod.rs
 +++ b/crates/strata-fs/src/adapters/mod.rs
-@@ -59,3 +59,16 @@
+@@ -63,3 +63,16 @@
      with_mount_snapshot,
  };
- pub use volume::{mount_lanes, mount_watch};
+ pub use volume::{mount_lanes, mount_watch, remote_mounts};
 +
 +/// Keep the selected directory pinned for the two Folders1 calls. No path
 +/// component may redirect the selection through a link or a nested mount.

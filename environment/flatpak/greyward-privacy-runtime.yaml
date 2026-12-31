@@ -14,13 +14,12 @@ rows:
       title: "GREYWARD defaults"
       subtitle:
         string: >
-          The default desktop applications installed with GREYWARD. They are
-          sandboxed Flatpaks and receive the system desktop theme and portals.
+          Brave is the default browser. It runs in a Flatpak sandbox and uses
+          desktop portals to open files and receive system settings.
       overflow-count: 4
       list-type: rich
       appids:
         list:
-          - io.github.hkdb.Aerion
           - com.brave.Browser
 
   - section:
@@ -36,7 +35,6 @@ rows:
         list:
           - me.proton.Pass
           - me.proton.Mail
-          - com.protonvpn.www
           - org.signal.Signal
           - org.keepassxc.KeePassXC
           - org.cryptomator.Cryptomator

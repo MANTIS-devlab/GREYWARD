@@ -1,6 +1,5 @@
 [com/raggesilver/BlackBox]
-# Canonical GREYWARD production terminal state captured from the live .149
-# session. Keep this in sync with the documented production state.
+# Local dconf values are user choices. These defaults remain overridable.
 command-as-login-shell=true
 context-aware-header-bar=true
 cursor-blink-mode=uint32 0
@@ -12,10 +11,10 @@ easy-copy-paste=true
 fill-tabs=true
 floating-controls=true
 floating-controls-hover-area=uint32 10
-font='Cascadia Mono NF 14'
+font='Cascadia Mono NF 12.5'
 headerbar-drag-area=true
 notify-process-completion=true
-opacity=uint32 93
+opacity=uint32 69
 pixel-scrolling=false
 pretty=false
 remember-window-size=true
@@ -26,12 +25,12 @@ show-menu-button=true
 show-scrollbars=true
 style-preference=uint32 2
 terminal-bell=false
-terminal-cell-height=1.0
+terminal-cell-height=1.04
 terminal-cell-width=1.0
 terminal-hide-cursor-while-typing=false
-terminal-padding=(uint32 12, uint32 12, uint32 12, uint32 12)
+terminal-padding=(uint32 16, uint32 20, uint32 16, uint32 20)
 theme-bold-is-bright=true
-theme-dark='Dark Pastel'
+theme-dark='GREYWARD Graphite'
 theme-light='Gruvbox Light'
 use-custom-command=false
 use-overlay-scrolling=true

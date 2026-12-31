@@ -1,18 +1,23 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 128 128">
   <title>GREYWARD Image Viewer</title>
   <defs>
-    <linearGradient id="blue" x2="0" y2="1"><stop offset="0" stop-color="#91b3c7"/><stop offset="0.5" stop-color="#6487a0"/><stop offset="1" stop-color="#385773"/></linearGradient>
-    <linearGradient id="sky" x2="0" y2="1"><stop offset="0" stop-color="#688eaa"/><stop offset="0.5" stop-color="#d6e3e7"/><stop offset="1" stop-color="#f2dbc0"/></linearGradient>
-    <linearGradient id="fore" x2="0" y2="1"><stop offset="0" stop-color="#54797d"/><stop offset="1" stop-color="#193b46"/></linearGradient>
+    <linearGradient id="sky" x2=".1" y2="1">
+      <stop stop-color="#6B89AA"/><stop offset=".63" stop-color="#DBD8D2"/><stop offset="1" stop-color="#F0DBC3"/>
+    </linearGradient>
+    <linearGradient id="stock" x2="0" y2="1">
+      <stop stop-color="#FAFAF9"/><stop offset="1" stop-color="#BBCBD5"/>
+    </linearGradient>
+    <linearGradient id="foothill" x2=".65" y2="1">
+      <stop stop-color="#497688"/><stop offset="1" stop-color="#203948"/>
+    </linearGradient>
   </defs>
-  <g transform="rotate(-8,64,64)">
-    <rect x="12" y="21" width="104" height="88" rx="5" fill="#253b48" stroke="#7d919e" stroke-width="2"/>
-    <path d="M13 27Q13 22 17 22H111Q115 22 115 27V92H13Z" fill="url(#sky)"/>
-    <circle cx="87" cy="43" r="11" fill="#fff1d2"/>
-    <path d="M13 85L37 53 60 74 77 57 115 86V98H13Z" fill="#7b96a3"/>
-    <path d="M13 86L54 36 96 95 13 101Z" fill="url(#blue)"/>
-    <path d="M54 36L70 59 59 54 54 61 49 53 37 57Z" fill="#f0f3f2"/>
-    <path d="M54 61L59 54 70 59 96 95 46 95Z" fill="#2f5268"/>
-    <path d="M13 82Q40 77 63 89L115 70V104Q115 108 110 108H18Q13 108 13 104Z" fill="url(#fore)"/>
-  </g>
+  <rect x="14" y="13" width="98" height="93" rx="5" transform="rotate(-11 63 60)" fill="#7992AA" stroke="#ADBFCF" stroke-width="1.8"/>
+  <rect x="7" y="22" width="114" height="92" rx="6" fill="url(#stock)" stroke="#B8C6CC" stroke-width="1.5"/>
+  <path d="M14 29H114V103H14Z" fill="url(#sky)"/>
+  <circle cx="87" cy="50" r="13" fill="#FFF1D1"/>
+  <path d="M14 82 44 45 97 103H14Z" fill="#405C75"/>
+  <path d="M14 82 44 45 32 76 41 83 21 94 14 92Z" fill="#243B51"/>
+  <path d="M29 64 44 45 61 64 46 58 41 65 39 59Z" fill="#EEF2F3"/>
+  <path d="M14 90 43 77 73 89 114 66V103H14Z" fill="url(#foothill)"/>
+  <path d="M14 103 43 93 66 97 114 78V103Z" fill="#182D38"/>
 </svg>

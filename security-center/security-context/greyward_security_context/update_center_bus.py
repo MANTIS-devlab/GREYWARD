@@ -5,6 +5,7 @@ import os
 import threading
 import shutil
 import selectors
+import re
 import shlex
 import subprocess
 import time
@@ -105,16 +106,23 @@ def dnf_offline_history_result(operation_id, started_at):
             command = shlex.split(record["command_line"])
         except ValueError:
             continue
-        if len(command) < 3 or command[:2] not in ([DNF_CLI, "upgrade"], [DNF_CLI, "do"]):
+        # A maintenance re-arm replays the approved NEVRAs from cache.
+        # Accept only that exact invocation alongside our two normal shapes.
+        replay = (command[:7] == ["dnf5", "-y", "--no-plugins", "--cacheonly",
+                                  "upgrade", "--offline", token] and len(command) > 7
+                  and all(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9+_.~-]*-[a-zA-Z0-9+_.~^:]+-[a-zA-Z0-9+_.~^]+[.][a-zA-Z0-9_]+", item)
+                          for item in command[7:]))
+        if not replay and command[:2] not in ([DNF_CLI, "upgrade"], [DNF_CLI, "do"]):
             continue
-        if "--offline" in command and token in command:
+        comments = [arg for arg in command if arg == "--comment" or arg.startswith("--comment=")]
+        if command.count("--offline") == 1 and comments == [token] and "--" not in command:
             if type(record.get("id")) is not int or record["id"] <= 0:
                 return None
             matches.append(record)
     return matches[0] if len(matches) == 1 else None
 
 
-def reconcile_completed_restart(value):
+def reconcile_completed_restart(value, *, before=None):
     """Finish a changed-boot transaction only with the expected provider evidence."""
     results = value.get("provider_results")
     dnf_expected = isinstance(results, list) and any(
@@ -123,6 +131,9 @@ def reconcile_completed_restart(value):
         for item in results if isinstance(item, dict)
     )
     history = dnf_offline_history_result(value.get("id"), value.get("started_at")) if dnf_expected else None
+    if before is not None and history and (type(history.get("end_time")) is not int
+            or not history["start_time"] <= history["end_time"] <= before):
+        history = None
     if history is None or str(history.get("status") or "").lower() != "ok":
         status = str((history or {}).get("status") or "missing").lower()
         value.update({"phase":"FAILED", "current_item":"The prepared system update could not be verified after restart.", "restart_required":"UNKNOWN", "error":"DNF5 history did not confirm this exact offline operation.", "details":f"DNF5 post-restart history status: {status}.", "finished_at":stamp(), "updated_at":stamp(), "cancellable":False, "boot_id":current_boot_id()})
@@ -145,6 +156,20 @@ def reconcile_transaction(value):
     phase = value.get("phase")
     if not isinstance(phase, str):
         return {**default_transaction(), "phase": "FAILED", "error": "Invalid saved update state."}
+    if (phase == "FAILED" and value.get("details") == "DNF5 post-restart history status: missing."
+            and value.get("error") == "DNF5 history did not confirm this exact offline operation."
+            and value.get("restart_marker") and value.get("operation") in ("scheduled", "apply", "apply_all")):
+        # Retry only a missing receipt. Keep the original failure and time
+        # on ambiguity, bad timestamps, provider errors or unavailable history.
+        try:
+            end = datetime.fromisoformat(value["finished_at"])
+            if end.tzinfo is not None:
+                repaired = reconcile_completed_restart(dict(value), before=int(end.timestamp()))
+                if repaired["phase"] == "COMPLETE":
+                    return {**repaired, "finished_at": value["finished_at"]}
+        except (KeyError, TypeError, ValueError, OverflowError, OSError):
+            pass
+        return value
     if phase not in ACTIVE_PHASES and phase != "READY_TO_RESTART":
         return value
     stored_boot = value.get("boot_id")
@@ -940,10 +965,47 @@ def restart_worker(operation_id):
                                 details=str(error), finished_at=stamp())
 
 
-def start_operation(operation):
+def recheck_worker(previous):
+    # Keep the original boot identity and evidence until DNF confirms
+    # cancellation. A lost session can still reconcile the armed update.
+    try:
+        done = run_privileged_action([POLKIT_EXEC, UPDATE_HELPER, "recheck", "--operation-id",
+                                      previous["id"]], timeout=480)
+        if done.get("discarded") != previous["id"] or offline_marker_identity():
+            raise RuntimeError("The scheduled update changed.")
+    except Exception as error:
+        if native_restart_verified(previous):
+            message = None if isinstance(error, AuthorizationCancelled) else (
+                "Could not refresh the update. The original restart is still scheduled.")
+            set_transaction(phase="READY_TO_RESTART", error=message, current_item=None,
+                            details=str(error)[:400] if message else None)
+        else:
+            set_transaction(phase="FAILED", restart_required="UNKNOWN", restart_marker=None,
+                            error=RESTART_NOT_READY, details=str(error)[:400], finished_at=stamp())
+        return
+    set_transaction(**{**default_transaction(), "id": new_operation_id(), "operation": "resolve",
+                       "phase": "RESOLVING", "started_at": stamp(), "current_item": "Checking for newer updates."})
+    try:
+        collect_snapshot()
+    except Exception:
+        set_transaction(phase="FAILED", error="Preparation cancelled. Check for updates again.",
+                        finished_at=stamp())
+        return
+    resolve_worker()
+
+
+def start_operation(operation, expected_id=None):
     # A restart must use the exact claim already displayed, never silently
     # switch to a newer operation when processing the button click.
     current = transaction_copy() if operation == "reboot" else visible_transaction()
+    if operation == "recheck":
+        if (current.get("phase") != "READY_TO_RESTART" or current.get("id") != expected_id
+                or not native_restart_verified(current)):
+            return {**current, "error": RESTART_NOT_READY}
+        value = set_transaction(phase="AUTHENTICATING", error=None, details=None,
+                                current_item="Authenticate to replace the prepared update.", cancellable=False)
+        threading.Thread(target=recheck_worker, args=(current,), daemon=True).start()
+        return value
     if operation == "cancel" and current.get("phase") in ACTIVE_PHASES:
         if current.get("cancellable") is not True:
             return current
@@ -1068,6 +1130,10 @@ class UpdateCenter(dbus.service.Object):
     @dbus.service.method(BUS_NAME, in_signature="", out_signature="s")
     def CancelUpdate(self):
         return json.dumps(start_operation("cancel"), sort_keys=True, separators=(",", ":"))
+
+    @dbus.service.method(BUS_NAME, in_signature="s", out_signature="s")
+    def RecheckPreparedUpdate(self, operation_id):
+        return json.dumps(start_operation("recheck", str(operation_id)))
 
     @dbus.service.method(BUS_NAME, in_signature="", out_signature="s")
     def RestartAndApply(self):

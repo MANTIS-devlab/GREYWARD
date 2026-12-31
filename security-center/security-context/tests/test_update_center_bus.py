@@ -562,6 +562,102 @@ class UpdateCenterBusTests(unittest.TestCase):
         self.assertEqual(value["phase"], "COMPLETE")
         self.assertIn("transaction 70", value["details"])
 
+    def test_exact_maintenance_replay_repairs_only_missing_receipt(self):
+        service = update_center_bus
+        cmd = ("dnf5 -y --no-plugins --cacheonly upgrade --offline "
+               "--comment=greyward-operation-dnf5-123 7zip-26.07-1.fc45.x86_64 kernel-core-6.1-1.fc45.x86_64")
+        row = dict(id=110, user_id=0, command_line=cmd, start_time=1000, end_time=1001, status="Ok")
+        tx = dict(id="dnf5-123", phase="FAILED", operation="scheduled", restart_marker=[1, 2, 3],
+                  started_at="1970-01-01T00:16:40Z", finished_at="1970-01-01T00:16:42Z",
+                  provider_results=[dict(provider="DNF5", state="SUCCESS")],
+                  details="DNF5 post-restart history status: missing.",
+                  error="DNF5 history did not confirm this exact offline operation.")
+        result = types.SimpleNamespace(returncode=0, stdout=json.dumps([row]))
+        with patch.object(service.subprocess, "run", return_value=result):
+            repaired = service.reconcile_transaction(dict(tx))
+            self.assertEqual(repaired["phase"], "COMPLETE")
+            self.assertIn("110", repaired["details"])
+            self.assertEqual(repaired["finished_at"], tx["finished_at"])
+            self.assertEqual(service.reconcile_transaction({**tx, "details": "failed"})["phase"], "FAILED")
+            for changes in (dict(command_line=cmd.replace("upgrade", "remove")), dict(user_id=1000),
+                            dict(command_line=cmd.replace("123", "1234")), dict(end_time=1003),
+                            dict(command_line=cmd + " --allowerasing"), dict(status="Error"),
+                            dict(command_line=cmd.replace("dnf5 -y", "/tmp/dnf5 -y"))):
+                result.stdout = json.dumps([{**row, **changes}])
+                self.assertEqual(service.reconcile_transaction(dict(tx)), tx)
+
+    def test_recheck_only_the_reviewed_schedule(self):
+        service = update_center_bus
+        ready = dict(id="dnf5-1", phase="READY_TO_RESTART", restart_required="REQUIRED",
+                     restart_marker=[1, 2, 3], operation="apply_all")
+        with (patch.object(service, "visible_transaction", return_value=ready),
+              patch.object(service, "native_restart_verified", return_value=True) as matches,
+              patch.object(service.threading, "Thread") as thread):
+            self.assertEqual(service.start_operation("resolve"), ready)
+            self.assertTrue(service.start_operation("recheck", "dnf5-2")["error"])
+            matches.return_value = False
+            self.assertTrue(service.start_operation("recheck", "dnf5-1")["error"])
+            thread.assert_not_called()
+            matches.return_value = True
+            self.assertEqual(service.start_operation("recheck", "dnf5-1")["phase"], "AUTHENTICATING")
+            thread.assert_called_once_with(target=service.recheck_worker, args=(ready,), daemon=True)
+
+    def test_recheck_cancel_outage_and_fresh_snapshot(self):
+        b = update_center_bus
+        ready = dict(id="dnf5-1", phase="READY_TO_RESTART", restart_marker=[1, 2, 3],
+                     restart_required="REQUIRED", operation="apply_all")
+        with (patch.object(b, "run_privileged_action") as helper,
+              patch.object(b, "native_restart_verified", return_value=True),
+              patch.object(b, "collect_snapshot") as snapshot,
+              patch.object(b, "resolve_worker") as resolve,
+              patch.object(b, "offline_marker_identity", return_value=None)):
+            for exc in (b.AuthorizationCancelled(), RuntimeError("offline")):
+                helper.side_effect = exc
+                b.set_transaction(**ready)
+                b.recheck_worker(ready)
+                self.assertEqual(b.transaction_copy()["phase"], "READY_TO_RESTART")
+                self.assertEqual(b.transaction_copy()["restart_marker"], [1, 2, 3])
+                self.assertEqual(bool(b.transaction_copy()["error"]), type(exc) is RuntimeError)
+                snapshot.assert_not_called()
+            helper.side_effect = None
+            helper.return_value = {"discarded": "dnf5-1"}
+            b.recheck_worker(ready)
+            self.assertIsNone(b.transaction_copy()["restart_marker"])
+            self.assertNotEqual(b.transaction_copy()["id"], ready["id"])
+            snapshot.assert_called_once()
+            resolve.assert_called_once()
+
+    def test_recheck_worker_refuses_outage_or_owner_change_before_clean(self):
+        path = Path(__file__).parents[1] / "bin" / "greyward-update-action"
+        loader = importlib.machinery.SourceFileLoader("greyward_recheck", str(path))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        helper = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(helper)
+        with (patch.object(helper, "run") as run, patch.object(helper, "emit") as emit,
+              patch.object(helper, "update_claimed", return_value=False),
+              patch("greyward_security_context.update_center.offline_marker_identity", return_value=[1]) as marker,
+              patch("greyward_security_context.update_center.scheduled_update", return_value=("dnf5-1", "now")),
+              patch("greyward_security_context.offline_integrity.operation", return_value=("dnf5-1", {})),
+              patch("greyward_security_context.offline_integrity.verify_boot") as verify):
+            with self.assertRaises(RuntimeError):
+                helper.recheck_prepared("dnf5-2")
+            run.assert_not_called()
+            run.return_value.returncode = 1
+            with self.assertRaises(RuntimeError):
+                helper.recheck_prepared("dnf5-1")
+            self.assertIn("--refresh", run.call_args.args[0])
+            self.assertEqual(run.call_count, 1)
+            verify.assert_not_called()
+            run.return_value.returncode = 0
+            marker.side_effect = [[1], [2]]
+            with self.assertRaises(RuntimeError):
+                helper.recheck_prepared("dnf5-1")
+            self.assertEqual(run.call_count, 2)
+            marker.side_effect = None
+            self.assertEqual(helper.recheck_prepared("dnf5-1"), 0)
+            self.assertEqual(run.call_args.args[0], [helper.DNF, "offline", "clean", "--assumeyes"])
+            emit.assert_called_with("complete", discarded="dnf5-1")
+
     def test_dnf_post_reboot_history_matches_only_an_offline_update(self):
         token = "--comment=greyward-operation-dnf5-123"
         records = [

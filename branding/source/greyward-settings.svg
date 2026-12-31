@@ -1,11 +1,24 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 128 128">
   <title>GREYWARD Settings</title>
   <defs>
-    <linearGradient id="silver" x2="0" y2="1"><stop offset="0" stop-color="#f8fafb"/><stop offset="0.5" stop-color="#c1cdd4"/><stop offset="1" stop-color="#8799a6"/></linearGradient>
-    <linearGradient id="steel" x2="0" y2="1"><stop offset="0" stop-color="#506673"/><stop offset="0.5" stop-color="#2b3c4a"/><stop offset="1" stop-color="#162531"/></linearGradient>
-    <linearGradient id="machined" x2=".6" y2="1"><stop offset="0" stop-color="#aebdc6"/><stop offset="0.25" stop-color="#e9edee"/><stop offset="0.5" stop-color="#b4c3ce"/><stop offset="0.75" stop-color="#728695"/><stop offset="1" stop-color="#c4cfd4"/></linearGradient>
+    <linearGradient id="steel" x2=".28" y2="1">
+      <stop stop-color="#DCE6EC"/><stop offset="1" stop-color="#9DAFBC"/>
+    </linearGradient>
+    <linearGradient id="edge" x2="0" y2="1">
+      <stop stop-color="#99ADBB"/><stop offset="1" stop-color="#526C7E"/>
+    </linearGradient>
   </defs>
-  <path fill-rule="evenodd" d="M50.4 22.2 56.4 20.7 57.3 9.4 70.7 9.4 71.6 20.7 77.6 22.2 83.3 24.5 90.7 15.9 101.5 23.8 95.7 33.4 99.6 38.1 102.8 43.3 113.8 40.8 118 53.5 107.6 57.9 108 64 107.6 70.1 118 74.5 113.8 87.2 102.8 84.7 99.6 89.9 95.7 94.6 101.5 104.2 90.7 112.1 83.3 103.5 77.6 105.8 71.6 107.3 70.7 118.6 57.3 118.6 56.4 107.3 50.4 105.8 44.7 103.5 37.3 112.1 26.5 104.2 32.3 94.6 28.4 89.9 25.2 84.7 14.2 87.2 10 74.5 20.4 70.1 20 64 20.4 57.9 10 53.5 14.2 40.8 25.2 43.3 28.4 38.1 32.3 33.4 26.5 23.8 37.3 15.9 44.7 24.5Z M64 30A34 34 0 1 0 64 98A34 34 0 1 0 64 30Z" stroke="#465b69" stroke-width="2" stroke-linejoin="round" fill="url(#machined)"/>
-  <circle cx="64" cy="64" r="29" fill="none" stroke="url(#steel)" stroke-width="12"/>
-  <circle cx="64" cy="64" r="20" fill="none" stroke="url(#silver)" stroke-width="10"/>
+  <path d="M53.8 22.2L55.8 10.2Q56.1 8.4 58 8.4H70Q71.9 8.4 72.2 10.2L74.2 22.2Q81 23.8 86.3 27.2
+    L96.2 20.2Q97.7 19.1 99.1 20.4L107.6 28.9Q108.9 30.3 107.8 31.8L100.8 41.7Q104.4 47.6 105.8 53.8
+    L117.8 55.8Q119.6 56.1 119.6 58V70Q119.6 71.9 117.8 72.2L105.8 74.2Q104.2 81 100.8 86.3
+    L107.8 96.2Q108.9 97.7 107.6 99.1L99.1 107.6Q97.7 108.9 96.2 107.8L86.3 100.8Q80.4 104.4 74.2 105.8
+    L72.2 117.8Q71.9 119.6 70 119.6H58Q56.1 119.6 55.8 117.8L53.8 105.8Q47 104.2 41.7 100.8
+    L31.8 107.8Q30.3 108.9 28.9 107.6L20.4 99.1Q19.1 97.7 20.2 96.2L27.2 86.3Q23.6 80.4 22.2 74.2
+    L10.2 72.2Q8.4 71.9 8.4 70V58Q8.4 56.1 10.2 55.8L22.2 53.8Q23.8 47 27.2 41.7
+    L20.2 31.8Q19.1 30.3 20.4 28.9L28.9 20.4Q30.3 19.1 31.8 20.2L41.7 27.2Q47.6 23.6 53.8 22.2Z"
+    fill="url(#steel)" stroke="url(#edge)" stroke-width="2" stroke-linejoin="round"/>
+  <circle cx="64" cy="64" r="34" fill="#334C60" stroke="#EDF3F7" stroke-width="2"/>
+  <circle cx="64" cy="64" r="25" fill="url(#steel)" stroke="#192B3B" stroke-width="2"/>
+  <path d="M49 55.3 64 46.7 79 55.3V72.7L64 81.3 49 72.7Z" fill="#213444" stroke="#EBF0F3" stroke-width="1.5"/>
+  <path d="M49 55.3 64 46.7 79 55.3V60L64 51.4 49 60Z" fill="#101D29"/>
 </svg>

@@ -300,6 +300,37 @@ def apply(args):
     return 0
 
 
+def recheck_prepared(operation_id):
+    """Cancel only our reviewed operation, under both preparation locks."""
+    from greyward_security_context import offline_integrity
+    from greyward_security_context.telemetry import boot_id
+    from greyward_security_context.update_center import offline_marker_identity, scheduled_update
+
+    def owned():
+        marker = offline_marker_identity()
+        receipt = scheduled_update(boot_id(), marker)
+        if (not marker or not receipt or receipt[0] != operation_id
+                or offline_integrity.operation()[0] != operation_id):
+            raise RuntimeError("The prepared update changed. Review it again.")
+        return marker
+
+    marker = owned()
+    emit("phase", phase="RESOLVING", message="Checking repositories before cancelling the prepared update.")
+    refresh = run([DNF, "makecache", "--refresh", "--assumeyes",
+                   "--setopt=*.skip_if_unavailable=False", *TRANSFER_OPTIONS], timeout=METADATA_TIMEOUT)
+    if refresh.returncode:
+        raise RuntimeError("The repositories could not be refreshed.")
+    emit("phase", phase="VERIFYING", message="Verifying the scheduled transaction.")
+    offline_integrity.verify_boot()
+    if owned() != marker:
+        raise RuntimeError("The prepared update changed during the check.")
+    result = run([DNF, "offline", "clean", "--assumeyes"], timeout=120)
+    if result.returncode or update_claimed():
+        raise RuntimeError("DNF5 did not confirm cancellation.")
+    emit("complete", discarded=operation_id)
+    return 0
+
+
 def privileged_worker(args):
     """PID 1 owns privileged execution after the fixed Polkit authorization.
 
@@ -336,6 +367,8 @@ def privileged_worker(args):
                 fcntl.flock(timer_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as error:
                 raise RuntimeError("Another privileged update is in progress.") from error
+            if args.command == "recheck":
+                return recheck_prepared(args.operation_id)
             if args.command == "firmware":
                 if update_claimed():
                     raise RuntimeError("Restart to finish the prepared system update first.")
@@ -398,7 +431,7 @@ def main(argv=None, *, from_socket=False):
         if len(payload) > 16384 or not payload.endswith(b'\n'):
             raise ValueError("Invalid update request size")
         request = json.loads(payload)
-        if (not isinstance(request, list) or not request or request[0] not in ('apply', 'check', 'firmware', 'recovery')
+        if (not isinstance(request, list) or not request or request[0] not in ('apply', 'check', 'recheck', 'firmware', 'recovery')
                 or len(request) > 72 or any(not isinstance(v, str) or len(v) > 240 for v in request)
                 or '--worker' in request):
             raise ValueError("Invalid update worker request")
@@ -422,6 +455,9 @@ def main(argv=None, *, from_socket=False):
     apply_parser.add_argument("--system-flatpak", action="store_true")
     apply_parser.add_argument("--driver-package", action="append", default=[])
     apply_parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
+    recheck_parser = subparsers.add_parser("recheck")
+    recheck_parser.add_argument("--operation-id", required=True)
+    recheck_parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     check_parser = subparsers.add_parser("check", help="Check privileged recovery and desktop policy readiness without preparing updates")
     check_parser.add_argument("--operation-id", required=True)
     check_parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)

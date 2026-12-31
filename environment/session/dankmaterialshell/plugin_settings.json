@@ -1,6 +1,6 @@
 {
   "greywardNetworkTraffic": {
-    "enabled": true
+    "enabled": false
   },
   "greywardPublicIp": {
     "enabled": true

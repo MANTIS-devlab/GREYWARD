@@ -1,15 +1,14 @@
 Name: greyward-intelligence
-Version: 1.7.1
-Release: 7%{?dist}
+Version: 1.8.0
+Release: 2%{?dist}
 Summary: Local GREYWARD behavioral sensor and read-only evidence provider
 License: Apache-2.0 AND GPL-2.0-only AND BSD-2-Clause AND GPL-3.0-only
 ExclusiveArch: x86_64
-Source0: tetragon-v1.7.1-source.tar.gz
-Source1: tetragon-v1.7.1-amd64.tar.gz
+Source0: tetragon-v1.8.0-source.tar.gz
+Source1: tetragon-v1.8.0-amd64.tar.gz
 Source2: greyward-intelligence-integration.tar.gz
-BuildRequires: golang
 BuildRequires: python3
-BuildRequires: patch
+BuildRequires: golang >= 1.27
 Requires: greyward-security-context >= 0.1.0-120
 Requires: python3-dbus
 Requires: python3-gobject-base
@@ -27,20 +26,18 @@ tar -xzf %{SOURCE0} --strip-components=1
 mkdir upstream integration
 tar -xzf %{SOURCE1} -C upstream --strip-components=1
 tar -xzf %{SOURCE2} -C integration
-patch -p1 --fuzz=0 < integration/btf-compat.patch
-cp integration/go.mod go.mod
-cp integration/go.sum go.sum
 %build
-export GOMAXPROCS=2
-go build -mod=readonly -p 2 -trimpath -ldflags '-X github.com/cilium/tetragon/pkg/version.Version=v1.7.1-greyward.1' -o tetragon ./cmd/tetragon
+export GOMAXPROCS=2 GOPROXY=off GOTOOLCHAIN=local
+go build -mod=vendor -p 2 -trimpath -ldflags '-X github.com/cilium/tetragon/pkg/version.Version=v1.8.0-greyward.2' -o tetragon ./cmd/tetragon
 %check
 python3 - <<'PY'
 from pathlib import Path
 import json
 m=json.loads(Path('integration/source.json').read_text())
-assert m['ebpf_dependency']=='v0.22.0'
-assert 'github.com/cilium/ebpf v0.22.0' in Path('go.mod').read_text()
-assert 'FlushKernelSpec()' not in Path('pkg/bpf/detect_linux.go').read_text()
+pin='github.com/cilium/ebpf '+m['ebpf_dependency']
+assert pin in Path('go.mod').read_text()
+assert '# '+pin in Path('vendor/modules.txt').read_text()
+assert Path('upstream/usr/local/lib/tetragon/bpf/bpf_execve_event.o').is_file()
 for unit in Path('integration').glob('*.service'):
  assert 'KillMode=none' not in unit.read_text()
 PY
@@ -70,6 +67,9 @@ install -d -m0700 /var/lib/greyward/intelligence /var/lib/greyward/intelligence/
 %{_unitdir}/greyward-intelligence-provider.service
 %config(noreplace) %{_sysconfdir}/dbus-1/system.d/systems.mantis.greyward.Intelligence1.conf
 %changelog
+* Wed Dec 30 2026 MANTIS SYSTEMS - 1.8.0-2
+- Track upstream BTF handling and observe per-user service, timer and environment persistence.
+
 * Wed Dec 16 2026 MANTIS SYSTEMS - 1.7.1-7
 - Bound export delay for incomplete process ancestry.
 

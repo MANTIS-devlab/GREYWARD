@@ -67,14 +67,16 @@
         && seen >= Date.parse(row.last_seen) && seen - Date.parse(row.last_seen) <= value.window_seconds*1000 + 1000);
     const state = valid ? value.sensor?.state : 'UNAVAILABLE';
     const rows = valid ? cases : [];
-    const scope = valid ? local('Last '+Math.ceil(value.window_seconds/60)+' min','Sur '+Math.ceil(value.window_seconds/60)+' min') : '';
+    const duration = valid && value.window_seconds % 3600 === 0
+      ? value.window_seconds / 3600 + ' h' : valid ? Math.ceil(value.window_seconds / 60) + ' min' : '';
+    const scope = local('Last '+duration,'Sur les dernières '+duration);
     const title = local('Process incidents','Incidents liés aux processus');
     const message = !valid ? local('Incident history unavailable','Historique des incidents indisponible')
-      : state === 'ACTIVE' ? (rows.length ? scope : local('None recorded in the last '+Math.ceil(value.window_seconds/60)+' min','Aucun incident enregistré en '+Math.ceil(value.window_seconds/60)+' min')) : scope + ' · ' + local('Observation incomplete','Observation incomplète');
+      : state === 'ACTIVE' ? (rows.length ? scope : local('None recorded in the last '+duration,'Aucun incident sur les dernières '+duration)) : scope + ' · ' + local('Observation incomplete','Observation incomplète');
     const item = row => `<button class="brief-case" data-open-case="${row.id}">
       <span class="case-kind" data-kind="${row.classification}">${escape(names[row.classification])}</span>
       <span class="case-process"><bdi dir="auto">${escape(row.application || local('Unknown process','Processus inconnu'))}</bdi><span>${escape(reasonLabel(row.reason))}</span></span>
-      <time>${escape(timestamp(row.last_seen))}</time><span>${local('Review','Examiner')} →</span></button>`;
+      <time>${escape(timestamp(row.last_seen))}</time><span>${row.reviewed === true ? local('Reviewed','Examiné') : local('Review','Examiner')} →</span></button>`;
     return `<div class="case-heading"><strong>${title}</strong><span>${escape(message)}</span>
       ${valid ? `<time>${local('Checked','Vérifié le')} ${escape(timestamp(value.generated_at))}</time>` : ''}
       <button class="text-button" data-brief-history>${local('History','Historique')} →</button></div>
@@ -90,7 +92,7 @@
   }
   function badge(value){
     const v=value&&Object.hasOwn(names,value.classification)?value:{classification:'UNKNOWN',score:null};const score=assessed(v);
-    const text=score===null?local('Not assessed','Non évalué'):score===0?local('Nothing suspicious','Aucun indice suspect'):score<35?local('Low concern','Faible'):score<75?local('Review','À examiner'):local('High','Élevé');
+    const text=score===null?local('Not assessed','Non évalué'):score===0?local('Nothing suspicious','Aucun indice suspect'):score<35?local('Low concern','Faible'):score<75?local('Moderate','Modéré'):local('High','Élevé');
     const label=score===null?local('Not assessed: there is insufficient evidence for an assessment.','Données insuffisantes pour une évaluation.'):score===0?`${local('No suspicious indicators found in the assessed evidence.','Aucun indice suspect dans les éléments évalués.')} 0/100 · ${local('Confidence','Confiance')} · ${v.confidence||'—'}`:`${score}/100 · ${text} · ${local('Confidence','Confiance')} · ${v.confidence||'—'}`;
     return `<span class="intel-badge" data-grade="${escape(v.classification)}" data-assessment="${score===null?'unknown':score===0?'clear':'scored'}" role="img" aria-label="${escape(label)}" title="${escape(label)}"><i aria-hidden="true">${score===0?'\u2713':score===null?'\u2014':''}</i>${score===null||score===0?'':`<strong>${score}<small>/100</small></strong>`}<span>${escape(text)}</span></span>`;
   }
@@ -145,6 +147,22 @@
     }
     // Exit records inherit the case score. Surface the event that actually
     // contributed evidence, even when its process has since exited.
+    function reviewControl(incident, value, hasEvidence){
+      if (!incident || !['SUSPICIOUS','HIGH_THREAT'].includes(incident.classification)) return '';
+      const reviewed = incident.reviewed === true;
+      const available = !value.historical && hasEvidence && ['ACTIVE','DEGRADED'].includes(value.sensor?.state)
+        && /^incident-[0-9a-f]{24}$/.test(incident.id) && /^[0-9a-f]{32}$/.test(incident.review_revision);
+      const note = reviewed ? local('Reviewed for this session. Evidence retained.','Examiné pour cette session. Historique conservé.')
+        : available ? local('Clear this alert for this session. History and protection stay unchanged.',
+            'Ferme cette alerte pour la session. L’historique et la protection restent inchangés.')
+        : local('Refresh to verify the evidence before marking this incident as reviewed.',
+            'Actualisez les données pour vérifier cet incident avant de le marquer comme examiné.');
+      return `<div class="incident-review">
+        <span role="status">${note}</span>
+        ${!reviewed && available ? `<button type="button" class="action-button primary"
+          data-incident-review="${incident.id}" data-revision="${incident.review_revision}">${local('Mark as reviewed','Marquer comme examiné')}</button>` : ''}
+      </div>`;
+    }
     function focusedMarkup(value){
       const rows=(value?.events||[]).filter(event=>event.incident_id===focusId);
       const incident=caseFor(focusId,value);
@@ -162,7 +180,7 @@
         ['ACTIVE','DEGRADED'].includes(value?.sensor?.state)
           ? local('No observations retained for this incident.','Aucune observation conservée pour cet incident.')
           : local('Incident lookup unavailable. Try refreshing.','Recherche indisponible. Actualisez la page.');
-      return `<section class="history-workspace"><div class="history-toolbar"><strong title="${escape(focusId)}">${title}${incident?.application ? ` · <bdi>${escape(incident.application)}</bdi>` : ''}</strong><button class="text-button" data-behavioral-all>${local('Show all events','Tous les événements')}</button></div>${lead}${status(value,'ALL')}<div class="history-events" tabindex="-1">${event ? historyRow(event,value,true) : ''}${rows.length?remaining.map(event=>historyRow(event,value)).join(''):`<div role="status">${empty}</div>`}</div></section>`;
+      return `<section class="history-workspace"><div class="history-toolbar"><strong title="${escape(focusId)}">${title}${incident?.application ? ` · <bdi>${escape(incident.application)}</bdi>` : ''}</strong><button class="text-button" data-behavioral-all>${local('Show all events','Tous les événements')}</button></div>${lead}${reviewControl(incident,value,rows.length>0)}${status(value,'ALL')}<div class="history-events" tabindex="-1">${event ? historyRow(event,value,true) : ''}${rows.length?remaining.map(event=>historyRow(event,value)).join(''):`<div role="status">${empty}</div>`}</div></section>`;
     }
     function receiptLabel(record){
       if(record?.validity==='VALID'){
@@ -202,9 +220,49 @@
     }
     function historyRow(event,value,highlight=false){
       const incident=caseFor(event.incident_id,value);
-      return `<article class="history-event behavioral-event" data-history-event="${escape(event.event_id)}"><span class="history-marker" aria-hidden="true">${event.kind==='process_exit'?'↘':'↗'}</span><div class="history-event-copy"><div class="history-actor"><strong title="${escape(event.binary)}">${escape(basename(event.binary))}</strong><span>${local('Observed process','Processus observé')} · PID ${escape(event.pid??'—')}</span></div><h3>${escape(local(event.title,processTitles.get(event.title)||event.title))}</h3><details class="technical-disclosure"${highlight?' open':''} data-behavioral-case="${escape(event.incident_id||'')}"><summary>${local('Score and related activity','Gravité et activité associée')}</summary>${inspection(event,incident,value)}</details></div><div class="history-event-end">${badge(event)}<span class="history-decision unknown">${local('Observed · outcome not established','Observé · résultat inconnu')}</span><time>${escape(timestamp(event.occurred_at))}</time></div></article>`;
+      const link = !focusId && /^incident-[0-9a-f]{24}$/.test(event.incident_id)
+        && ['SUSPICIOUS','HIGH_THREAT'].includes(incident?.classification || event.classification)
+        ? `<button type="button" class="text-button" data-incident-open="${event.incident_id}">${incident?.reviewed === true ? local('View reviewed incident','Voir l’incident examiné') : local('Review incident','Examiner l’incident')} →</button>` : '';
+      return `<article class="history-event behavioral-event" data-history-event="${escape(event.event_id)}"><span class="history-marker" aria-hidden="true">${event.kind==='process_exit'?'↘':'↗'}</span><div class="history-event-copy"><div class="history-actor"><strong title="${escape(event.binary)}">${escape(basename(event.binary))}</strong><span>${local('Observed process','Processus observé')} · PID ${escape(event.pid??'—')}</span></div><h3>${escape(local(event.title,processTitles.get(event.title)||event.title))}</h3><details class="technical-disclosure"${highlight?' open':''} data-behavioral-case="${escape(event.incident_id||'')}"><summary>${local('Score and related activity','Gravité et activité associée')}</summary>${inspection(event,incident,value)}</details></div><div class="history-event-end">${badge(event)}<span class="history-decision unknown">${local('Observed · outcome not established','Observé · résultat inconnu')}</span><time>${escape(timestamp(event.occurred_at))}</time>${link}</div></article>`;
     }
     function bind(root){
+      root.querySelectorAll('[data-incident-open]').forEach(button=>{
+        if(button.dataset.bound)return;
+        button.dataset.bound='true';
+        button.addEventListener('click',()=>{
+          focus(button.dataset.incidentOpen);
+          onChange('ALL');
+        });
+      });
+      root.querySelectorAll('[data-incident-review]').forEach(button=>{
+        if(button.dataset.bound)return;
+        button.dataset.bound='true';
+        button.addEventListener('click',async()=>{
+          const caseId=button.dataset.incidentReview, revision=button.dataset.revision;
+          if(button.disabled || caseId!==focusId)return;
+          const note=button.parentElement.querySelector('[role="status"]');
+          button.disabled=true;
+          let state;
+          try {
+            const result=await request('review_behavioral_incident',{caseId,revision},8000);
+            state=result?.state;
+          } catch { state='UNAVAILABLE'; }
+          cache.clear();
+          if(!button.isConnected || focusId!==caseId)return;
+          if(state==='REVIEWED'){
+            note.textContent=local('Reviewed for this session. Evidence retained.','Examiné pour cette session. Historique conservé.');
+            button.remove();
+          } else if(state==='CHANGED'){
+            note.textContent=local('The evidence changed. Refresh and review it again.',
+              'Les éléments ont changé. Actualisez et vérifiez à nouveau.');
+            button.remove();
+          } else {
+            note.textContent=local('Could not confirm review. Refresh or try again.',
+              'Examen non confirmé. Actualisez ou réessayez.');
+            button.disabled=false;
+          }
+        });
+      });
       root.querySelectorAll('[data-incident-file]').forEach(button=>{
         if(button.dataset.bound)return;
         button.dataset.bound='true';

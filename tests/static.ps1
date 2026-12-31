@@ -464,15 +464,16 @@ foreach ($requiredBlackboxSetting in @('command-as-login-shell=true', 'font=', '
     }
 }
 foreach ($capturedBlackboxSetting in @(
-    "font='Cascadia Mono NF 14'",
-    'opacity=uint32 93',
+    "font='Cascadia Mono NF 12.5'",
+    'opacity=uint32 69',
+    'terminal-cell-height=1.04',
     'easy-copy-paste=true',
     'remember-window-size=true',
-    "theme-dark='Dark Pastel'",
+    "theme-dark='GREYWARD Graphite'",
     "theme-light='Gruvbox Light'",
     'window-height=uint32 945',
     'window-width=uint32 1237',
-    'terminal-padding=(uint32 12, uint32 12, uint32 12, uint32 12)'
+    'terminal-padding=(uint32 16, uint32 20, uint32 16, uint32 20)'
 )) {
     if ($blackboxDconf -notmatch [regex]::Escape($capturedBlackboxSetting)) {
         $errors.Add("Captured GREYWARD Black Box production state is missing: $capturedBlackboxSetting")
@@ -931,7 +932,7 @@ if (Test-Path -LiteralPath $dmsSettingsPath) {
     $leftWidgetIds = @($leftWidgets | ForEach-Object { if ($_ -is [string]) { $_ } else { $_.id } })
     $rightWidgetIds = @($taskbar.rightWidgets | ForEach-Object { if ($_ -is [string]) { $_ } else { $_.id } })
     $appsDock = @($leftWidgets | Where-Object { $_ -isnot [string] -and $_.id -eq 'appsDock' } | Select-Object -First 1)
-    if ($null -eq $taskbar -or [double]$taskbar.spacing -ne 7 -or [double]$taskbar.iconScale -ne 1.0 -or [double]$appsDock.appsDockIconSizePercentage -lt 120 -or [double]$dmsSettingsJson.launcherLogoSizeOffset -gt 36 -or $leftWidgetIds.Count -ne 5 -or $leftWidgetIds[1] -ne 'spacer' -or $leftWidgetIds[3] -ne 'spacer' -or $rightWidgetIds[0] -ne 'greywardNetworkTraffic' -or $rightWidgetIds[1] -ne 'greywardPublicIp') {
+    if ($null -eq $taskbar -or [double]$taskbar.spacing -ne 7 -or [double]$taskbar.iconScale -ne 1.0 -or [double]$appsDock.appsDockIconSizePercentage -lt 120 -or [double]$dmsSettingsJson.launcherLogoSizeOffset -gt 36 -or $leftWidgetIds.Count -ne 5 -or $leftWidgetIds[1] -ne 'spacer' -or $leftWidgetIds[3] -ne 'spacer' -or $rightWidgetIds[0] -ne 'greywardPublicIp' -or $rightWidgetIds -contains 'greywardNetworkTraffic' -or $rightWidgetIds -contains 'network_speed_monitor' -or $taskbar.connectedPopouts -ne $true) {
         $errors.Add('DMS taskbar geometry must retain clear widget separation, readable application icons, and a restrained launcher mark.')
     }
     if ($leftWidgetIds -contains 'runningApps' -or $appsDock.Count -ne 1) {
@@ -1053,8 +1054,8 @@ if ((Test-Path -LiteralPath $publicIpPluginManifestPath) -and (Test-Path -Litera
 
 if (Test-Path -LiteralPath $dmsPluginSettingsPath) {
     $dmsPluginSettings = Get-Content -Raw -LiteralPath $dmsPluginSettingsPath | ConvertFrom-Json
-    if ($null -eq $dmsPluginSettings.greywardNetworkTraffic -or $dmsPluginSettings.greywardNetworkTraffic.enabled -ne $true) {
-        $errors.Add('The GREYWARD Network Traffic plugin must be enabled in the canonical DMS plugin settings.')
+    if ($null -eq $dmsPluginSettings.greywardNetworkTraffic -or $dmsPluginSettings.greywardNetworkTraffic.enabled -ne $false) {
+        $errors.Add('The GREYWARD Network Traffic plugin must be disabled in the canonical DMS plugin settings.')
     }
     if ($null -eq $dmsPluginSettings.greywardPublicIp -or $dmsPluginSettings.greywardPublicIp.enabled -ne $true) {
         $errors.Add('The GREYWARD Network Identity plugin must be enabled in the canonical DMS plugin settings.')
@@ -1070,9 +1071,18 @@ if (Test-Path -LiteralPath $dmsThemePath) {
 
 if (Test-Path -LiteralPath $labwcThemePath) {
     $labwcTheme = Get-Content -Raw -LiteralPath $labwcThemePath
-    if ($labwcTheme -notmatch '(?m)^window\.active\.title\.bg:\s*Solid\s*$' -or
-        $labwcTheme -notmatch '(?m)^window\.active\.title\.bg\.color:\s*#20242a\s*$') {
-        $errors.Add('The Labwc titlebar must match the verified production theme.')
+    $graphite = (Get-Content -Raw -LiteralPath (Join-Path $repo 'branding/source/greyward-desktop-palette.json') | ConvertFrom-Json).dark
+    $factory = Get-Content -Raw -LiteralPath (Join-Path $repo 'environment/session/labwc/themerc')
+    if ($labwcTheme -cne $factory -or
+        $labwcTheme -notmatch '(?m)^window\.active\.title\.bg:\s*Gradient Vertical\s*$' -or
+        $labwcTheme -notmatch '(?m)^window\.inactive\.title\.bg:\s*Gradient Vertical\s*$' -or
+        ([regex]::Matches($labwcTheme, '(?im)^window\.(?:in)?active\.title\.bg\.color(?:To)?:\s*#[0-9a-f]{6}[c-e][0-9a-f]\s*$')).Count -ne 4 -or
+        $labwcTheme -notmatch ('(?m)^window\.active\.label\.text\.color:\s*' + [regex]::Escape($graphite.text) + '\s*$') -or
+        $labwcTheme -notmatch ('(?m)^window\.inactive\.label\.text\.color:\s*' + [regex]::Escape($graphite.subtle) + '\s*$') -or
+        $labwcTheme -notmatch '(?m)^window\.button\.height:\s*24\s*$' -or
+        $labwcTheme -notmatch '(?m)^window\.button\.spacing:\s*8\s*$' -or
+        $labwcTheme -notmatch '(?m)^window\.titlebar\.padding\.height:\s*9\s*$') {
+        $errors.Add('Labwc factory and enrolled title bars must share the graphite palette and 42px geometry.')
     }
 }
 
@@ -1149,9 +1159,7 @@ if ((Test-Path -LiteralPath $defaultAppsPath) -and (Test-Path -LiteralPath $mime
         $line -and -not $line.StartsWith('#')
     }
     $expectedDefaults = @{
-        'io.github.hkdb.Aerion' = 'io.github.hkdb.Aerion.desktop'
         'com.brave.Browser' = 'com.brave.Browser.desktop'
-        'com.protonvpn.www' = 'com.protonvpn.www.desktop'
     }
     if ($defaultEntries.Count -ne $expectedDefaults.Count) {
         $errors.Add("Expected exactly $($expectedDefaults.Count) production Flatpak defaults, found $($defaultEntries.Count).")
@@ -1165,7 +1173,7 @@ if ((Test-Path -LiteralPath $defaultAppsPath) -and (Test-Path -LiteralPath $mime
 
     $mimeApps = Get-Content -Raw -LiteralPath $mimeAppsPath
     $expectedMimeDefaults = @{
-        'x-scheme-handler/mailto' = 'io.github.hkdb.Aerion.desktop'
+        'x-scheme-handler/mailto' = 'io.github.billsecond.mailcraft.desktop'
         'x-scheme-handler/http' = 'com.brave.Browser.desktop'
         'x-scheme-handler/https' = 'com.brave.Browser.desktop'
         'text/plain' = 'org.gnome.TextEditor.desktop'

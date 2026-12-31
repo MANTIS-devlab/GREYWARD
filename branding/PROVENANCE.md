@@ -19,8 +19,8 @@ rights. Generated files inherit the status of their canonical source.
 | `source/greyward-wordmark.svg` | `3cc9f65e9e677dab5a4deb0cc86368fe46ab61195be5069713247cb77b2441a2` | canonical wordmark |
 | `source/greyward-wordmark.png` | `3e5bc969e59d3314cc3641f5077aeb1bee9389b281cf9612413dbd7bee54752e` | raster wordmark |
 | `source/greyward-security-status.svg` | `db8498f6928b58a8b1962bb68af9c60f671747f2da73bec4e0d8c85c8ed97411` | shared Security Center shield-G emblem |
-| `source/greyward-terminal.svg` | `9107af619b980da9d00071159ddcc7fd8ca602b598b1b9236eeab513ecbe4817` | terminal identity icon |
-| `source/greyward-files.svg` | `a19431fda8cf7bded368da790c0ed8c282dae0b7c6ae6a6b0bfdb8dc57c4f122` | original GREYWARD Obsidian/Platinum file-manager folder, 13 October 2026 |
+| `source/greyward-terminal.svg` | `a9390f3df456b30b3abd1cef7ac47666df3c860cf47b809a1167f97201034acf` | terminal identity icon |
+| `source/greyward-files.svg` | `cc4b97b00ea47fcff26eac13cffef9caeb2d7d3dce12d635e17f34090871715d` | original GREYWARD Obsidian/Platinum file-manager folder, 13 October 2026 |
 | `wallpaper/greyward-wallpaper.svg` | `f7bcb113e6116897c601ba1328811ccf62e94f44b08cd4d63c428fc4cee83a16` | canonical environmental source |
 | `wallpaper/greyward-wallpaper-black-art-4k.jpg` | `30f33a7f347c53e29dab65e8b6ef49345063d2ae674bcf102bed693c7db431c7` | desktop wallpaper |
 | `wallpaper/greyward-wallpaper-2109-4k.jpg` | `5b05020838a7a7f661f17be715470af4860253d2f23ea530d311ba123c15bd67` | desktop wallpaper |
@@ -33,7 +33,7 @@ the publication candidate rather than making an unsupported rights claim.
 Do not add third-party material to this table.
 
 The file/object family catalog `source/greyward-icon-family.json` has SHA-256
-`51bebf9834052729d3fb8671d192ad0d4b011ba09188a7d74c61787fdb44848f`.
+`1c4c50740d9d411388a43fc440fd73cfa139fe4ae3a98f601fc16f182d93069f`.
 Its folder/page/material geometry is GREYWARD artwork; its separately attributed
 action and extension glyphs are derived from Lucide/Feather and Catppuccin in
 the pinned Strata source archive recorded in `packaging/greyward-files/source.json`.
@@ -49,13 +49,13 @@ the launcher SVG and PNG are derived assets. The previous small emblem hash
 describes the historical design.
 
 Original GREYWARD application bag: `source/greyward-software.svg`, SHA-256
-`cc026f6f65e1c98ec1ae095f366bfece864a766fe9b74d29474d4b84e1139598` (25 October 2026).
+`1268205be38b6f05076ecb1f2278c7ea5f07c4e7375ba92cd167953aab95a774` (25 October 2026).
 
 Original GREYWARD photograph frame: `source/greyward-image-viewer.svg`, SHA-256
-`452f433b812e909e635a0b75df78939491306f445da5941a9967082a73f23930` (25 October 2026).
+`0567a4a712d9891423298f02ca197f573ba83547d7637eb0dcef828dda217672` (25 October 2026).
 
 Original GREYWARD machined gear: `source/greyward-settings.svg`, SHA-256
-`e88d8d47663ffd5ab5929aecc39f8d53fabec67aa416f89709afc19703af908b` (25 October 2026).
+`75c2215fea4255865b9c59fc47ca2cb1a768f11749557f355b73f441462b66be` (25 October 2026).
 
 ## Office and Trash — 17 December 2026
 

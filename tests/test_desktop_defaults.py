@@ -54,17 +54,19 @@ class DesktopDefaultsTests(unittest.TestCase):
             prefs = tomllib.loads(file.read_text())
             self.assertEqual(prefs["browser_mode"], "icons")
             self.assertEqual(prefs["icons_thumbnail_size"], 64)
+            self.assertEqual(prefs["list_hidden_columns"], ["mode"])
             self.assertEqual(prefs["text_size"], 15)
             self.assertEqual(prefs["browser_density"], "compact")
             self.assertEqual(prefs["frame_density_custom_px"], 1)
             self.assertEqual(prefs["theme"], "greyward-obsidian")
             self.assertTrue(prefs["element_glow"])
+            self.assertTrue(prefs["sidebar_show_system_mounts"])
             self.assertFalse(prefs["show_thumbnails"])
             self.assertEqual(prefs["cross_volume_drop_strategy"], "always-ask")
             self.assertTrue((root / "themes/greyward-obsidian.toml").is_file())
             self.assertTrue((root / "actions/greyward-scan/action.toml").is_file())
             self.assertFalse((root / "tabs.toml").exists())
-            custom = b'browser_mode = "columns"\n'
+            custom = b'browser_mode = "columns"\nsidebar_show_system_mounts = false\n'
             file.write_bytes(custom)
             MODULE.main()
             self.assertEqual(file.read_bytes(), custom)
@@ -115,6 +117,18 @@ class DesktopDefaultsTests(unittest.TestCase):
             config.write_bytes(b'theme = "my-theme"\n')
             MODULE.seed(config, b'theme = "greyward-obsidian"\n')
             self.assertEqual(config.read_bytes(), b'theme = "my-theme"\n')
+
+    def test_graphite_upgrade_only_replaces_known_defaults_once(self):
+        with tempfile.TemporaryDirectory() as path:
+            dest = Path(path) / 'obsidian.toml'
+            for data in (b'old', b'previous', b'personal'):
+                dest.write_bytes(data)
+                approved = tuple(hashlib.sha256(d).hexdigest() for d in (b'old', b'previous'))
+                for _ in range(2):
+                    MODULE.seed_managed(dest, b'new', approved, '.pre-graphite')
+                self.assertEqual(dest.read_bytes(), data if data == b'personal' else b'new')
+            self.assertEqual((Path(path) / 'obsidian.toml.pre-graphite').read_bytes(), b'old')
+
 
     def test_only_exact_factory_theme_updates_and_original_backup_survives(self):
         with tempfile.TemporaryDirectory() as directory:

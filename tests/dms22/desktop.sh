@@ -70,6 +70,7 @@ hosts() {
 }
 hosts 2
 sleep 1
+python3 -IB /exercise/settings.py
 # Native DMS serializes migrated session data on the first write.
 dms ipc call inhibit enableFor 1
 sleep .8
@@ -89,7 +90,7 @@ for ((i=1; i<=$2; i++)); do
     echo "$i $(($(date +%s%3N)-start))"
 done
 for output in HEADLESS-1 HEADLESS-2; do grim -o "$output" - | sha256sum; done
-if grep -E 'TypeError|ReferenceError|Binding loop|Cannot assign' /tmp/dms.log; then exit 1; fi
+if grep -E 'TypeError|ReferenceError|Binding loop|Cannot assign|Failed to load LazyLoader component.*Settings' /tmp/dms.log; then exit 1; fi
 python3 -IB - <<'PY'
 import json
 from pathlib import Path
@@ -100,7 +101,7 @@ for name in ['.config/dms/settings.json','.local/state/dms/session.json']:
         assert data['configVersion'] == 8
         assert data.get('barPinnedApps', []) == []
     else:
-        assert data['configVersion'] == 52
+        assert data['configVersion'] == 55
         assert all(bar.get('id') != 'greyward-notices' for bar in data['barConfigs'])
         center = [w['id'] if isinstance(w,dict) else w for w in data['barConfigs'][0]['centerWidgets']]
         assert 'greywardSecure' in center and 'clock' in center and 'island' not in center

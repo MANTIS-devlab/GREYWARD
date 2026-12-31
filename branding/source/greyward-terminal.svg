@@ -1,12 +1,25 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 128 128">
   <title>GREYWARD Terminal</title>
   <defs>
-    <linearGradient id="blue" x2="0" y2="1"><stop offset="0" stop-color="#91b3c7"/><stop offset="0.5" stop-color="#6487a0"/><stop offset="1" stop-color="#385773"/></linearGradient>
-    <linearGradient id="alloy" x2="1" y2="0"><stop offset="0" stop-color="#8195a5"/><stop offset="0.333" stop-color="#f6f9fa"/><stop offset="0.667" stop-color="#d4e0e6"/><stop offset="1" stop-color="#9aacb7"/></linearGradient>
+    <linearGradient id="frame" x2=".12" y2="1">
+      <stop stop-color="#D2E0E9"/><stop offset=".45" stop-color="#8FA7B7"/><stop offset="1" stop-color="#4D6171"/>
+    </linearGradient>
+    <linearGradient id="rail" x2="0" y2="1">
+      <stop stop-color="#E9F0F5"/><stop offset="1" stop-color="#A2B5C3"/>
+    </linearGradient>
+    <linearGradient id="screen" x2=".18" y2="1">
+      <stop stop-color="#253746"/><stop offset=".65" stop-color="#101D28"/><stop offset="1" stop-color="#0B141D"/>
+    </linearGradient>
   </defs>
-  <path d="M19 30L55 65 19 101" stroke="#283d4d" stroke-width="20" fill="none" stroke-linejoin="round"/>
-  <path d="M19 27L55 62 19 98" stroke="url(#alloy)" stroke-width="17" stroke-linejoin="round" fill="none"/>
-  <path d="M65 90H116V105H65Z" fill="#213744"/>
-  <path d="M65 87H116V101H65Z" fill="url(#blue)"/>
-  <path d="M66 88H115" stroke="#bdd5e2" stroke-width="2"/>
+  <rect x="5" y="16" width="118" height="96" rx="10" fill="url(#frame)" stroke="#6D8597" stroke-width="2"/>
+  <path d="M6 38V26Q6 17 15 17H113Q122 17 122 26V38Z" fill="url(#rail)"/>
+  <path d="M9 24Q10 19 16 19H112Q118 19 119 24" fill="none" stroke="#FBFDFE" stroke-width="1.8"/>
+  <circle cx="19" cy="28" r="4.3" fill="#324A5D"/>
+  <circle cx="33" cy="28" r="4.3" fill="#6B8293"/>
+  <path d="M95 28H111" stroke="#627B8A" stroke-width="3.5" stroke-linecap="round"/>
+  <path d="M10 38H118V99Q118 106 111 106H17Q10 106 10 99Z" fill="url(#screen)" stroke="#101E2B" stroke-width="2.2"/>
+  <path d="M11 41H117" stroke="#405468" stroke-width="2"/>
+  <path d="M26 54 48 71 26 88" fill="none" stroke="#E5F5FC" stroke-width="10" stroke-linejoin="round"/>
+  <path d="M58 84H88" stroke="#A0E2DD" stroke-width="9"/>
+  <path d="M15 108H113" stroke="#8FA7BB" stroke-width="1.5"/>
 </svg>

@@ -1,0 +1,275 @@
+--- a/quickshell/Services/BrightnessService.qml
++++ b/quickshell/Services/BrightnessService.qml
+@@ -497,27 +497,19 @@
+     }
+ 
+     function screenBrightnessTargets(screen) {
+-        const targets = screenAutoTargets(screen);
+-        if (targets.length > 0)
+-            return targets;
+-        const fallback = getDefaultDevice();
+-        return fallback ? [fallback] : [];
++        // A missing screen during a KVM switch is not a request for the laptop panel.
++        const screens = Quickshell.screens || [];
++        const name = typeof screen === "string" ? screen : screen?.name;
++        const live = name ? screens.find(s => s.name === name) : screens.length === 1 ? screens[0] : null;
++        return live ? screenAutoTargets(live) : [];
+     }
+ 
+     function sliderDefaultTargets(screen, widgetDeviceName, explicitDevice = false) {
+         if (!brightnessAvailable || !devices || devices.length === 0)
+             return [];
+-        if (explicitDevice && widgetDeviceName && getCurrentDeviceInfoByName(widgetDeviceName))
+-            return [widgetDeviceName];
+-        const targets = screenAutoTargets(screen);
+-        if (targets.length > 0)
+-            return targets;
+-        if (widgetDeviceName && getCurrentDeviceInfoByName(widgetDeviceName))
+-            return [widgetDeviceName];
+-        if (currentDevice && getCurrentDeviceInfoByName(currentDevice))
+-            return [currentDevice];
+-        const fallback = getDefaultDevice();
+-        return fallback ? [fallback] : [];
++        if (explicitDevice && widgetDeviceName)
++            return getCurrentDeviceInfoByName(widgetDeviceName) ? [widgetDeviceName] : [];
++        return screenBrightnessTargets(screen);
+     }
+ 
+     function adjustScreenBrightness(screen, step, direction) {
+@@ -790,7 +782,7 @@
+ 
+     function updateDeviceBrightnessDisplay(deviceName) {
+         brightnessVersion++;
+-        brightnessChanged();
++        brightnessChanged(false, [deviceName]);
+     }
+ 
+     Connections {
+@@ -889,7 +881,9 @@
+             const targets = device ? [device] : root.getPreferredDevices();
+             const actualDevice = targets[0];
+ 
+-            if (actualDevice && !root.devices.some(d => d.id === actualDevice))
++            if (!actualDevice)
++                return "No brightness control assigned to this screen";
++            if (!root.devices.some(d => d.id === actualDevice))
+                 return "Device not found: " + actualDevice;
+ 
+             const deviceInfo = actualDevice ? root.getCurrentDeviceInfoByName(actualDevice) : null;
+@@ -912,7 +906,9 @@
+             const targets = device ? [device] : root.getPreferredDevices();
+             const actualDevice = targets[0];
+ 
+-            if (actualDevice && !root.devices.some(d => d.id === actualDevice))
++            if (!actualDevice)
++                return "No brightness control assigned to this screen";
++            if (!root.devices.some(d => d.id === actualDevice))
+                 return "Device not found: " + actualDevice;
+ 
+             const stepValue = parseInt(step || "5");
+@@ -938,7 +934,9 @@
+             const targets = device ? [device] : root.getPreferredDevices();
+             const actualDevice = targets[0];
+ 
+-            if (actualDevice && !root.devices.some(d => d.id === actualDevice))
++            if (!actualDevice)
++                return "No brightness control assigned to this screen";
++            if (!root.devices.some(d => d.id === actualDevice))
+                 return "Device not found: " + actualDevice;
+ 
+             const stepValue = parseInt(step || "5");
+--- a/quickshell/Modules/DBar/Widgets/ControlCenterButton.qml
++++ b/quickshell/Modules/DBar/Widgets/ControlCenterButton.qml
+@@ -200,16 +200,8 @@
+         return BrightnessService.brightnessIconName(BrightnessService.getCurrentDeviceInfoByName(deviceName), BrightnessService.getDeviceBrightness(deviceName));
+     }
+ 
+-    function getBrightnessTargets() {
+-        const pinned = BrightnessService.screenPinnedDevices(root.parentScreen ?? root.screenName);
+-        if (pinned.length > 0)
+-            return pinned;
+-        const targets = BrightnessService.screenBrightnessTargets(root.parentScreen ?? root.screenName);
+-        return targets.length > 0 ? targets : [BrightnessService.getDefaultDevice()];
+-    }
+-
+     function getEffectiveBrightnessDevice() {
+-        return getBrightnessTargets()[0];
++        return BrightnessService.screenBrightnessTargets(root.parentScreen ?? root.screenName)[0] ?? "";
+     }
+ 
+     function stepWheelAccumulator(accumulatorKey, wheelEvent, delta) {
+--- a/quickshell/Modules/ControlCenter/Details/BrightnessDetail.qml
++++ b/quickshell/Modules/ControlCenter/Details/BrightnessDetail.qml
+@@ -25,8 +25,7 @@
+ 
+     readonly property string title: I18n.tr("Brightness")
+     readonly property var devices: BrightnessService.devices || []
+-    readonly property bool multipleDevices: devices.length > 1
+-    readonly property bool showPins: screenName.length > 0 && multipleDevices
++    readonly property bool showPins: screenName.length > 0 && (devices.length > 1 || devices.some(d => d.class === "ddc"))
+     readonly property var activeTargets: {
+         CacheData.brightnessDevicePins;
+         BrightnessService.devices;
+--- a/quickshell/Modules/ControlCenter/Widgets/CcSliderRow.qml
++++ b/quickshell/Modules/ControlCenter/Widgets/CcSliderRow.qml
+@@ -29,6 +29,7 @@
+     property alias valueOverride: slider.valueOverride
+     property alias wheelStep: slider.wheelStep
+     property bool sliderEnabled: true
++    property string inactiveHint: ""
+     property alias isDragging: slider.isDragging
+     readonly property bool tall: height >= CcMetrics.gridRowUnit * 2
+     readonly property bool expressive: widgetData?.sliderStyle === "expressive"
+@@ -66,6 +67,7 @@
+ 
+     Item {
+         id: content
++        visible: root.inactiveHint === ""
+         anchors.fill: parent
+         anchors.margins: root.contentPadding
+ 
+--- a/quickshell/Modules/ControlCenter/Widgets/BrightnessSliderRow.qml
++++ b/quickshell/Modules/ControlCenter/Widgets/BrightnessSliderRow.qml
+@@ -1,6 +1,8 @@
+ import QtQuick
++import Quickshell
+ import qs.Common
+ import qs.Services
++import qs.DCommon.Widgets
+ 
+ CcSliderRow {
+     id: root
+@@ -38,6 +40,41 @@
+     minimum: BrightnessService.brightnessMinimum(targetDevice)
+     maximum: BrightnessService.brightnessMaximum(targetDevice)
+ 
++    inactiveHint: sliderEnabled ? "" : explicitDevice ? qsTr("Device unavailable")
++        : BrightnessService.devices.some(d => d.class === "ddc") ? qsTr("Choose a monitor")
++        : qsTr("Picture & Color")
++    function openControl() {
++        if (explicitDevice || BrightnessService.devices.some(d => d.class === "ddc")) root.expandClicked();
++        else Quickshell.execDetached(["/usr/bin/greyward-picture"]);
++    }
++
++    Row {
++        visible: root.inactiveHint !== ""
++        anchors.centerIn: parent
++        width: Math.min(parent.width, hint.implicitWidth + action.width + spacing)
++        spacing: Theme.spacingS
++        DActionButton {
++            id: action
++            iconName: "brightness_medium"
++            buttonSize: Math.min(root.actionSize, root.height)
++            enabled: root.interactive
++            tooltipText: root.inactiveHint
++            Accessible.name: root.inactiveHint
++            onClicked: root.openControl()
++        }
++        StyledText {
++            id: hint
++            anchors.verticalCenter: parent.verticalCenter
++            width: Math.max(0, parent.width - action.width - parent.spacing)
++            TapHandler { enabled: root.interactive; onTapped: root.openControl() }
++            HoverHandler { cursorShape: Qt.PointingHandCursor }
++            text: root.inactiveHint
++            color: Theme.surfaceVariantText
++            font.pixelSize: Theme.fontSizeSmall
++            elide: Text.ElideRight
++        }
++    }
++
+     onIconClicked: expandClicked()
+ 
+     onSliderValueChanged: newValue => {
+--- a/quickshell/tests/brightness-groups.test.mjs
++++ b/quickshell/tests/brightness-groups.test.mjs
+@@ -55,6 +55,7 @@
+     for (const name of [
+         "isDeviceUserControlled",
+         "updateSingleDevice",
++        "updateDeviceBrightnessDisplay",
+         "updateFromBrightnessState",
+         "getDeviceBrightness",
+         "getCurrentDeviceInfoByName",
+@@ -213,7 +214,7 @@
+ 
+     assert.deepEqual(plain(context.screenBrightnessTargets({ name: "eDP-1" })), ["backlight:intel_backlight"]);
+     assert.deepEqual(plain(context.screenBrightnessTargets("DP-1")), ["ddc:i2c-7"]);
+-    assert.deepEqual(plain(context.screenBrightnessTargets("HDMI-A-1")), ["software:HDMI-A-1"]);
++    assert.deepEqual(plain(context.screenBrightnessTargets("HDMI-A-1")), []); // not connected
+ 
+     context.CacheData.brightnessDevicePins = { "DP-1": ["ddc:i2c-7", "backlight:intel_backlight"] };
+     assert.deepEqual(plain(context.screenBrightnessTargets({ name: "DP-1" })), ["ddc:i2c-7", "backlight:intel_backlight"]);
+@@ -221,7 +222,7 @@
+     // With two external screens and unpinned DDC, avoid guessing the wrong external monitor
+     context.CacheData.brightnessDevicePins = {};
+     context.Quickshell.screens = [{ name: "eDP-1" }, { name: "DP-1" }, { name: "DP-2" }];
+-    assert.deepEqual(plain(context.screenBrightnessTargets({ name: "DP-1" })), ["backlight:intel_backlight"]);
++    assert.deepEqual(plain(context.screenBrightnessTargets({ name: "DP-1" })), []);
+ });
+ 
+ test("adjustScreenBrightness steps groups, clamps bounds, and skips hardware writes when already at min or max", () => {
+@@ -428,7 +429,7 @@
+     assert.deepEqual(plain(context.screenPinnedDevices("DP-2")), ["ddc:a"]);
+ });
+ 
+-test("sliderDefaultTargets enforces explicit device, legacy fallback, and pins", () => {
++test("sliderDefaultTargets respects assignments without guessing on disconnect", () => {
+     const context = service({
+         Quickshell: { screens: [{ name: "DP-3" }, { name: "HDMI-A-1" }] },
+         devices: [
+@@ -452,20 +453,20 @@
+     assert.deepEqual(plain(context.sliderDefaultTargets("DP-3", "leds:kbd_backlight", false)), ["software:DP-3", "software:HDMI-A-1"]);
+     assert.deepEqual(plain(context.sliderDefaultTargets("DP-3", "leds:kbd_backlight", true)), ["leds:kbd_backlight"]);
+ 
+-    // Unplugged explicit widgetDeviceName falls back cleanly to pins -> matched -> currentDevice -> default
+-    assert.deepEqual(plain(context.sliderDefaultTargets("DP-3", "ddc:unplugged", true)), ["software:DP-3", "software:HDMI-A-1"]);
+-
+-    // Ambiguous 2x external DDC falls back to widgetDeviceName -> currentDevice -> getDefaultDevice()
++    // A disconnected explicit target must never redirect writes to other monitors.
++    assert.deepEqual(plain(context.sliderDefaultTargets("DP-3", "ddc:unplugged", true)), []);
++
+     context.CacheData.brightnessDevicePins = {};
+     context.devices = [
+         { id: "ddc:i2c-1", class: "ddc" },
+         { id: "ddc:i2c-2", class: "ddc" }
+     ];
+     context.currentDevice = "ddc:i2c-2";
+-    assert.deepEqual(plain(context.sliderDefaultTargets("DP-3", "ddc:i2c-1")), ["ddc:i2c-1"]);
+-    assert.deepEqual(plain(context.sliderDefaultTargets("DP-3", "")), ["ddc:i2c-2"]);
++    assert.deepEqual(plain(context.sliderDefaultTargets("DP-3", "ddc:i2c-1")), []);
++    assert.deepEqual(plain(context.sliderDefaultTargets("DP-3", "")), []);
++    assert.deepEqual(plain(context.sliderDefaultTargets("DP-3", "ddc:i2c-1", true)), ["ddc:i2c-1"]);
+     context.currentDevice = "";
+-    assert.deepEqual(plain(context.sliderDefaultTargets("DP-3", "")), ["ddc:i2c-1"]);
++    assert.deepEqual(plain(context.sliderDefaultTargets("DP-3", "")), []);
+ 
+     // Unavailable service/empty devices return empty targets
+     context.brightnessAvailable = false;
+@@ -501,3 +502,26 @@
+     assert.equal(context.devices[1].percentage, 90);
+     assert.equal(context.devices[1].displayMax, 50);
+ });
++
++test("closed lid, KVM, reconnect and brightness preference refresh", () => {
++    const signals = [];
++    const panel = "backlight:amdgpu_bl2";
++    const ctx = service({
++        Quickshell: { screens: [{ name: "DP-2" }, { name: "HDMI-A-1" }] },
++        currentDevice: panel, devices: [{ id: panel, class: "backlight" }],
++        brightnessAvailable: true, brightnessVersion: 0,
++        brightnessChanged: (...args) => signals.push(args),
++        setGroupBrightness: () => assert.fail("unrelated device write")
++    });
++    for (const screen of ctx.Quickshell.screens) {
++        assert.deepEqual(plain(ctx.sliderDefaultTargets(screen.name, panel)), []);
++        assert.equal(ctx.adjustScreenBrightness(screen, 5, 1), false);
++    }
++    ctx.Quickshell.screens = [];
++    assert.deepEqual(plain(ctx.screenBrightnessTargets(null)), []);
++    ctx.Quickshell.screens = [{name: "eDP-1"}];
++    assert.deepEqual(plain(ctx.screenBrightnessTargets(null)), [panel]);
++    assert.deepEqual(plain(ctx.screenBrightnessTargets("DP-2")), []);
++    ctx.updateDeviceBrightnessDisplay(panel);
++    assert.deepEqual(plain(signals), [[false, [panel]]]);
++});

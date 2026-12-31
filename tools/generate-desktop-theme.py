@@ -76,7 +76,7 @@ def outputs(palette):
     for mode,file in (('dark','obsidian.toml'),('light','silver.toml')):
         p = palette[mode]
         fields = {'name':'name','background':'shellCanvas','surface':'surface','text':'text','accent':'accent',
-                  'danger':'error','muted':'subtle','highlight':'raised','border':'border','dim_text':'muted'}
+                  'danger':'error','muted':'subtle','highlight':'highest' if mode=='dark' else 'raised','border':'border','dim_text':'muted'}
         result['environment/session/desktop/'+file] = '# '+NOTICE+'\n'+''.join(f'{key} = "{p[role]}"\n' for key,role in fields.items())
     fields = ('surface','deep','soft','raised','text','subtle','accent','onPrimary','border')
     header = '// '+NOTICE+'\n#pragma once\nnamespace GreywardPalette {\nstruct Colors {\n'

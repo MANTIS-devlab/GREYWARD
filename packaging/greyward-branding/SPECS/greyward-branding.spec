@@ -1,6 +1,6 @@
 Name:           greyward-branding
 Version:        0.1.0
-Release:        32%{?dist}
+Release:        35%{?dist}
 Summary:        GREYWARD-owned shell, Anaconda, wallpaper, and Plymouth branding assets
 License:        GPL-3.0-only AND LicenseRef-GREYWARD-Branding
 BuildArch:      noarch
@@ -89,6 +89,7 @@ ln -s ../greyward-update-status.service %{buildroot}%{_unitdir}/system-update.ta
 
 # Theme only. Office and MailCraft retain independent upstream channels.
 install -Dm0644 %{SOURCE22} %{buildroot}%{_datadir}/icons/Greyward/scalable/apps/io.github.billsecond.mailcraft.svg
+install -Dm0644 %{SOURCE22} %{buildroot}%{_datadir}/icons/Greyward/scalable/apps/greyward-mailcraft.svg
 install -Dm0644 %{SOURCE23} %{buildroot}%{_datadir}/icons/Greyward/scalable/apps/systems.mantis.greyward.Sheets.svg
 install -Dm0644 %{SOURCE24} %{buildroot}%{_datadir}/icons/Greyward/scalable/apps/systems.mantis.greyward.Writer.svg
 install -Dm0644 %{SOURCE25} %{buildroot}%{_datadir}/icons/Greyward/scalable/apps/systems.mantis.greyward.Slides.svg
@@ -99,11 +100,19 @@ install -Dm0644 %{SOURCE26} %{buildroot}%{_datadir}/icons/Greyward/scalable/apps
 python3 -I %{SOURCE15} --script %{buildroot}%{_datadir}/plymouth/themes/greyward/greyward.script
 
 %posttrans
-# Theme-only updates must also reach already-installed kernels. Do not select
-# a theme for administrators, use uname in a target root, or touch rescue images.
-if [ "$(plymouth-set-default-theme 2>/dev/null)" = greyward ] && \
-   ls /boot/initramfs-[0-9]*.img >/dev/null 2>&1; then
-    %{_libexecdir}/greyward/verify-boot-theme && dracut --regenerate-all --force
+# Desktop-only artwork must not rewrite matching boot images. Verify the actual
+# installed copies, including theme selection, fonts and graphical plugins.
+# Do not select a theme for administrators or touch rescue images.
+if [ "$(plymouth-set-default-theme 2>/dev/null)" = greyward ]; then
+    set --
+    for image in /boot/initramfs-[0-9]*.img; do
+        case "$image" in */initramfs-0-rescue-*) continue ;; esac
+        [ -f "$image" ] || continue
+        set -- "$@" --initramfs "$image"
+    done
+    if [ "$#" -gt 0 ] && ! %{_libexecdir}/greyward/verify-boot-theme "$@"; then
+        %{_libexecdir}/greyward/verify-boot-theme && dracut --regenerate-all --force
+    fi
 fi
 
 %files
@@ -126,6 +135,15 @@ fi
 %license %{_licensedir}/%{name}/GREYWARD-Branding-NOTICE
 
 %changelog
+* Wed Dec 30 2026 MANTIS SYSTEMS - 0.1.0-35
+- Give Terminal a dark window with a silver title bar and a bright prompt.
+
+* Wed Dec 30 2026 MANTIS SYSTEMS - 0.1.0-34
+- Refine Settings, Software and Terminal icons. Preserve the launcher and Office artwork.
+
+* Tue Dec 29 2026 MANTIS SYSTEMS - 0.1.0-33
+- Redraw six desktop tools, preserve Office and verify matching boot images before regeneration.
+
 * Thu Dec 17 2026 MANTIS SYSTEMS - 0.1.0-32
 - Give the four Office launchers matching graphite faces and coloured sheets.
 
@@ -150,9 +168,6 @@ fi
 
 * Fri Nov 20 2026 MANTIS SYSTEMS - 0.1.0-25
 - Refine disk unlock and show a scrolling hexadecimal verification animation.
-
-* Wed Nov 18 2026 MANTIS SYSTEMS - 0.1.0-24
-- Brand Anaconda and Plymouth and integrate pre-storage keyboard confirmation.
 
 * Sun Nov 15 2026 MANTIS SYSTEMS - 0.1.0-23
 - Recenter Plymouth sprites when the early-boot display canvas changes.

@@ -167,7 +167,7 @@ class StateMigration(unittest.TestCase):
     @unittest.skipUnless(os.name == 'posix' and __import__('shutil').which('jq'), 'native Bash/jq pin fixture')
     def test_session_pin_seed_uses_selected_generation_and_preserves_choices(self):
         import shlex
-        for release, name in (('v1.6.2-26','DankMaterialShell'),('v2.0.0-7','dms'),('v2.0.0-8','dms'),('v2.0.0-19','dms'),('v2.2.1-1','dms')):
+        for release, name in (('v1.6.2-26','DankMaterialShell'),('v2.0.0-7','dms'),('v2.0.0-8','dms'),('v2.0.0-19','dms'),('v2.2.1-1','dms'),('v2.2.2-1','dms')):
             with self.subTest(release=release), tempfile.TemporaryDirectory() as directory:
                 base=Path(directory); state=base/'state';(state/name).mkdir(parents=True)
                 selected=base/'selector';selected.write_text(release+'\n')
@@ -199,7 +199,7 @@ class StateMigration(unittest.TestCase):
         for version in ('v2.0.0-7','v2.0.0-8','v2.0.0-19'):
             self.assertEqual(migration.release_line(version),'2.0')
         self.assertEqual(migration.release_line('v1.6.2-26'),'1.6')
-        for version in ('v2.1.0-1','v2.0.0-0','v2.0.0-08','../v2.0.0-8',None):
+        for version in ('v2.1.0-1','v2.2.3-1','v2.0.0-0','v2.0.0-08','../v2.0.0-8',None):
             with self.assertRaises(ValueError):migration.release_line(version)
 
 

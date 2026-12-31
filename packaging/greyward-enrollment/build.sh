@@ -38,8 +38,8 @@ PYDEP
 test ! -e "$output"
 mkdir -p "$output"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}
 if [[ "$(rpm -E '%fedora')" == 45 ]]; then
-  source_name=labwc-0.20.3-greyward.tar
-  source_sha=f0ff6e318961c3547e2d13c9d299a477118a194ada0be7dd6e03f5a15fa5bba1
+  source_name=labwc-0.20.4-source.tar.gz
+  source_sha=b55e7c89e3713d5f8b2abbdc89b3f6bf9908cd8c4defbb9695cce5635261c96d
 else
   source_name=labwc-0.9.6-canonical.tar
   source_sha=67fe996c4e5afd855fdbfbc3af0b05245667ec97666f463472a1961b46047f48

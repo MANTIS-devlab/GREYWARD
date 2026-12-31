@@ -1,0 +1,958 @@
+--- a/quickshell/Modules/Notifications/Popup/NotificationPopup.qml
++++ b/quickshell/Modules/Notifications/Popup/NotificationPopup.qml
+@@ -751,6 +751,7 @@
+                             // Give the verified view its entire reading interval.
+                             holdTimer();
+                             item.popup = true;
++                            item.timeLabel = Qt.binding(() => win.notificationData?.timeStr ?? "");
+                             item.provider = Qt.binding(() => win.securityClient);
+                             item.entry = Qt.binding(() => win.securityEvent ?? ({}));
+                             item.fresh = Qt.binding(() => !win.exiting && !!win.securityClient?.freshnessLeaseValid);
+@@ -770,7 +771,7 @@
+                         bodyInvokesAction: win.bodyClickInvokesAction
+                         persistImage: true
+                         showClose: true
+-                        revealControls: win.hovered || win.contextMenuActive
++                        revealControls: Theme.greywardGraphite || win.hovered || win.contextMenuActive
+                         contentOpacity: swipe.contentOpacity
+                         dismissText: I18n.tr("Clear")
+                         animateHeight: false
+--- a/quickshell/Modules/Dock/DockAppButton.qml
++++ b/quickshell/Modules/Dock/DockAppButton.qml
+@@ -35,11 +35,18 @@
+     property bool isVertical: root.options.position === SettingsData.Position.Left || root.options.position === SettingsData.Position.Right
+     property bool showWindowTitle: false
+     property string windowTitle: ""
++    readonly property bool graphiteBar: Theme.greywardGraphite && !!root.dockApps?.barHosted && root.options.position === SettingsData.Position.Bottom
+     property bool isHovered: mouseArea.containsMouse && !dragging
+     property bool showTooltip: mouseArea.containsMouse && !dragging
+     property var cachedDesktopEntry: dockApps?.desktopEntries[appData?.appId] ?? null
+     property real actualIconSize: 40
+-    readonly property real iconLoadScale: DockConfig.iconLoadScale(dockApps?.surfaceContext?.config, options)
++    readonly property real iconLoadScale: {
++        // Keep the original texture resolution at rest, including the four
++        // Office pins. The new percentage changes only the visual transform.
++        const sampling = graphiteBar && options?.enlargeOnHover && options.enlargePercentage === 112
++            ? {enlargeOnHover: true, enlargePercentage: 140} : options;
++        return DockConfig.iconLoadScale(dockApps?.surfaceContext?.config, sampling);
++    }
+     readonly property bool indicatorAtFarEdge: root.options.position === SettingsData.Position.Bottom || root.options.position === SettingsData.Position.Right
+     readonly property bool indicatorInPadding: !(root.dockApps?.barHosted ?? false)
+     readonly property real indicatorThickness: indicatorInPadding ? root.options.spacing : Math.max(0, ((isVertical ? width : height) - actualIconSize) / 2)
+@@ -501,7 +508,20 @@
+             id: iconSlot
+ 
+             anchors.fill: parent
+-            scale: root.options?.enlargeOnHover && root.isHovered ? (root.options?.enlargePercentage ?? 125) / 100 : 1
++            readonly property bool animate: root.graphiteBar && !Theme.reduceMotion && !root.dragging && (root.dockApps?.surfaceContext?.live ?? true)
++            readonly property bool raised: root.options?.enlargeOnHover && root.isHovered && (!root.graphiteBar || animate)
++            scale: root.graphiteBar && mouseArea.pressed && animate ? 0.97 : raised ? (root.options?.enlargePercentage ?? 125) / 100 : 1
++            Behavior on scale {
++                enabled: iconSlot.animate
++                NumberAnimation { duration: Theme.motionMs(mouseArea.pressed ? 70 : 110); easing.type: Easing.OutCubic }
++            }
++            transform: Translate {
++                y: iconSlot.animate && iconSlot.raised && !mouseArea.pressed ? -2 : 0
++                Behavior on y {
++                    enabled: iconSlot.animate
++                    NumberAnimation { duration: Theme.motionMs(mouseArea.pressed ? 70 : 110); easing.type: Easing.OutCubic }
++                }
++            }
+ 
+             Loader {
+                 anchors.centerIn: parent
+@@ -693,30 +713,33 @@
+                             return Math.max(4, actualIconSize * 0.1);
+                         return appData && appData.type === "grouped" && appData.windowCount > 1 ? Math.max(3, actualIconSize * 0.1) : Math.max(6, actualIconSize * 0.2);
+                     }
+-                    width: dotFocused ? baseWidth * 3 : baseWidth
++                    readonly property bool multiple: appData?.type === "grouped" && appData.windowCount > 1
++                    width: root.graphiteBar ? (multiple ? (dotFocused ? 8 : 4) : (dotFocused ? 17 : 6)) : (dotFocused ? baseWidth * 3 : baseWidth)
+                     height: {
++                        if (root.graphiteBar)
++                            return 2;
+                         if (root.options.indicatorStyle === "circle") {
+                             return Math.max(4, actualIconSize * 0.1);
+                         }
+                         return Math.max(2, actualIconSize * 0.05);
+                     }
+                     radius: height / 2
+-                    color: !appData ? "transparent" : (dotFocused ? Theme.primary : Theme.surfaceTextSecondary)
++                    color: !appData ? "transparent" : root.graphiteBar ? (dotFocused ? Theme.surfaceText : Qt.alpha(Theme.surfaceText, 0.48)) : (dotFocused ? Theme.primary : Theme.surfaceTextSecondary)
+ 
+                     Behavior on width {
+-                        enabled: root.dockApps?.surfaceContext?.live ?? true
++                        enabled: !Theme.reduceMotion && (root.dockApps?.surfaceContext?.live ?? true)
+ 
+                         NumberAnimation {
+-                            duration: Theme.expressiveDurations.expressiveDefaultSpatial
+-                            easing.type: Easing.BezierSpline
++                            duration: root.graphiteBar ? Theme.motionMs(100) : Theme.expressiveDurations.expressiveDefaultSpatial
++                            easing.type: root.graphiteBar ? Easing.OutCubic : Easing.BezierSpline
+                             easing.bezierCurve: Theme.expressiveCurves.expressiveDefaultSpatial
+                         }
+                     }
+                     Behavior on color {
+-                        enabled: root.dockApps?.surfaceContext?.live ?? true
++                        enabled: !Theme.reduceMotion && (root.dockApps?.surfaceContext?.live ?? true)
+ 
+                         ColorAnimation {
+-                            duration: Theme.expressiveDurations.expressiveFastEffects
++                            duration: root.graphiteBar ? Theme.motionMs(100) : Theme.expressiveDurations.expressiveFastEffects
+                             easing.type: Easing.BezierSpline
+                             easing.bezierCurve: Theme.expressiveCurves.expressiveFastEffects
+                         }
+--- a/plugins/greywardSecure/SecureWidget.qml
++++ b/plugins/greywardSecure/SecureWidget.qml
+@@ -7,6 +7,7 @@
+ import qs.Services
+ import qs.DCommon.Widgets
+ import qs.Modules.Plugins
++import qs.Modules.DBar.Widgets as Rail
+ import "StatusModel.js" as Status
+ import "StatePalette.js" as Palette
+ 
+@@ -45,8 +46,8 @@
+     readonly property var activities: showingSnapshot ? presentation.activity || [] : []
+     readonly property var primaryItem: items.length ? items[0] : null
+     readonly property var assessment: Status.card("protection", presentation, fresh, provider !== null)
+-    readonly property string statusLabel: !displayFresh ? initialized ? qsTr("Unavailable") : qsTr("Connecting") : !fresh ? qsTr("Refreshing security status") : assessment.value
+-    readonly property string statusReason: !displayFresh ? initialized ? qsTr("Status unavailable. Open Security Center and refresh to check again.") : qsTr("Reading security status") : !fresh ? qsTr("The last confirmed status is shown. Actions are paused while GREYWARD refreshes it.") : assessment.detail
++    readonly property string statusLabel: !displayFresh ? initialized ? root.local(qsTr("Unavailable"), "Indisponible") : root.local(qsTr("Connecting"), "Connexion") : !fresh ? root.local(qsTr("Refreshing security status"), "Actualisation en cours") : label(assessment.value)
++    readonly property string statusReason: !displayFresh ? initialized ? root.local(qsTr("Status unavailable. Open Security Center and refresh to check again."), "État indisponible. Ouvrez le Centre de sécurité et actualisez le statut.") : root.local(qsTr("Reading security status"), "Lecture de l’état de sécurité") : !fresh ? root.local(qsTr("The last confirmed status is shown. Actions are paused while GREYWARD refreshes it."), "Dernier état confirmé. Les actions reprendront après actualisation.") : label(assessment.detail)
+     readonly property color accent: assessment.signal === "unknown" ? Theme.surfaceVariantText : Palette.color(assessment.signal, Theme.isLightMode)
+     readonly property var liveIcons: {
+         const result = []; const seen = {};
+@@ -60,8 +61,43 @@
+         return result.sort((a, b) => sensor(b) - sensor(a));
+     }
+     readonly property bool hasAttention: fresh && attentionId !== "" && items.some(item => item.id === attentionId)
+-    readonly property string attentionLabel: primaryItem?.kind === "usb" ? qsTr("Device approval") : primaryItem?.severity === "CRITICAL" ? qsTr("Threat detected") : qsTr("Review needed")
+-    readonly property string accessibleSummary: qsTr("Security Center: %1").arg(statusLabel) + (activities.length ? ". " + activities.map(item => item.title).join(", ") : "")
++    readonly property string attentionLabel: primaryItem?.kind === "usb" ? root.local(qsTr("Device approval"), "Autorisation du périphérique") : primaryItem?.severity === "CRITICAL" ? root.local(qsTr("Threat detected"), "Menace détectée") : root.local(qsTr("Review needed"), "Vérification requise")
++    readonly property string accessibleSummary: root.local(qsTr("Security Center: %1"), "Centre de sécurité : %1").arg(statusLabel) + (activities.length ? ". " + activities.map(item => root.activityTitle(item)).join(", ") : "")
++
++    // Translate the fixed shell vocabulary only. Device names, descriptions
++    // and unrecognized values belong to the provider and stay plain text.
++    readonly property bool french: Qt.locale().name.startsWith("fr")
++    function local(en, fr) { return french ? fr : en; }
++    function label(value) {
++        if (!french) return value;
++        switch (value) {
++        case "Protected": return "Protégé";
++        case "Review needed": return "Vérification requise";
++        case "Threat needs attention": return "Menace à examiner";
++        case "Status unavailable": return "État indisponible";
++        case "Review security findings.": return "Vérifiez les alertes de sécurité.";
++        case "Review the observed system checks in Security Center.": return "Consultez les contrôles du système dans le Centre de sécurité.";
++        default: return value;
++        }
++    }
++
++    function activityTitle(row) {
++        if (!french) return row.title;
++        if (row.kind === "microphone" && row.title === "Microphone in use") return "Microphone utilisé";
++        if (row.kind === "camera" && row.title === "Camera in use") return "Caméra utilisée";
++        if (row.kind === "screen" && row.title === "Screen sharing active") return "Partage d’écran actif";
++        if (row.kind === "usb" && row.title === "USB device") return "Périphérique USB";
++        return row.title;
++    }
++    function activityDetail(row) {
++        if (!french || row.kind !== "usb") return row.detail;
++        switch (row.detail) {
++        case "Device rule matched": return "Autorisé par une règle dédiée";
++        case "Allowed by general policy": return "Autorisé par la règle générale";
++        case "Allowed now": return "Accès autorisé";
++        default: return row.detail;
++        }
++    }
+ 
+     function refreshSummary() { provider?.refreshSummary(); }
+     function openRoute(route, resourceRef) { provider?.openRoute(route, resourceRef); }
+@@ -74,7 +110,8 @@
+     component SecurityButton: DButton {
+         property bool primary: false
+         textColor: primary ? Theme.onPrimary : Theme.surfaceText
+-        backgroundColor: primary ? Theme.primary : Theme.surfaceContainerHigh
++        backgroundColor: primary ? Theme.primary : Theme.greywardGraphite ? "transparent" : Theme.surfaceContainerHigh
++        radius: Theme.greywardGraphite ? 7 - pressProgress : restRadius + (pressedRadius - restRadius) * pressProgress
+         Accessible.name: text
+     }
+     component CompactStatus: Item {
+@@ -104,7 +141,7 @@
+                     Accessible.ignored: true
+                 }
+             }
+-            Repeater { model: vertical ? [] : root.liveIcons.slice(0,2); delegate: DIcon { required property var modelData; name: modelData.icon; size: root.iconSize; color: modelData.kind === "camera" || modelData.kind === "microphone" ? Theme.primary : Theme.surfaceText; anchors.verticalCenter: parent.verticalCenter } }
++            Repeater { model: vertical ? [] : root.liveIcons.slice(0,2); delegate: Rail.GreywardStatusIcon { required property var modelData; name: modelData.icon; size: root.iconSize; color: modelData.kind === "camera" || modelData.kind === "microphone" ? Theme.primary : Theme.surfaceText; anchors.verticalCenter: parent.verticalCenter } }
+             Text { visible: !vertical && root.liveIcons.length > 2; text: "+" + (root.liveIcons.length - 2); color: Theme.surfaceText; font.pixelSize: 11; anchors.verticalCenter: parent.verticalCenter }
+             Text { visible: !vertical && root.hasAttention && root.parentScreen?.width >= 1600; width: visible ? Math.min(144, implicitWidth + 4) : 0; text: root.attentionLabel; color: root.accent; font.family: Theme.fontFamily; font.pixelSize: 12; elide: Text.ElideRight; anchors.verticalCenter: parent.verticalCenter }
+         }
+@@ -122,15 +159,16 @@
+     popoutContent: Component {
+         Rectangle {
+             width: root.flyoutWidth - Theme.spacingXL * 2
+-            implicitHeight: Math.min(content.implicitHeight + footer.implicitHeight + 54, root.flyoutHeightLimit)
++            implicitHeight: Math.min(content.implicitHeight + footer.implicitHeight + 46, root.flyoutHeightLimit)
+             height: implicitHeight
+             radius: 12
+-            color: Theme.surfaceContainer
++            color: Theme.greywardGraphite ? Qt.alpha(Theme.surfaceContainer, 0.79) : Theme.surfaceContainer
++            border.width: Theme.greywardGraphite ? 0 : 1
+             border.color: Theme.outlineVariant
+             SecurityViewport {
+                 id: scroller
+                 anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right
+-                anchors.bottom: footer.top; anchors.margins: 20; anchors.bottomMargin: 14
++                anchors.bottom: footer.top; anchors.margins: 16; anchors.bottomMargin: 14
+                 body: content
+                 onContentHeightChanged: if (profiles.visible) {
+                     const top = profileToggle.mapToItem(content, 0, 0).y;
+@@ -141,23 +179,24 @@
+                     width: scroller.width; spacing: 12
+                     RowLayout {
+                         Layout.fillWidth: true; spacing: 12
+-                        SecuritySeal { accent: root.accent }
++                        SecuritySeal { accent: root.accent; implicitWidth: 48 }
+                         ColumnLayout {
+                             Layout.fillWidth: true; Layout.minimumWidth: 0; spacing: 2
+                             StyledText {
+-                                text: qsTr("Security Center").toUpperCase()
++                                text: root.local(qsTr("Security Center"), "Centre de sécurité").toUpperCase()
+                                 color: Theme.surfaceVariantText; font.pixelSize: Theme.fontSizeSmall - 1
+                                 font.letterSpacing: 1.4; font.weight: Font.DemiBold
+                                 Layout.fillWidth: true; wrapMode: Text.Wrap
+                             }
+                             StyledText {
+                                 text: root.statusLabel; color: root.accent; textFormat: Text.PlainText
+-                                font.pixelSize: Theme.fontSizeXLarge + 3; font.weight: Font.DemiBold
++                                font.pixelSize: Theme.fontSizeXLarge; font.weight: Font.DemiBold
+                                 Layout.fillWidth: true; wrapMode: Text.Wrap
+                             }
+                         }
+                     }
+                     StyledText {
++                        visible: root.statusReason !== "" && !(root.fresh && root.primaryItem && root.primaryItem.detail === root.statusReason)
+                         text: root.statusReason; textFormat: Text.PlainText; color: Theme.surfaceText
+                         font.pixelSize: Theme.fontSizeSmall + 1; Layout.fillWidth: true; wrapMode: Text.Wrap
+                     }
+@@ -169,32 +208,37 @@
+                             Layout.fillWidth: true
+                         }
+                     }
+-                    SecurityButton { visible: root.items.length > 1; text: root.otherItemsOpen ? qsTr("Show less") : qsTr("%1 more items").arg(root.items.length - 1); onClicked: root.otherItemsOpen = !root.otherItemsOpen }
++                    SecurityButton { visible: root.items.length > 1; text: root.otherItemsOpen ? root.local(qsTr("Show less"), "Réduire") : root.local(qsTr("%1 more items"), "Autres alertes (%1)").arg(root.items.length - 1); onClicked: root.otherItemsOpen = !root.otherItemsOpen }
+                     Rectangle { visible: root.activities.length > 0; Layout.fillWidth: true; height: 1; color: Theme.outlineVariant }
+-                    Text { visible: root.activities.length > 0; text: qsTr("Live activity"); color: Theme.surfaceVariantText; font.family: Theme.fontFamily; font.pixelSize: 12; font.weight: Font.Medium }
++                    Text { visible: root.activities.length > 0; text: root.local(qsTr("Live activity"), "Activité en cours").toUpperCase(); color: Theme.surfaceVariantText; font.family: Theme.fontFamily; font.pixelSize: Theme.fontSizeSmall - 1; font.letterSpacing: 1.15; font.weight: Font.DemiBold }
+                     Repeater {
+                         model: root.activityOpen ? root.activities : root.activities.slice(0,3)
+                         delegate: Item {
+                             required property var modelData
+-                            Layout.fillWidth: true; implicitHeight: Math.max(40, activityText.implicitHeight + 8)
++                            Layout.fillWidth: true; implicitHeight: Math.max(40, activityText.implicitHeight + 6)
+                             RowLayout {
+                                 anchors.fill: parent; spacing: 10
+-                                DIcon { name: modelData.icon; size: 18; color: modelData.kind === "microphone" || modelData.kind === "camera" ? Theme.primary : Theme.surfaceText }
++                                Rail.GreywardStatusIcon { name: modelData.icon; size: 18; color: modelData.kind === "microphone" || modelData.kind === "camera" ? Theme.primary : Theme.surfaceText }
+                                 ColumnLayout {
+                                     id: activityText; Layout.fillWidth: true; spacing: 2
+-                                    Text { textFormat: Text.PlainText; text: modelData.title; color: Theme.surfaceText; font.pixelSize: 13; font.family: Theme.fontFamily; elide: Text.ElideRight; Layout.fillWidth: true }
+-                                    Text { textFormat: Text.PlainText; text: modelData.detail; color: Theme.surfaceVariantText; font.pixelSize: 12; font.family: Theme.fontFamily; wrapMode: Text.Wrap; Layout.fillWidth: true }
++                                    Text { textFormat: Text.PlainText; text: root.activityTitle(modelData); color: Theme.surfaceText; font.pixelSize: Theme.fontSizeMedium; font.weight: Font.Medium; font.family: Theme.fontFamily; wrapMode: Text.Wrap; Layout.fillWidth: true }
++                                    Text { textFormat: Text.PlainText; visible: !!modelData.detail && modelData.detail !== modelData.title; text: root.activityDetail(modelData); color: Theme.surfaceVariantText; font.pixelSize: Theme.fontSizeSmall; font.family: Theme.fontFamily; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                                 }
+-                                SecurityButton { text: qsTr("View"); Accessible.name: qsTr("View %1").arg(modelData.title); onClicked: root.openRoute(modelData.route) }
++                                SecurityButton {
++                                    iconName: "arrow_forward"; iconSize: 16; horizontalPadding: 8
++                                    text: root.local(qsTr("View"), "Voir")
++                                    Accessible.name: root.local(qsTr("View %1"), "Voir %1").arg(root.activityTitle(modelData))
++                                    onClicked: root.openRoute(modelData.route)
++                                }
+                             }
+                         }
+                     }
+-                    SecurityButton { visible: root.activities.length > 3; text: root.activityOpen ? qsTr("Show less activity") : qsTr("All activity (%1)").arg(root.activities.length); onClicked: root.activityOpen = !root.activityOpen }
++                    SecurityButton { visible: root.activities.length > 3; text: root.activityOpen ? root.local(qsTr("Show less activity"), "Réduire") : root.local(qsTr("All activity (%1)"), "Toute l’activité (%1)").arg(root.activities.length); onClicked: root.activityOpen = !root.activityOpen }
+                     Rectangle { Layout.fillWidth: true; height: 1; color: Qt.alpha(Theme.surfaceText, 0.10) }
+                     RowLayout {
+                         Layout.fillWidth: true
+                         SecurityButton {
+-                            text: root.detailsOpen ? qsTr("Hide details") : qsTr("Protection details")
++                            text: root.detailsOpen ? root.local(qsTr("Hide details"), "Masquer les détails") : root.local(qsTr("Protection details"), "Détails de la protection")
+                             iconName: root.detailsOpen ? "expand_less" : "expand_more"
+                             backgroundColor: "transparent"
+                             horizontalPadding: 2; wrapText: true
+@@ -204,7 +248,7 @@
+                         Item { Layout.fillWidth: true }
+                         SecurityButton {
+                             iconName: "refresh"; minimumWidth: 34; horizontalPadding: 5
+-                            tooltipText: qsTr("Refresh status"); Accessible.name: tooltipText
++                            tooltipText: root.local(qsTr("Refresh status"), "Actualiser"); Accessible.name: tooltipText
+                             busy: root.requestPending; enabled: !busy
+                             onClicked: root.refreshSummary()
+                         }
+@@ -215,12 +259,12 @@
+                             required property var modelData
+                             Layout.fillWidth: true
+                             Text { textFormat: Text.PlainText; text: modelData.label; color: Theme.surfaceVariantText; font.family: Theme.fontFamily; font.pixelSize: 12; Layout.fillWidth: true; wrapMode: Text.Wrap }
+-                            Text { text: root.fresh ? modelData.value : qsTr("Unavailable"); color: Theme.surfaceText; font.family: Theme.fontFamily; font.pixelSize: 12; Layout.maximumWidth: content.width * 0.53; horizontalAlignment: Text.AlignRight; wrapMode: Text.Wrap; textFormat: Text.PlainText }
++                            Text { text: root.fresh ? modelData.value : root.local(qsTr("Unavailable"), "Indisponible"); color: Theme.surfaceText; font.family: Theme.fontFamily; font.pixelSize: 12; Layout.maximumWidth: content.width * 0.53; horizontalAlignment: Text.AlignRight; wrapMode: Text.Wrap; textFormat: Text.PlainText }
+                         } }
+                         SecurityButton {
+                             id: profileToggle
+                             visible: root.fresh && root.presentation.capabilities?.privacy_profile_change === true
+-                            text: qsTr("Change privacy profile")
++                            text: root.local(qsTr("Change privacy profile"), "Changer le profil de confidentialité")
+                             onClicked: root.profileMenuOpen = !root.profileMenuOpen
+                         }
+                         Flow {
+@@ -236,10 +280,10 @@
+             ColumnLayout {
+                 id: footer
+                 anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+-                anchors.margins: 20; spacing: 8
++                anchors.margins: 16; spacing: 8
+                 SecurityButton {
+                     iconName: "open_in_new"; wrapText: true; maximumWidth: footer.width
+-                    text: root.launchPending ? qsTr("Opening Security Center…") : qsTr("Open Security Center")
++                    text: root.launchPending ? root.local(qsTr("Opening Security Center…"), "Ouverture en cours…") : root.local(qsTr("Open Security Center"), "Ouvrir le Centre de sécurité")
+                     primary: true; busy: root.launchPending
+                     enabled: !!root.provider && !busy; Layout.fillWidth: true
+                     onClicked: root.openSecurityCenter()
+--- a/quickshell/Modules/DBar/Widgets/WorkspaceSwitcher.qml
++++ b/quickshell/Modules/DBar/Widgets/WorkspaceSwitcher.qml
+@@ -60,7 +60,7 @@
+         property bool contained: false
+ 
+         readonly property real lineThickness: root.linesStyle && hasLabel && root.compactIndicators
+-            ? Math.max(2, Math.round(root.widgetThickness / 14))
++            ? (Theme.greywardGraphite && !root.isVertical ? 2 : Math.max(2, Math.round(root.widgetThickness / 14)))
+             : Math.max(Theme.spacingXXS, root.widgetThickness * (isActive ? root.activeSlimRatio : root.slimRatio))
+         // a label scales the whole shape with the bar font, up to the widget thickness, so every style keeps its proportions
+         readonly property bool labeled: !root.linesStyle && !root.opt("showWorkspaceApps") && hasLabel
+@@ -676,8 +676,8 @@
+                 property bool entering: false
+                 // pills coming and going settle without overshoot
+                 readonly property bool settling: isLeaving || entering
+-                readonly property var sizeCurve: settling ? Theme.expressiveCurves.expressiveEffects : Theme.expressiveCurves.expressiveFastSpatial
+-                readonly property int sizeDuration: settling ? Theme.expressiveDurations.expressiveEffects : Theme.expressiveDurations.expressiveFastSpatial
++                readonly property var sizeCurve: Theme.greywardGraphite || settling ? Theme.expressiveCurves.expressiveEffects : Theme.expressiveCurves.expressiveFastSpatial
++                readonly property int sizeDuration: Theme.greywardGraphite ? Theme.motionMs(100) : settling ? Theme.expressiveDurations.expressiveEffects : Theme.expressiveDurations.expressiveFastSpatial
+ 
+                 enabled: !isLeaving
+                 onIsLeavingChanged: leaveTimer.running = isLeaving
+@@ -1256,9 +1256,9 @@
+                     Behavior on border.width {
+                         enabled: !Theme.reduceMotion
+                         NumberAnimation {
+-                            duration: Theme.expressiveDurations.expressiveFastSpatial
++                            duration: Theme.greywardGraphite ? Theme.motionMs(110) : Theme.expressiveDurations.expressiveFastSpatial
+                             easing.type: Easing.BezierSpline
+-                            easing.bezierCurve: Theme.expressiveCurves.expressiveFastSpatial
++                            easing.bezierCurve: Theme.greywardGraphite ? Theme.expressiveCurves.expressiveFastEffects : Theme.expressiveCurves.expressiveFastSpatial
+                         }
+                     }
+ 
+@@ -1336,9 +1336,9 @@
+                     Behavior on border.width {
+                         enabled: !Theme.reduceMotion
+                         NumberAnimation {
+-                            duration: Theme.expressiveDurations.expressiveFastSpatial
++                            duration: Theme.greywardGraphite ? Theme.motionMs(110) : Theme.expressiveDurations.expressiveFastSpatial
+                             easing.type: Easing.BezierSpline
+-                            easing.bezierCurve: Theme.expressiveCurves.expressiveFastSpatial
++                            easing.bezierCurve: Theme.greywardGraphite ? Theme.expressiveCurves.expressiveFastEffects : Theme.expressiveCurves.expressiveFastSpatial
+                         }
+                     }
+ 
+--- a/quickshell/Modules/DBar/Widgets/GreywardStatusIcon.qml
++++ b/quickshell/Modules/DBar/Widgets/GreywardStatusIcon.qml
+@@ -14,11 +14,23 @@
+     implicitHeight: size
+ 
+     // 24-unit silver linework. Interior planes share the current theme's ink.
++    readonly property string cup: "M3 7.5H16V13C16 16 13.5 17 11.5 17H7.5C5 17 3 15 3 13Z M16 8.5H18.8C22.8 8.5 22 14 18 14H16 M3 20.5H18"
+     readonly property string speaker: "M3 9H7L12 5V19L7 15H3Z"
+     readonly property string bell: "M4 17L5.7 14.4V10C5.7 6.5 8.3 4 12 4S18.3 6.5 18.3 10V14.4L20 17Z"
+     readonly property string radio: "M6 7L16.8 17.5L11.5 22V2L16.8 6.5L6 17"
+     readonly property string contour: {
+         switch (name) {
++        case "local_cafe": return cup;
++        case "awake": return cup + " M7 4.5L8 2M11.5 4.5L12.5 2";
++        case "screen_share": return "M2.5 4.5H21.5V17H2.5ZM8 20H16M8 13Q8 9 14 9M12 7L14.5 9L12 11";
++        case "system_update": return "M3 11V18Q3 20 5 20H19Q21 20 21 18V11M12 3V15M7.5 10.5L12 15L16.5 10.5";
++        case "search": return "M3.3 10.3A7 7 0 1 0 17.3 10.3A7 7 0 1 0 3.3 10.3M15.4 15.4L21 21";
++        case "shield": return "M12 2L20 5V11C20 16.4 16.6 19.4 12 22C7.4 19.4 4 16.4 4 11V5Z";
++        case "usb": return "M12 21V3M9 6L12 3L15 6M12 16L6 12V9M12 13L18 10V7M17 6H19V8H17ZM5.2 8A.8 .8 0 1 0 6.8 8A.8 .8 0 1 0 5.2 8M10.6 20A1.4 1.4 0 1 0 13.4 20A1.4 1.4 0 1 0 10.6 20";
++        case "language":
++        case "public": return "M3 12A9 9 0 1 0 21 12A9 9 0 1 0 3 12M3 12H21M12 3C6.5 8 6.5 16 12 21C17.5 16 17.5 8 12 3Z";
++        case "videocam": return "M4 5.5H13Q15 5.5 15 7.5V16.5Q15 18.5 13 18.5H4Q2.5 18.5 2.5 17V7Q2.5 5.5 4 5.5ZM15 10L21 6.7V17.3L15 14";
++        case "mic": return "M9 5.5A3 3 0 0 1 15 5.5V11A3 3 0 0 1 9 11ZM5.3 10.5A6.7 6.7 0 0 0 18.7 10.5M12 17.2V21.3M9 21.3H15";
+         case "notifications": return bell + " M12 2.4V4M9.8 19.8Q12 22.6 14.2 19.8";
+         case "notifications_off": return "M9.2 4.5Q10.4 4 12 4C15.7 4 18.3 6.5 18.3 10V13.6M5.9 8.5L5.7 14.4L4 17H13.8M9.8 19.8Q12 22.6 14.2 19.8M3 3L21 21";
+         case "lan": return "M4.6 4.5H19.4Q21 4.5 21 6.1V15H16.8V19H7.2V15H3V6.1Q3 4.5 4.6 4.5Z M7.5 8V10.6M10.5 8V10.6M13.5 8V10.6M16.5 8V10.6";
+@@ -63,6 +75,7 @@
+                 fillColor: Qt.rgba(mark.color.r, mark.color.g, mark.color.b, mark.color.a * 0.24)
+                 PathSvg {
+                     path: mark.name.startsWith("volume_") ? mark.speaker
++                        : mark.name === "awake" ? "M4 10H15V14L13 16H6L4 14Z"
+                         : mark.name === "notifications" ? mark.bell
+                         : mark.name === "vpn_lock" ? "M9 11H15V15.4H9Z"
+                         : mark.name === "lan" ? "M7.2 15H16.8V19H7.2Z" : ""
+--- a/plugins/greywardSecure/SecurityNotice.qml
++++ b/plugins/greywardSecure/SecurityNotice.qml
+@@ -12,6 +12,7 @@
+     property var provider: null
+     property bool fresh: false
+     property bool popup: false
++    property string timeLabel: ""
+     signal closeRequested()
+     readonly property bool light: Theme.isLightMode
+     readonly property bool alert: entry.severity === "CRITICAL"
+@@ -126,11 +127,19 @@
+     onIdentityChanged: confirming = null
+     onEligibleChanged: if (!eligible) confirming = null
+     readonly property string feedback: provider?.actionTarget === entry.id ? provider?.actionMessage ?? "" : ""
+-    readonly property bool motion: !Theme.springMotionDisabled && Theme.notificationAnimationBaseDuration > 0
+-    readonly property int inset: popup ? 18 : 14
+-    radius: popup ? 15 : 12
+-    color: paper
+-    border.color: Qt.alpha(primary, .18)
++    readonly property bool motion: !Theme.reduceMotion
++    readonly property int inset: popup ? 16 : 12
++    radius: popup ? 12 : 0
++    color: popup ? paper : "transparent"
++    border.color: popup ? Qt.alpha(primary, .15) : "transparent"
++    Rectangle {
++        anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
++        anchors.leftMargin: notice.popup ? 1 : 0
++        anchors.topMargin: notice.inset
++        anchors.bottomMargin: notice.inset
++        width: 2; radius: 1
++        color: notice.fresh && !notice.entry.stale ? notice.ink : notice.secondary
++    }
+     implicitHeight: body.implicitHeight + 2 * inset
+     Accessible.role: Accessible.Grouping
+     Accessible.name: section + ". " + (localized?.[0] ?? entry.title ?? "")
+@@ -139,15 +148,6 @@
+     HoverHandler { id: hover }
+     readonly property bool interacting: hover.hovered || confirming !== null ||
+         (provider?.actionPending && provider.actionTarget === entry.id) || commands.activeFocus
+-    Rectangle {
+-        anchors.fill: parent; anchors.margins: 1; radius: parent.radius
+-        gradient: Gradient {
+-            GradientStop { position: 0; color: Qt.alpha(notice.primary, notice.light ? .028 : .071) }
+-            GradientStop { position: .57; color: Qt.alpha(notice.primary, .013) }
+-            GradientStop { position: 1; color: Qt.alpha(notice.primary, .005) }
+-        }
+-        border.color: Qt.alpha(notice.primary, .045)
+-    }
+     component Label: Text {
+         color: notice.primary; font.family: Theme.fontFamily; textFormat: Text.PlainText
+         font.pixelSize: 14; wrapMode: Text.Wrap
+@@ -166,8 +166,8 @@
+         border.width: activeFocus ? 2 : 1
+         opacity: !enabled ? .48 : hit.pressed ? .68 : 1
+         scale: hit.pressed && notice.motion ? .97 : 1
+-        Behavior on color { enabled: notice.motion; ColorAnimation { duration: 110 } }
+-        Behavior on scale { enabled: notice.motion; NumberAnimation { duration: 90 } }
++        Behavior on color { enabled: notice.motion; ColorAnimation { duration: Theme.motionMs(110) } }
++        Behavior on scale { enabled: notice.motion; NumberAnimation { duration: Theme.motionMs(75) } }
+         activeFocusOnTab: true
+         Accessible.role: Accessible.Button; Accessible.name: label
+         Accessible.onPressAction: if (enabled) activated()
+@@ -187,7 +187,7 @@
+     ColumnLayout {
+         id: body
+         width: Math.max(1,parent.width - notice.inset * 2)
+-        x: notice.inset; y: notice.inset; spacing: 11
++        x: notice.inset; y: notice.inset; spacing: 10
+         RowLayout {
+             Layout.fillWidth: true; spacing: 8
+             Image { source: "file:///usr/share/icons/hicolor/scalable/apps/greyward-security-status.svg"; sourceSize: Qt.size(44,44); Layout.preferredWidth: 18; Layout.preferredHeight: 18 }
+@@ -196,7 +196,13 @@
+                 font.letterSpacing: 1; font.pixelSize: 11; Layout.fillWidth: false
+             }
+             Rectangle { width: 1; height: 12; color: Qt.alpha(notice.primary,.20) }
+-            Label { text: notice.section; font.pixelSize: 13; color: notice.secondary }
++            Label { text: notice.section; font.pixelSize: 12; color: notice.secondary }
++            Label {
++                visible: notice.popup && text.length > 0
++                text: notice.timeLabel; font.pixelSize: 12; color: notice.secondary
++                Layout.fillWidth: false; Layout.maximumWidth: Math.floor(body.width * 0.24)
++                wrapMode: Text.NoWrap; elide: Text.ElideRight
++            }
+             Command {
+                 closeButton: true; label: notice.local("Dismiss notification","Fermer la notification")
+                 visible: notice.popup
+@@ -209,7 +215,7 @@
+         RowLayout {
+             Layout.fillWidth: true; spacing: 14
+             Item {
+-                Layout.preferredWidth: notice.popup ? 42 : 34; Layout.preferredHeight: Layout.preferredWidth
++                Layout.preferredWidth: notice.popup ? 36 : 32; Layout.preferredHeight: Layout.preferredWidth
+                 visible: body.width >= 278; Layout.alignment: Qt.AlignTop
+                 Image {
+                     id: emblem; anchors.fill: parent; fillMode: Image.PreserveAspectFit
+@@ -235,7 +241,7 @@
+                           : notice.decision ? notice.local("Decision required","Décision requise") : ""
+                 }
+                 Label {
+-                    text: notice.localized?.[0] ?? notice.entry.title ?? ""; font.pixelSize: notice.popup ? 18 : 16
++                    text: notice.localized?.[0] ?? notice.entry.title ?? ""; font.pixelSize: notice.popup ? 17 : 16
+                     font.weight: Font.DemiBold; maximumLineCount: 3; elide: Text.ElideRight
+                 }
+                 Label { text: notice.localized?.[1] ?? notice.entry.detail ?? ""; color: notice.secondary; lineHeight: 1.14 }
+--- a/quickshell/DCommon/Widgets/DTextField.qml
++++ b/quickshell/DCommon/Widgets/DTextField.qml
+@@ -173,9 +173,11 @@
+         strokeMotion.snapTo(root.inputFocused ? 1 : 0);
+         placeholderMotion.snapTo(placeholderVisible ? 1 : 0);
+     }
+-    onLabelFloatedChanged: labelMotion.retarget(labelFloated ? 1 : 0)
++    // A Loader can tear down the child springs before delivering focus
++    // loss to the field. Keep the focus signal, skip only retired animations.
++    onLabelFloatedChanged: labelMotion?.retarget?.(labelFloated ? 1 : 0)
+     onInputFocusedChanged: {
+-        strokeMotion.retarget(inputFocused ? 1 : 0);
++        strokeMotion?.retarget?.(inputFocused ? 1 : 0);
+         focusStateChanged(inputFocused);
+     }
+     onImeShieldedChanged: {
+@@ -197,7 +199,7 @@
+     }
+     onEnabledChanged: {
+         if (!enabled)
+-            strokeMotion.snapTo(0);
++            strokeMotion?.snapTo?.(0);
+     }
+ 
+     SpringMotion {
+@@ -696,7 +698,7 @@
+         damping: Style.springPreset(root.placeholderVisible ? "slowEffects" : "fastEffects").damping
+     }
+ 
+-    onPlaceholderVisibleChanged: placeholderMotion.retarget(placeholderVisible ? 1 : 0)
++    onPlaceholderVisibleChanged: placeholderMotion?.retarget?.(placeholderVisible ? 1 : 0)
+ 
+     Loader {
+         id: shakeLoader
+--- a/quickshell/Modules/ControlCenter/CcMetrics.qml
++++ b/quickshell/Modules/ControlCenter/CcMetrics.qml
+@@ -118,7 +118,7 @@
+     readonly property real detailHeightBrightness: 400
+     readonly property real detailHeightDefault: 250
+     readonly property int transitionDuration: Theme.expressiveDurations.expressiveFastSpatial
+-    readonly property int fadeDuration: Theme.expressiveDurations.expressiveEffects
++    readonly property int fadeDuration: Theme.greywardGraphite ? Theme.motionMs(170) : Theme.expressiveDurations.expressiveEffects
+ 
+     readonly property real rowPaddingH: Theme.spacingL
+     readonly property real rowPaddingV: (rowHeight - Theme.buttonHeightXS) / 2
+--- a/quickshell/Modules/DBar/BarPillSurface.qml
++++ b/quickshell/Modules/DBar/BarPillSurface.qml
+@@ -29,27 +29,27 @@
+     Behavior on pressProgress {
+         enabled: !Theme.reduceMotion
+         NumberAnimation {
+-            duration: Theme.expressiveDurations.expressiveFastSpatial
++            duration: Theme.greywardGraphite ? Theme.motionMs(110) : Theme.expressiveDurations.expressiveFastSpatial
+             easing.type: Easing.BezierSpline
+-            easing.bezierCurve: Theme.expressiveCurves.expressiveFastSpatial
++            easing.bezierCurve: Theme.greywardGraphite ? Theme.expressiveCurves.expressiveFastEffects : Theme.expressiveCurves.expressiveFastSpatial
+         }
+     }
+ 
+     Behavior on joinedStartProgress {
+         enabled: !Theme.reduceMotion
+         NumberAnimation {
+-            duration: Theme.expressiveDurations.expressiveFastSpatial
++            duration: Theme.greywardGraphite ? Theme.motionMs(110) : Theme.expressiveDurations.expressiveFastSpatial
+             easing.type: Easing.BezierSpline
+-            easing.bezierCurve: Theme.expressiveCurves.expressiveFastSpatial
++            easing.bezierCurve: Theme.greywardGraphite ? Theme.expressiveCurves.expressiveFastEffects : Theme.expressiveCurves.expressiveFastSpatial
+         }
+     }
+ 
+     Behavior on joinedEndProgress {
+         enabled: !Theme.reduceMotion
+         NumberAnimation {
+-            duration: Theme.expressiveDurations.expressiveFastSpatial
++            duration: Theme.greywardGraphite ? Theme.motionMs(110) : Theme.expressiveDurations.expressiveFastSpatial
+             easing.type: Easing.BezierSpline
+-            easing.bezierCurve: Theme.expressiveCurves.expressiveFastSpatial
++            easing.bezierCurve: Theme.greywardGraphite ? Theme.expressiveCurves.expressiveFastEffects : Theme.expressiveCurves.expressiveFastSpatial
+         }
+     }
+ }
+--- a/quickshell/Modules/DBar/BarSurface.qml
++++ b/quickshell/Modules/DBar/BarSurface.qml
+@@ -231,6 +231,17 @@
+         y: Math.max(0, root.axis.isVertical ? (root.alongWings ? motion.currentOffsetAlong : 0) : motion.currentOffsetCross)
+         color: root.barWindow._bgColor
+         visible: !root.paintedElsewhere
++
++        // Stay inside the straight stretch of the floating edge. Joined
++        // menus own their entire outline, including the attachment seam.
++        Rectangle {
++            visible: Theme.greywardGraphite && root.isBottom && !root.edgeAttached && !root.frameShapesBar && body.color.a > 0.5
++            x: Math.ceil(body.topLeftRadius)
++            y: 1
++            width: Math.max(0, body.width - x - Math.ceil(body.topRightRadius))
++            height: 1
++            color: Qt.alpha(Theme.surfaceText, 0.052)
++        }
+     }
+ 
+     GothCorner {
+--- a/quickshell/Modules/DBar/Widgets/Clock.qml
++++ b/quickshell/Modules/DBar/Widgets/Clock.qml
+@@ -172,7 +172,8 @@
+                     fontSize: Theme.barTextSize(root.barThickness, root.barConfig?.fontScale, root.barConfig?.maximizeWidgetText)
+                     availableWidth: root.widgetThickness
+                     textColor: root.contentColor
+-                    dateColor: vertical ? Theme.primary : root.contentColor
++                    graphite: Theme.greywardGraphite && !vertical
++                    dateColor: vertical ? Theme.primary : graphite ? Qt.alpha(root.contentColor, 0.79) : root.contentColor
+                 }
+ 
+                 Rectangle {
+--- a/quickshell/Modules/DBar/Widgets/IdleInhibitor.qml
++++ b/quickshell/Modules/DBar/Widgets/IdleInhibitor.qml
+@@ -15,12 +15,11 @@
+             implicitWidth: icon.width
+             implicitHeight: root.contentThickness
+ 
+-            DIcon {
++            GreywardStatusIcon {
+                 id: icon
+                 anchors.centerIn: parent
+-                name: "local_cafe"
++                name: SessionService.idleInhibited ? "awake" : "local_cafe"
+                 size: Theme.barIconSize(root.barThickness, -4, root.barConfig?.maximizeWidgetIcons, root.barConfig?.iconScale)
+-                filled: SessionService.idleInhibited
+                 color: SessionService.idleInhibited ? inhibitColor : idleColor
+             }
+         }
+--- a/quickshell/Modules/DDash/NotificationsTab.qml
++++ b/quickshell/Modules/DDash/NotificationsTab.qml
+@@ -298,7 +298,17 @@
+                 "h": 1
+             }
+         ]
+-        animated: root.live
++        animated: root.live && !Theme.greywardGraphite && !Theme.reduceMotion
++    }
++
++    Rectangle {
++        anchors.left: footer.left
++        anchors.right: footer.right
++        anchors.bottom: footer.top
++        anchors.bottomMargin: 3
++        height: 1
++        color: Qt.alpha(Theme.onSurface, 0.12)
++        visible: Theme.greywardGraphite
+     }
+ 
+     Row {
+@@ -316,20 +326,25 @@
+             shortcut: root.slotAction(SettingsData.notificationLeadingShortcut)
+             historyActive: root.currentTab === 1
+             hintsActive: root.showKeyboardHints
+-            restColor: Theme.foregroundColor(root.nested ? Theme.chipSurface : Theme.cardSurface, Theme.isFloatingWindow(root))
+-            onPressedChanged: footerBounce.press(0, pressed)
++            round: !Theme.greywardGraphite
++            restColor: Theme.greywardGraphite ? "transparent" : Theme.foregroundColor(root.nested ? Theme.chipSurface : Theme.cardSurface, Theme.isFloatingWindow(root))
++            onPressedChanged: if (!Theme.greywardGraphite && !Theme.reduceMotion) footerBounce.press(0, pressed)
+             onClicked: root.triggerShortcut(leadingSlot)
+             onEditRequested: root.editShortcut(leadingSlot, leadingSlot.visualFocus)
+         }
+ 
+         DButton {
+             id: clearButton
++            // Keep the side shortcuts fixed when the last item disappears.
++            opacity: enabled || !Theme.greywardGraphite ? 1 : 0
++            Accessible.ignored: !enabled && Theme.greywardGraphite
++            radius: Theme.greywardGraphite ? 7 - pressProgress : restRadius + (pressedRadius - restRadius) * pressProgress
+             width: Math.max(0, footer.width - leadingSlot.width - trailingSlot.width - footer.spacing * 2)
+             text: I18n.tr("Clear All")
+             buttonHeight: NotificationMetrics.footerHeight
+-            variant: "tonal"
++            variant: Theme.greywardGraphite ? "text" : "tonal"
+             enabled: root.currentTab === 0 ? NotificationService.notifications.length > 0 : NotificationService.historyList.length > 0
+-            onPressedChanged: footerBounce.press(1, pressed)
++            onPressedChanged: if (!Theme.greywardGraphite && !Theme.reduceMotion) footerBounce.press(1, pressed)
+             onClicked: {
+                 if (root.currentTab === 0) {
+                     NotificationService.clearAllNotifications();
+@@ -346,8 +361,9 @@
+             shortcut: root.slotAction(SettingsData.notificationTrailingShortcut)
+             historyActive: root.currentTab === 1
+             hintsActive: root.showKeyboardHints
+-            restColor: Theme.foregroundColor(root.nested ? Theme.chipSurface : Theme.cardSurface, Theme.isFloatingWindow(root))
+-            onPressedChanged: footerBounce.press(2, pressed)
++            round: !Theme.greywardGraphite
++            restColor: Theme.greywardGraphite ? "transparent" : Theme.foregroundColor(root.nested ? Theme.chipSurface : Theme.cardSurface, Theme.isFloatingWindow(root))
++            onPressedChanged: if (!Theme.greywardGraphite && !Theme.reduceMotion) footerBounce.press(2, pressed)
+             onClicked: root.triggerShortcut(trailingSlot)
+             onEditRequested: root.editShortcut(trailingSlot, trailingSlot.visualFocus)
+         }
+--- a/quickshell/Modules/Notifications/Center/NotificationEmptyState.qml
++++ b/quickshell/Modules/Notifications/Center/NotificationEmptyState.qml
+@@ -1,6 +1,7 @@
+ import QtQuick
+ import qs.Common
+ import qs.Services
++import qs.Modules.DBar.Widgets as Rail
+ import qs.DCommon.Widgets
+ 
+ Item {
+@@ -9,25 +10,28 @@
+     anchors.fill: parent
+     visible: NotificationService.notifications.length === 0
+ 
+-    Column {
++    Rail.GreywardStatusIcon {
++        visible: Theme.greywardGraphite && parent.height > emptyText.height + 80
++        name: "notifications"
++        anchors.horizontalCenter: parent.horizontalCenter
++        anchors.bottom: emptyText.top
++        anchors.bottomMargin: 10
++        color: Theme.onSurfaceVariant
++        size: 25
++        Accessible.ignored: true
++    }
++
++    StyledText {
++        id: emptyText
+         anchors.centerIn: parent
+-        width: parent.width
+-        spacing: Theme.spacingM
+-
+-        DIcon {
+-            anchors.horizontalCenter: parent.horizontalCenter
+-            name: "emoji_events"
+-            size: Theme.iconSizeLarge + Theme.spacingL
+-            color: Theme.onSurfaceVariant
+-        }
+-
+-        StyledText {
+-            anchors.horizontalCenter: parent.horizontalCenter
+-            text: I18n.tr("You're all caught up", "notification center empty state, no notifications left to read")
+-            font.pixelSize: Theme.fontSizeLarge
+-            color: Theme.onSurfaceVariant
+-            font.weight: Theme.fontWeightMedium
+-            horizontalAlignment: Text.AlignHCenter
+-        }
++        anchors.verticalCenterOffset: Theme.greywardGraphite && parent.height > height + 80 ? 17 : 0
++        width: Math.max(0, parent.width - Theme.spacingL * 2)
++        readonly property string language: Qt.locale().name.slice(0, 2)
++        text: language === "fr" ? "Aucune notification" : language === "en" || language === "C" ? "No notifications" : I18n.tr("You're all caught up", "notification center empty state, no notifications left to read")
++        font.pixelSize: Theme.fontSizeMedium
++        color: Theme.onSurfaceVariant
++        font.weight: Theme.fontWeightMedium
++        horizontalAlignment: Text.AlignHCenter
++        wrapMode: Text.Wrap
+     }
+ }
+--- a/quickshell/Modules/Notifications/NotificationCard.qml
++++ b/quickshell/Modules/Notifications/NotificationCard.qml
+@@ -30,7 +30,7 @@
+     property bool animateHeight: true
+     property bool groupExpanded: false
+     property int groupCount: 1
+-    property real outerRadius: Theme.groupedListOuterRadius
++    property real outerRadius: Theme.greywardGraphite ? 10 : Theme.groupedListOuterRadius
+     property bool firstInGroup: true
+     property bool lastInGroup: true
+     property real topRoundness: 0
+@@ -250,7 +250,7 @@
+                     text: (root.notificationData?.appName || "") + (root.showTime && root.notificationData?.timeStr ? " · " + root.notificationData.timeStr : "")
+                     horizontalAlignment: Text.AlignLeft
+                     font.pixelSize: Theme.fontSizeSmall
+-                    color: Theme.onSurfaceVariant
++                    color: Theme.greywardGraphite ? Qt.alpha(Theme.surfaceText, 0.74) : Theme.onSurfaceVariant
+                     elide: Text.ElideRight
+                 }
+ 
+@@ -350,7 +350,7 @@
+                     text: root.notificationData?.summary || ""
+                     horizontalAlignment: Text.AlignLeft
+                     font.pixelSize: NotificationMetrics.summarySize
+-                    font.weight: Theme.fontWeightMedium
++                    font.weight: Theme.greywardGraphite ? Font.DemiBold : Theme.fontWeightMedium
+                     color: Theme.onSurface
+                     elide: root.descriptionExpanded ? Text.ElideNone : Text.ElideRight
+                     maximumLineCount: root.descriptionExpanded ? -1 : 1
+@@ -464,7 +464,8 @@
+                         buttonHeight: NotificationMetrics.actionHeight
+                         horizontalPadding: NotificationMetrics.actionPadding
+                         minimumWidth: 0
+-                        variant: "text"
++                        variant: Theme.greywardGraphite ? "tonal" : "text"
++                        radius: Theme.greywardGraphite ? 7 - pressProgress : restRadius + (pressedRadius - restRadius) * pressProgress
+                         onClicked: root.actionRequested(modelData)
+                     }
+                 }
+@@ -472,6 +473,8 @@
+                 DButton {
+                     visible: root.showDismiss
+                     text: root.dismissText
++                    textColor: Theme.greywardGraphite ? Theme.onSurfaceVariant : Theme.primary
++                    radius: Theme.greywardGraphite ? 7 - pressProgress : restRadius + (pressedRadius - restRadius) * pressProgress
+                     maximumWidth: actions.width
+                     wrapText: true
+                     buttonHeight: NotificationMetrics.actionHeight
+--- a/quickshell/Modules/Notifications/NotificationMetrics.qml
++++ b/quickshell/Modules/Notifications/NotificationMetrics.qml
+@@ -23,7 +23,7 @@
+     readonly property real railHeight: Theme.spacingXS
+     readonly property real railStopSize: railHeight
+     readonly property real contentSpacing: compact ? Theme.spacingXXS : Theme.notificationContentSpacing
+-    readonly property real popupRadius: Theme.windowRadius
++    readonly property real popupRadius: Theme.greywardGraphite ? 12 : Theme.windowRadius
+     readonly property real menuRadius: Theme.cornerRadiusM
+     readonly property real popupWidth: 400
+     readonly property real popupShadowBlur: Math.max(Theme.elevationLevel3?.blurPx ?? 12, Theme.elevationLevel4?.blurPx ?? 16)
+@@ -61,17 +61,17 @@
+     readonly property real lineHeight: 1.2
+     readonly property real estimatedCardHeight: cardPadding * 2 + controlSize + contentSpacing * 3 + summarySize * lineHeight + bodySize * lineHeight * collapsedLines + actionHeight
+     readonly property bool animationsEnabled: !Theme.reduceMotion
+-    readonly property var heightCurve: Theme.expressiveCurves.expressiveDefaultSpatial
+-    readonly property int heightDuration: Theme.expressiveDurations.expressiveDefaultSpatial
+-    readonly property var enterCurve: Theme.expressiveCurves.expressiveDefaultSpatial
+-    readonly property int enterDuration: Theme.expressiveDurations.expressiveDefaultSpatial
+-    readonly property var exitCurve: Theme.expressiveCurves.expressiveFastSpatial
+-    readonly property int exitDuration: Theme.expressiveDurations.expressiveFastSpatial
++    readonly property var heightCurve: Theme.greywardGraphite ? enterCurve : Theme.expressiveCurves.expressiveDefaultSpatial
++    readonly property int heightDuration: Theme.greywardGraphite ? Theme.motionMs(155) : Theme.expressiveDurations.expressiveDefaultSpatial
++    readonly property var enterCurve: Theme.greywardGraphite ? [0.18, 0.76, 0.24, 1, 1, 1] : Theme.expressiveCurves.expressiveDefaultSpatial
++    readonly property int enterDuration: Theme.greywardGraphite ? Theme.motionMs(200) : Theme.expressiveDurations.expressiveDefaultSpatial
++    readonly property var exitCurve: Theme.greywardGraphite ? [0.35, 0, 0.75, 0.3, 1, 1] : Theme.expressiveCurves.expressiveFastSpatial
++    readonly property int exitDuration: Theme.greywardGraphite ? Theme.motionMs(115) : Theme.expressiveDurations.expressiveFastSpatial
+     readonly property var stackSpring: Theme.springPreset("defaultSpatial")
+     readonly property int stackStaggerDuration: Theme.shorterDuration
+     readonly property var heightSpring: Theme.springPreset("standardDefaultSpatial")
+     readonly property var dismissCurve: Theme.expressiveCurves.expressiveFastSpatial
+-    readonly property int dismissDuration: Theme.expressiveDurations.expressiveFastSpatial
++    readonly property int dismissDuration: Theme.greywardGraphite ? exitDuration : Theme.expressiveDurations.expressiveFastSpatial
+ 
+     function swipeSpring(stiffness, dampingRatio) {
+         return {
+--- a/quickshell/Modules/Settings/BarWidgetOptions/AppsDockOptions.qml
++++ b/quickshell/Modules/Settings/BarWidgetOptions/AppsDockOptions.qml
+@@ -307,7 +307,7 @@
+             value: root.page.value("appsDockEnlargePercentage")
+             minimum: 100
+             maximum: 150
+-            step: 5
++            step: Theme.greywardGraphite ? 1 : 5
+             unit: "%"
+             onToggled: checked => root.page.set("appsDockEnlargeOnHover", checked)
+             onSliderValueChanged: newValue => root.page.set("appsDockEnlargePercentage", newValue)
+--- a/quickshell/Services/IconThemeService.qml
++++ b/quickshell/Services/IconThemeService.qml
+@@ -185,6 +185,12 @@
+     }
+ 
+     function resolve(name) {
++        // The installer and MailCraft can leave older hicolor artwork.
++        // Use the packaged envelope on the stock profile. Paths has
++        // already resolved per-application icon overrides.
++        if (["greyward-mailcraft", "io.github.billsecond.mailcraft"].includes(name) && Theme.greywardGraphite
++                && !settingsTheme && ["", "Greyward", "Adwaita", "hicolor"].includes(systemProbedTheme))
++            return "file:///usr/share/icons/Greyward/scalable/apps/greyward-mailcraft.svg";
+         const tinted = _tintedDuxApps[name];
+         if (tinted)
+             return tinted;
+--- a/quickshell/Widgets/ClockContent.qml
++++ b/quickshell/Widgets/ClockContent.qml
+@@ -7,6 +7,7 @@
+ 
+ Item {
+     id: root
++    property bool graphite: false
+ 
+     property bool vertical: false
+     property bool live: visible && enabled
+@@ -88,6 +89,7 @@
+ 
+         property var lines: []
+         property color color: root.textColor
++        property bool emphasize: false
+ 
+         width: root.vertical ? root.availableWidth : implicitWidth
+ 
+@@ -111,6 +113,8 @@
+                         required property int index
+                         text: line.cells[index] ?? ""
+                         color: stack.color
++                        font.weight: stack.emphasize ? Font.DemiBold : Theme.fontWeight
++                        font.features: stack.emphasize ? ({"tnum": 1}) : ({})
+                         font.pixelSize: root.fontSize
+                     }
+                 }
+@@ -136,8 +140,8 @@
+             id: dot
+             visible: !root.vertical && parent.gap <= 0
+             anchors.centerIn: parent
+-            text: "•"
+-            color: root.separatorColor
++            text: root.graphite ? "·" : "•"
++            color: root.graphite ? Qt.alpha(root.textColor, 0.52) : root.separatorColor
+             font.pixelSize: Theme.fontSizeSmall
+         }
+     }
+@@ -155,6 +159,7 @@
+ 
+         StackedLines {
+             lines: timeBlock.lines
++            emphasize: root.graphite
+         }
+ 
+         StyledText {
+--- a/quickshell/Widgets/DContextMenu.qml
++++ b/quickshell/Widgets/DContextMenu.qml
+@@ -394,18 +394,18 @@
+ 
+                 Behavior on openScale {
+                     NumberAnimation {
+-                        duration: Theme.reduceMotion ? 0 : Theme.expressiveDurations.expressiveDefaultSpatial
++                        duration: Theme.reduceMotion ? 0 : Theme.greywardGraphite ? Theme.motionMs(root.openState ? 150 : 110) : Theme.expressiveDurations.expressiveDefaultSpatial
+                         easing.type: Easing.BezierSpline
+-                        easing.bezierCurve: Theme.expressiveCurves.expressiveDefaultSpatial
++                        easing.bezierCurve: Theme.greywardGraphite ? Theme.expressiveCurves.expressiveEffects : Theme.expressiveCurves.expressiveDefaultSpatial
+                     }
+                 }
+ 
+                 Behavior on height {
+                     enabled: root.openState
+                     NumberAnimation {
+-                        duration: Theme.reduceMotion ? 0 : Theme.expressiveDurations.expressiveDefaultSpatial
++                        duration: Theme.reduceMotion ? 0 : Theme.greywardGraphite ? Theme.motionMs(root.openState ? 150 : 110) : Theme.expressiveDurations.expressiveDefaultSpatial
+                         easing.type: Easing.BezierSpline
+-                        easing.bezierCurve: Theme.expressiveCurves.expressiveDefaultSpatial
++                        easing.bezierCurve: Theme.greywardGraphite ? Theme.expressiveCurves.expressiveEffects : Theme.expressiveCurves.expressiveDefaultSpatial
+                     }
+                 }
+ 
+@@ -414,7 +414,7 @@
+                     enabled: menuContainer.opacity > 0
+                     NumberAnimation {
+                         id: closeFade
+-                        duration: Theme.reduceMotion ? 0 : Theme.expressiveDurations.expressiveFastEffects
++                        duration: Theme.reduceMotion ? 0 : Theme.greywardGraphite ? Theme.motionMs(110) : Theme.expressiveDurations.expressiveFastEffects
+                         easing.type: Easing.BezierSpline
+                         easing.bezierCurve: Theme.expressiveCurves.expressiveFastEffects
+                         onRunningChanged: {
+--- a/quickshell/Widgets/DPopout.qml
++++ b/quickshell/Widgets/DPopout.qml
+@@ -17,7 +17,7 @@
+     property string triggerSection: ""
+     property bool triggerKnown: false
+     property string positioning: "center"
+-    property int animationDuration: Theme.popoutAnimationDuration
++    property int animationDuration: Theme.greywardGraphite ? Theme.motionMs(170) : Theme.popoutAnimationDuration
+     property real animationScaleCollapsed: Theme.effectScaleCollapsed
+     property real animationOffset: Theme.effectAnimOffset
+     property bool resizeMotion: false

@@ -24,6 +24,7 @@ MAX_EVENTS = 5000
 MAX_INCIDENTS = 256
 MAX_PROCESS = 4096
 WINDOW = 600
+BRIEF_WINDOW = 24 * 60 * 60
 PRIVILEGE_BROKERS = {'/usr/bin/sudo','/usr/bin/su','/usr/bin/pkexec','/usr/sbin/runuser','/usr/bin/runuser','/usr/lib/polkit-1/polkit-agent-helper-1','/usr/bin/unix_chkpwd','/usr/bin/passwd','/usr/bin/chfn','/usr/bin/chsh'}
 
 def expected_fuse_helper(binary,parent_binary,known_parent,untrusted):
@@ -80,6 +81,14 @@ def classification(score, decision='UNKNOWN', evaluated=True):
     if score >= 75:return 'HIGH_THREAT'
     if score >= 35:return 'SUSPICIOUS'
     return 'POLICY_BLOCKED' if decision == 'BLOCKED' else 'NORMAL'
+
+def review_revision(incident_id, score, factors):
+    """Version the alert, not the process. Routine exits do not re-open it."""
+    evidence = [(f.get('code'), f.get('points'), (f.get('evidence') or {}).get('event_id'))
+                for f in factors if isinstance(f, dict)]
+    raw = json.dumps([incident_id, score, evidence], separators=(',', ':'))
+    return hashlib.sha256(raw.encode()).hexdigest()[:32]
+
 
 def factor(code, points, explanation, domain):
     return {'code':code,'points':points,'explanation':explanation,'domain':domain}
@@ -430,27 +439,28 @@ class Intelligence:
                        json_extract(i.body,'$.score') AS score,
                        (SELECT json_extract(f.value,'$.code') FROM json_each(i.body,'$.factors') f
                         ORDER BY json_extract(f.value,'$.points') DESC, f.key DESC LIMIT 1) AS reason,
+                       json_extract(i.body,'$.factors') AS factors,
                        json_extract(i.body,'$.last_seen') AS last_seen
                   FROM incidents i
                  WHERE i.uid=? AND i.updated BETWEEN ? AND ?
-                   AND json_extract(i.body,'$.observation_boot')=?
                    AND EXISTS (SELECT 1 FROM evidence e WHERE e.uid=i.uid AND e.incident=i.id)
                  ORDER BY score DESC, i.updated DESC, i.id LIMIT ?""",
-                (uid, now - WINDOW, now, self.boot, MAX_INCIDENTS))
+                (uid, now - BRIEF_WINDOW, now, MAX_INCIDENTS))
             cases = []
             for row in rows:
                 when = event_time(row['last_seen'])
                 score = row['score']
-                if (when is None or not 0 <= now - when <= WINDOW
+                if (when is None or not 0 <= now - when <= BRIEF_WINDOW
                         or type(score) is not int or not 35 <= score <= 100
                         or not re.fullmatch('incident-[0-9a-f]{24}', row['id'])):
                     continue
                 cases.append({'id': row['id'], 'application': text(Path(row['application'] or '').name, 96),
                               'classification': classification(score), 'last_seen': row['last_seen'],
+                              'review_revision': review_revision(row['id'], score, json.loads(row['factors'] or '[]')),
                               'reason': text(row['reason'], 48)})
             health = self._current_health()
             return {'schema': SCHEMA, 'view': 'incident_brief', 'generated_at': stamp(),
-                    'sensor': {'state': health['state']}, 'window_seconds': WINDOW,
+                    'sensor': {'state': health['state']}, 'window_seconds': BRIEF_WINDOW,
                     'incidents': cases}
 
     def snapshot(self,uid,request=None):
@@ -517,6 +527,8 @@ class Intelligence:
                 age = time.time() - i.pop('_updated', 0)
                 current = i.pop('observation_boot', None) == self.boot
                 i['state'] = 'ACTIVE' if current and 0 <= age <= WINDOW else 'QUIET'
+                if type(i.get('score')) is int and 35 <= i['score'] <= 100:
+                    i['review_revision'] = review_revision(i['id'], i['score'], i.get('factors', []))
                 i.pop('owner_uid',None);i.pop('_connections',None)
             span=self.db.execute('SELECT count(*),min(occurred),max(occurred) FROM evidence WHERE uid=?',(int(uid),)).fetchone()
             retention={'records':span[0], 'oldest_observed_at':span[1], 'newest_observed_at':span[2],

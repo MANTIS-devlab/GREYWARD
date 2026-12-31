@@ -25,6 +25,7 @@
   "barConfigs": [
     {
       "id": "default",
+      "connectedPopouts": true,
       "name": "GREYWARD Taskbar",
       "enabled": true,
       "position": 1,
@@ -65,7 +66,6 @@
         "spacer"
       ],
       "rightWidgets": [
-        "greywardNetworkTraffic",
         "greywardPublicIp",
         "systemTray",
         "notificationButton",
@@ -76,7 +76,7 @@
       "innerPadding": 16,
       "barInsetPadding": 20,
       "bottomGap": 8,
-      "transparency": 0.78,
+      "transparency": 0.55,
       "widgetTransparency": 0.84,
       "squareCorners": false,
       "noBackground": false,

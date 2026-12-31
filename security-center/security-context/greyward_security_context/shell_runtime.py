@@ -11,7 +11,7 @@ from gi.repository import GLib
 
 from .notification_router import NotificationRouter, open_route
 from .intelligence_client import snapshot as intelligence_snapshot
-from .intelligence_notices import incident_notices
+from .intelligence_notices import IncidentReviews, incident_notices
 from .port_events import notices as port_notices
 from .shell_experience import build_experience, RANK
 from .usbguard import USB_SERVICE, DEVICES_INTERFACE
@@ -33,6 +33,7 @@ class ShellRuntime:
         self.last_full = 0
         self.shell, self.files, self.network = {}, {}, {}
         self.router = NotificationRouter(bus, self.dispatch)
+        self.reviews = IncidentReviews()
         system = dbus.SystemBus()
         self.notice_preferences = NoticePreferences()
         self.sensor_starts = SensorStarts()
@@ -122,7 +123,7 @@ class ShellRuntime:
             value = build_experience(self.shell, capsule, devices, error, self.files, self.network, self.operations, previous, blocks)
             notices = update_notices(self.update_snapshot, time.time(), self.boot_id)
             evidence = intelligence_snapshot({'limit':16, 'channel':'NETWORK'})
-            notices.extend(incident_notices(evidence))
+            notices.extend(incident_notices(self.reviews.annotate(evidence)))
             notices.extend(port_notices(evidence.get('listeners', []), self.network))
             notices.extend(self.sensor_starts.collect(capsule, self.notice_preferences.read()['sensor_start'], time.monotonic()))
             # Informational starts/updates do not change protection posture.
@@ -170,7 +171,18 @@ class ShellRuntime:
         self.dirty = True
         return False
 
+    def mark_reviewed(self, case_id, revision, evidence):
+        state = self.reviews.mark(case_id, revision, evidence)
+        if state == 'REVIEWED':
+            # Reconcile the raw finding, card and native delivery together.
+            # Do not refresh freshness timestamps or the protection assessment.
+            self._publish(self.read(), False, release_collector=False)
+        return state
+
     def _publish(self, value, heartbeat, release_collector=True):
+        # A collection started before a click can still arrive afterwards.
+        if value.get('notices'):
+            value['notices'] = self.reviews.pending(value['notices'])
         # One server-side gate drives both the DMS alert surface and native
         # notifications. Keep the full live items in the presentation so
         # posture stays current while short warning flaps remain quiet.

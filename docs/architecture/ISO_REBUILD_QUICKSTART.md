@@ -6,7 +6,7 @@
 4. Use the argument contract in `environment/image/build-iso.sh`. With a Fedora
    45 baseline, staging selects the protected DMS receipt automatically. Include the
    [pinned desktop package](../../environment/production/external-rpms-fedora45.txt) built with the
-   [DMS 2.2.1 instructions](../../packaging/greyward-dms/evolution/).
+   [DMS 2.2.2 instructions](../../packaging/greyward-dms/evolution/).
 5. Check the embedded payload and solve the offline transaction in a fresh root.
 6. Verify keyboard selection, encrypted installation, first login, a delayed
    admission, a denied admission and a subsequent clean login.

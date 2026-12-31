@@ -274,6 +274,39 @@ class DesktopLifetime(unittest.TestCase):
         self.assertEqual(record.call_args_list[-1], mock.call('815', 'session-owner-exited'))
         state.unlink.assert_not_called()
 
+    def test_failed_admission_retires_descendants_even_on_tty_error(self):
+        children = [mock.Mock(), mock.Mock()]
+        state = mock.Mock()
+        with mock.patch.object(session.subprocess, 'run') as run, \
+             mock.patch.object(session.os, 'setxattr', create=True, side_effect=OSError):
+            with self.assertRaises(OSError):
+                session.abort_start('815', children, state, '/dev/tty1', 'original')
+            for child in children:
+                child.kill.assert_called_once_with()
+            run.assert_called_once_with(['/usr/bin/systemctl', 'stop', '--no-block',
+                                        'session-815.scope'], check=True, timeout=3)
+            run.reset_mock()
+            session.abort_start('815', [], state, None, None)
+            run.assert_not_called()
+
+    def test_cold_auth_uses_remaining_budget_and_refuses_unready_workers(self):
+        child = mock.Mock()
+        child.poll.return_value = None
+        with mock.patch.object(session, 'authentication_ready', side_effect=[False, True, False, False]), \
+             mock.patch.object(session.time, 'monotonic', side_effect=[10, 14]), \
+             mock.patch.object(session.time, 'sleep') as sleep, \
+             mock.patch.object(session, 'record_guardian_event') as event:
+            session.await_authentication(1001, '815', [child], 14)
+            event.assert_not_called()
+            with self.assertRaises(RuntimeError):
+                session.await_authentication(1001, '815', [child], 14)
+            event.assert_called_once_with('815', 'authentication-startup-timeout', event='refused')
+            child.poll.return_value = 1
+            with self.assertRaises(RuntimeError):
+                session.await_authentication(1001, '815', [child], 14)
+            event.assert_called_with('815', 'startup-worker-exited', event='refused')
+            sleep.assert_called_once_with(.1)
+
     def test_guardian_initialization_failure_cannot_skip_scope_retirement(self):
         with mock.patch.object(session, 'process', side_effect=ProcessLookupError()), \
              mock.patch.object(session.os, 'setxattr', create=True), \

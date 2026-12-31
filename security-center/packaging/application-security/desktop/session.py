@@ -230,7 +230,47 @@ def worker(kind, uid, gid, sid):
     os.execve(command[0], command, env)
 
 
+def retire_scope(sid):
+    # Only the PAM seat validated by session(). PID 1 also owns descendants
+    # (including the private D-Bus daemon) that outlive a failed worker.
+    subprocess.run(['/usr/bin/systemctl', 'stop', '--no-block',
+                    f'session-{sid}.scope'], check=True, timeout=3)
+
+
+def abort_start(sid, children, state, tty_path, original_tty):
+    try:
+        # A worker may still be waiting for migration outside the seat.
+        for child in children:
+            try:
+                child.kill()
+            except ProcessLookupError:
+                pass
+        state.unlink(missing_ok=True)
+    finally:
+        try:
+            if tty_path is not None and original_tty is not None:
+                os.setxattr(tty_path, 'security.selinux', original_tty.encode())
+        finally:
+            if children:
+                retire_scope(sid)
+    for child in children:
+        child.wait(timeout=1)
+
+
+def await_authentication(uid, sid, children, deadline):
+    while not authentication_ready(uid):
+        exited = any(c.poll() is not None for c in children)
+        if exited or time.monotonic() >= deadline:
+            reason = 'startup-worker-exited' if exited else 'authentication-startup-timeout'
+            record_guardian_event(sid, reason, event='refused')
+            raise RuntimeError('Protected authentication startup failed')
+        time.sleep(.1)
+
+
 def start(uid, pid, ticks):
+    # Share the transient unit's 18 s budget between display and auth. Reserve
+    # 3 s for guardian acknowledgement and 1 s for dispatch and teardown.
+    deadline = time.monotonic() + 14
     manifest = generation()
     account = manifest['accounts'][str(uid)]
     handle = process(pid, uid, ticks)
@@ -325,7 +365,7 @@ def start(uid, pid, ticks):
                 raise RuntimeError('Actual scope attachment failed')
             child.stdin.write(b'G'); child.stdin.close()
             if kind == 'display':
-                end = time.monotonic() + 6
+                end = min(deadline, time.monotonic() + 6)
                 while not Path(f'/run/user/{uid}/wayland-0').exists():
                     if child.poll() is not None or time.monotonic() >= end:
                         raise RuntimeError('Seat display unavailable')
@@ -339,29 +379,14 @@ def start(uid, pid, ticks):
         with os.fdopen(fd, 'w') as output:
             json.dump(evidence, output); output.flush(); os.fsync(output.fileno())
         os.rename(temporary, state)
-        deadline = time.monotonic() + 8
-        while not authentication_ready(uid):
-            if any(c.poll() is not None for c in children) or time.monotonic() >= deadline:
-                raise RuntimeError('Protected authentication startup failed')
-            time.sleep(.1)
+        await_authentication(uid, sid, children, deadline)
         # A root guardian joins the actual nondelegated seat. It survives a
         # broker restart and closes the entire session on owner/input loss.
         start_guardian(uid, pid, ticks, sid, children, state, tty_path,
                        original_tty, control, handle)
         print('ADMITTED', flush=True)
     except BaseException:
-        try:
-            for child in children:
-                try:
-                    child.kill(); child.wait(timeout=2)
-                except ProcessLookupError:
-                    pass
-            state.unlink(missing_ok=True)
-        finally:
-            # Includes preparation failures before the first child exists.
-            # Never strand tty1 in the protected label on an aborted login.
-            if tty_path is not None and original_tty is not None:
-                os.setxattr(tty_path, 'security.selinux', original_tty.encode())
+        abort_start(sid, children, state, tty_path, original_tty)
         raise
     finally:
         os.close(handle)
@@ -511,8 +536,7 @@ def monitor(uid, pid, ticks, sid, children, state, tty_path, original_tty,
             finally:
                 # The guardian is itself in this exact scope. PID 1 owns the
                 # complete teardown; never stop the user manager or an SSH seat.
-                subprocess.run(['/usr/bin/systemctl', 'stop', '--no-block',
-                                f'session-{sid}.scope'], check=True, timeout=3)
+                retire_scope(sid)
 
 
 def lock_session(uid):

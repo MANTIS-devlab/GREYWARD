@@ -53,6 +53,11 @@ class TerminalBriefTests(unittest.TestCase):
             self.assertNotIn("Protected", output)
             self.assertNotIn("Operating", output)
 
+    def test_observed_domain_dns_is_scoped(self):
+        for available, label in ((True, "Domain via VPN"), (False, "Unavailable")):
+            self.value["secure_dns"] = {"state":"SPLITVPN", "available":available}
+            self.assertRegex(brief.render(self.value, color=False), "DNS +" + label)
+
     def test_no_terminal_escape_from_payload_or_hostname(self):
         self.value["network"]["state"] = "\033[2Jmalicious"
         self.value["secure_dns"]["available"] = False
@@ -102,3 +107,105 @@ class TerminalBriefTests(unittest.TestCase):
             self.assertIn("Review needed", plain)
             if width >= 21:
                 self.assertIn(brief.MARK[2] if width >= 71 else brief.SMALL[2], plain)
+
+    def test_sample_age_and_shell_deadline_are_distinct(self):
+        now = datetime.now(timezone.utc)
+        self.value["generated_at"] = (now - timedelta(seconds=42)).isoformat()
+        self.value["fresh_until"] = (now + timedelta(seconds=11)).isoformat()
+        self.assertIn("Protected", brief.render(self.value, color=False))
+        for key, offset in (("generated_at", -61), ("generated_at", 20),
+                            ("fresh_until", 31), ("fresh_until", -1)):
+            with self.subTest(field=key, offset=offset):
+                item = dict(self.value, **{key: (now + timedelta(seconds=offset)).isoformat()})
+                plain = brief.render(item, color=False)
+                self.assertIn("Stale", plain)
+                self.assertNotIn("Protected", plain)
+
+    def test_graphite_rendering_fits_and_resets_colours(self):
+        self.value["posture"]["state"] = "REVIEW NEEDED"
+        self.value["malware"]["state"] = "THREAT"
+        self.value["usb"]["state"] = "BLOCKED"
+        self.value["network"]["state"] = "\033]0;spoof\a"
+        for width in range(20, 131):
+            for height in (16, 29):
+                styled = brief.render(self.value, width=width, height=height, truecolor=True)
+                plain = re.sub(r"\033\[[0-9;]*m", "", styled)
+                self.assertLess(max(map(len, plain.splitlines())), width)
+                self.assertNotIn("\033", plain)
+                self.assertNotIn("spoof", plain)
+                for text in ("Review needed", "Threat", "Blocked", "Unavailable"):
+                    self.assertIn(text, plain)
+                if width >= 60:
+                    self.assertIn("Kernel", plain)
+                    self.assertIn("\033[49;38;2;", styled)
+                    self.assertNotIn("\033[7;", styled)
+                for line in styled.splitlines():
+                    if "\033" in line:
+                        self.assertTrue(line.endswith("\033[0m"))
+        self.assertTrue(brief.render(self.value, color=False, truecolor=True).isascii())
+
+    def test_vte_logo_keeps_each_exterior_cell_transparent(self):
+        # Resolve the diagonals independently from the renderer. The triangle
+        # on each outside edge must be ink over the default window background.
+        import unicodedata
+        for tiles, line in zip(brief._FACETS, brief._facets(), strict=True):
+            for tile in tiles.split():
+                if tile == "0":
+                    self.assertTrue(line.startswith("   "))
+                    line = line[3:]
+                    continue
+                run, end, line = line.partition("\033[0m")
+                self.assertTrue(end)
+                style, glyphs = run.split("m")
+                self.assertEqual(len(glyphs), 3)
+                if "0" in tile:
+                    upper = tile.endswith("0")
+                    face = int(tile[0] if upper else tile[2])
+                    self.assertEqual(style, "\033[49;38;2;" + brief._FACES[face])
+                    for char in glyphs:
+                        self.assertTrue(unicodedata.name(char).startswith(
+                            "UPPER " if upper else "LOWER "))
+                else:
+                    self.assertTrue(style.startswith("\033[48;2;"))
+            self.assertEqual(line, "")
+
+    def test_initial_vte_layout_survives_saved_width(self):
+        # The first PTY reports 80 columns while Black Box is mapping.
+        # A 620 px client at the default font subsequently fits 57.
+        with patch.object(brief, "_release", return_value="0.6.6 Cicada"), \
+                patch.object(brief, "_fedora", return_value="45"), \
+                patch.object(brief.platform, "release", return_value="7.3.11-300.fc45.x86_64"), \
+                patch.object(brief.platform, "node", return_value="greyward"), \
+                patch.dict(os.environ, {"SHELL": "/usr/bin/zsh"}):
+            styled = brief.render(self.value, width=80, height=24, truecolor=True)
+        plain = re.sub(r"\033\[[0-9;]*m", "", styled)
+        self.assertLess(max(map(len, plain.splitlines())), 57)
+        for text in ("Fedora Linux 45", "7.3.11-300.fc45.x86_64", "zsh on greyward"):
+            self.assertIn(text, plain)
+
+    def test_plain_tty_fallback_and_silent_redirection(self):
+        import io
+
+        class Tty(io.StringIO):
+            encoding = "utf-8"
+
+            def isatty(self):
+                return True
+
+        for vte, term, rich in (("8403", "xterm-256color", True), ("8300", "xterm", False),
+                                ("8403", "dumb", False), ("", "screen", False),
+                                ("not-a-version", "xterm", False)):
+            with self.subTest(vte=vte, term=term), patch.dict(
+                os.environ, {"TERM": term, "COLORTERM": "truecolor", "VTE_VERSION": vte}, clear=True
+            ), patch.object(brief, "_summary", return_value=self.value), patch.object(
+                brief.shutil, "get_terminal_size", return_value=(100, 25)
+            ), patch.object(brief.sys, "stdout", Tty()) as out:
+                brief.main()
+                self.assertEqual("\033[49;38;2;" in out.getvalue(), rich)
+                if term == "dumb":
+                    self.assertTrue(out.getvalue().isascii())
+                    self.assertNotIn("\033", out.getvalue())
+        with patch.object(brief.sys, "stdout", io.StringIO()) as out, patch.object(brief, "_summary") as read:
+            brief.main()
+            self.assertFalse(out.getvalue())
+            read.assert_not_called()
